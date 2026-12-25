@@ -1,0 +1,14 @@
+{
+  "id": "zd.cpp.bloat",
+  "displayName": "Binary Size & Symbol Map Analyzer",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["file.read", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.bloat"],
+  "ownsTargets": ["binary_size_analyzer"],
+  "priority": 44
+}

@@ -13,20 +13,25 @@
 #include "diff/diff_engine.hpp"
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
+#include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
+#include "extensions/clipboard_ring.hpp"
+#include "extensions/cmake_graph.hpp"
 #include "extensions/compiler_explorer.hpp"
 #include "extensions/crashdump_analyzer.hpp"
 #include "extensions/doc_generator.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
 #include "extensions/file_timeline.hpp"
+#include "extensions/format_studio.hpp"
 #include "extensions/hex_viewer.hpp"
 #include "extensions/include_manager.hpp"
 #include "extensions/keybind_manager.hpp"
 #include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
 #include "extensions/package_bridge.hpp"
+#include "extensions/project_health.hpp"
 #include "extensions/regex_lab.hpp"
 #include "extensions/scratchpad.hpp"
 #include "extensions/snippet_manager.hpp"
@@ -207,6 +212,11 @@ class IdeShell {
     void renderCrashDumpModal();
     void renderDocGenModal();
     void renderTelemetryModal();
+    void renderBloatModal();
+    void renderFormatStudioModal();
+    void renderCMakeGraphModal();
+    void renderClipboardRingModal();
+    void renderHealthAuditModal();
     void startAsyncTestDiscovery();
     void runCompilerExplorer(zd::extensions::CompilerViewMode mode);
     void applyLayoutPreset(const zd::extensions::LayoutPreset& p);
@@ -344,6 +354,11 @@ class IdeShell {
     zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
     zd::extensions::DocGenerator docGenerator_;
     zd::extensions::TelemetryStrip telemetryStrip_;
+    zd::extensions::BinarySizeAnalyzer binarySizeAnalyzer_;
+    zd::extensions::FormatStudio formatStudio_;
+    zd::extensions::CMakeGraphInspector cmakeGraph_;
+    zd::extensions::ClipboardRing clipboardRing_;
+    zd::extensions::ProjectHealthAudit healthAudit_;
     zd::extensions::WasmExtensionHost wasmHost_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
@@ -366,6 +381,18 @@ class IdeShell {
     bool showCrashDumpModal_ = false;
     bool showDocGenModal_ = false;
     bool showTelemetryModal_ = false;
+    bool showBloatModal_ = false;
+    bool showFormatStudioModal_ = false;
+    bool showCMakeGraphModal_ = false;
+    bool showClipboardRingModal_ = false;
+    bool showHealthAuditModal_ = false;
+    char bloatInputBuf_[4096]{};
+    zd::extensions::BloatReport bloatReport_;
+    zd::extensions::ClangFormatConfig formatConfig_;
+    zd::extensions::CMakeGraphReport cmakeGraphReport_;
+    char clipFilterBuf_[128]{};
+    double lastClipPollTime_ = 0.0;
+    zd::extensions::HealthAuditReport healthReport_;
     std::vector<zd::extensions::DiscoveredTestCase> discoveredTests_;
     std::optional<std::future<std::vector<zd::extensions::DiscoveredTestCase>>> pendingTestDiscovery_;
     int explorerOptIdx_ = 1; // 0=-O0, 1=-O2, 2=-O3

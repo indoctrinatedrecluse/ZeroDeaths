@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.clipboard_ring",
+  "displayName": "Clipboard Ring & Paste History",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["ui.clipboard.read", "ui.clipboard.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.clipboard_ring"],
+  "ownsTargets": ["clipboard_ring_panel"],
+  "priority": 41
+}

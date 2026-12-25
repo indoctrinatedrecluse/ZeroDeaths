@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.health_audit",
+  "displayName": "Project Health & Audit Dashboard",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["diagnostics.read", "telemetry.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.health_audit"],
+  "ownsTargets": ["health_audit_panel"],
+  "priority": 40
+}

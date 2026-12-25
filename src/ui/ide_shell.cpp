@@ -155,6 +155,11 @@ IdeShell::IdeShell(Workbench& workbench,
     crashDumpAnalyzer_.registerWithIde(extManager_, &pulse_);
     docGenerator_.registerWithIde(extManager_, &pulse_);
     telemetryStrip_.registerWithIde(extManager_, &pulse_);
+    binarySizeAnalyzer_.registerWithIde(extManager_, &pulse_);
+    formatStudio_.registerWithIde(extManager_, &pulse_);
+    cmakeGraph_.registerWithIde(extManager_, &pulse_);
+    clipboardRing_.registerWithIde(extManager_, &pulse_);
+    healthAudit_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -354,6 +359,11 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     crashDumpAnalyzer_.registerWithIde(extManager_, &pulse_);
     docGenerator_.registerWithIde(extManager_, &pulse_);
     telemetryStrip_.registerWithIde(extManager_, &pulse_);
+    binarySizeAnalyzer_.registerWithIde(extManager_, &pulse_);
+    formatStudio_.registerWithIde(extManager_, &pulse_);
+    cmakeGraph_.registerWithIde(extManager_, &pulse_);
+    clipboardRing_.registerWithIde(extManager_, &pulse_);
+    healthAudit_.registerWithIde(extManager_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -1776,6 +1786,11 @@ void IdeShell::render() {
     renderCrashDumpModal();
     renderDocGenModal();
     renderTelemetryModal();
+    renderBloatModal();
+    renderFormatStudioModal();
+    renderCMakeGraphModal();
+    renderClipboardRingModal();
+    renderHealthAuditModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -4426,7 +4441,8 @@ void IdeShell::renderSplitters() {
                             showRegexLabModal_ || showLayoutsModal_ || showTimelineModal_ ||
                             showPkgModal_ || showTestAdaptersModal_ || showExplorerModal_ ||
                             showCrashDumpModal_ || showDocGenModal_ || showTelemetryModal_ ||
-                            showCppPreviewModal_;
+                            showBloatModal_ || showFormatStudioModal_ || showCMakeGraphModal_ ||
+                            showClipboardRingModal_ || showHealthAuditModal_ || showCppPreviewModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4858,6 +4874,24 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::TelemetryStrip::kExtensionId && en) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Open##ext_open_tm")) showTelemetryModal_ = true;
+            } else if (m.id == zd::extensions::BinarySizeAnalyzer::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_bl")) showBloatModal_ = true;
+            } else if (m.id == zd::extensions::FormatStudio::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_fs")) showFormatStudioModal_ = true;
+            } else if (m.id == zd::extensions::CMakeGraphInspector::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_cg")) {
+                    cmakeGraphReport_ = cmakeGraph_.inspectFile(workspaceRoot_ / "CMakeLists.txt", opCoordinator_, &pulse_);
+                    showCMakeGraphModal_ = true;
+                }
+            } else if (m.id == zd::extensions::ClipboardRing::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_cr")) showClipboardRingModal_ = true;
+            } else if (m.id == zd::extensions::ProjectHealthAudit::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_ha")) showHealthAuditModal_ = true;
             }
         }
         ImGui::Separator();
@@ -5240,6 +5274,14 @@ void IdeShell::renderCommandPaletteModal() {
     add("CrashDump", "Open Crash Dump & Core Analyzer (WinDbg / LLDB)", "", [&]() { showCrashDumpModal_ = true; });
     add("Docs", "Open Doxygen / Docstring Generator", "", [&]() { showDocGenModal_ = true; });
     add("Telemetry", "Open Live Memory & Perf Telemetry", "", [&]() { showTelemetryModal_ = true; });
+    add("Bloat", "Open Binary Size & Symbol Map Analyzer", "", [&]() { showBloatModal_ = true; });
+    add("Format", "Open Clang-Format Style Designer", "", [&]() { showFormatStudioModal_ = true; });
+    add("CMake", "Open CMake Target & Link Inspector", "", [&]() {
+        cmakeGraphReport_ = cmakeGraph_.inspectFile(workspaceRoot_ / "CMakeLists.txt", opCoordinator_, &pulse_);
+        showCMakeGraphModal_ = true;
+    });
+    add("Clipboard", "Open Clipboard Ring & Paste History", "", [&]() { showClipboardRingModal_ = true; });
+    add("Health", "Open Project Health & Audit Dashboard", "", [&]() { showHealthAuditModal_ = true; });
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -5323,6 +5365,9 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "Regex" || it.category == "Timeline") catCol = palette::kAmethyst;
             else if (it.category == "Tests" || it.category == "Docs") catCol = palette::kIceBlue;
             else if (it.category == "Explorer" || it.category == "CrashDump" || it.category == "Telemetry") catCol = palette::kCrimsonHot;
+            else if (it.category == "Bloat" || it.category == "CMake") catCol = palette::kGold;
+            else if (it.category == "Format" || it.category == "Clipboard") catCol = palette::kCyan;
+            else if (it.category == "Health") catCol = palette::kEmerald;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -6703,6 +6748,235 @@ void IdeShell::renderTelemetryModal() {
         ImGui::PlotLines("Frame Time (ms)", hist.data(), static_cast<int>(hist.size()),
                          0, nullptr, 0.0f, std::max(33.3f, st.maxFrameMs), ImVec2(-1, 140.0f));
     }
+    ImGui::End();
+}
+
+void IdeShell::renderBloatModal() {
+    if (!showBloatModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 460.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Binary Size & Symbol Map Analyzer (zd.cpp.bloat)", &showBloatModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kGold);
+    ImGui::TextDisabled("Paste output from `llvm-nm --size-sort -C <binary>` or `nm --size-sort`:");
+    ImGui::InputTextMultiline("##bl_in", bloatInputBuf_, sizeof(bloatInputBuf_), ImVec2(-1, 110.0f));
+    if (ImGui::SmallButton("Analyze Symbols")) {
+        auto lease = opCoordinator_.tryAcquire(zd::extensions::BinarySizeAnalyzer::kResourceKey,
+                                               zd::extensions::BinarySizeAnalyzer::kExtensionId,
+                                               zd::resolver::LeaseMode::SharedRead);
+        if (lease.valid()) {
+            bloatReport_ = zd::extensions::BinarySizeAnalyzer::parseNmSizeSort(bloatInputBuf_, 50, &pulse_);
+            opCoordinator_.release(lease);
+        }
+    }
+    wrapSameLine(180.0f);
+    ImGui::TextDisabled("Total: %.1f KB  |  Top: %zu symbol(s)",
+                        static_cast<double>(bloatReport_.totalBytes) / 1024.0, bloatReport_.topSymbols.size());
+    ImGui::Separator();
+    if (beginHiddenScroll("##zd_bl_list", ImVec2(0, 0), true)) {
+        for (const auto& s : bloatReport_.topSymbols) {
+            const double kb = static_cast<double>(s.sizeBytes) / 1024.0;
+            ImGui::TextColored(kb > 64.0 ? palette::crimsonVec() : palette::ivoryVec(),
+                               "%8.2f KB  [%s]  %s", kb, s.type.c_str(), s.symbol.c_str());
+        }
+        if (bloatReport_.topSymbols.empty()) ImGui::TextDisabled("No parsed symbols yet.");
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderFormatStudioModal() {
+    if (!showFormatStudioModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Clang-Format Style Designer (zd.code.format_studio)", &showFormatStudioModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+
+    static const char* kStyles[] = {"LLVM", "Google", "Chromium", "Mozilla", "WebKit", "Microsoft"};
+    int sIdx = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (formatConfig_.basedOnStyle == kStyles[i]) { sIdx = i; break; }
+    }
+    if (ImGui::Combo("BasedOnStyle", &sIdx, kStyles, 6)) formatConfig_.basedOnStyle = kStyles[sIdx];
+    ImGui::SliderInt("IndentWidth", &formatConfig_.indentWidth, 2, 8);
+    ImGui::SliderInt("ColumnLimit", &formatConfig_.columnLimit, 0, 180);
+    static const char* kPtr[] = {"Left", "Right", "Middle"};
+    int pIdx = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (formatConfig_.pointerAlignment == kPtr[i]) { pIdx = i; break; }
+    }
+    if (ImGui::Combo("PointerAlignment", &pIdx, kPtr, 3)) formatConfig_.pointerAlignment = kPtr[pIdx];
+    ImGui::Checkbox("UseTab", &formatConfig_.useTab);
+    ImGui::SameLine();
+    ImGui::Checkbox("SortIncludes", &formatConfig_.sortIncludes);
+
+    const std::string preview = zd::extensions::FormatStudio::toYaml(formatConfig_);
+    ImGui::InputTextMultiline("##fs_yaml", const_cast<char*>(preview.c_str()),
+                              preview.size() + 1, ImVec2(-1, 180.0f),
+                              ImGuiInputTextFlags_ReadOnly);
+    if (ImGui::Button("Write .clang-format (WAL)")) {
+        std::string err;
+        if (formatStudio_.saveClangFormat(workspaceRoot_, formatConfig_, preservation_, opCoordinator_, pulse_, &err)) {
+            pushToast("Saved .clang-format to workspace root", ToastKind::Success);
+        } else {
+            pushToast(err, ToastKind::Error);
+        }
+    }
+    wrapBeforeButton("Copy YAML");
+    if (ImGui::Button("Copy YAML")) ImGui::SetClipboardText(preview.c_str());
+    ImGui::End();
+}
+
+void IdeShell::renderCMakeGraphModal() {
+    if (!showCMakeGraphModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(700.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("CMake Target & Link Inspector (zd.build.graph)", &showCMakeGraphModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kGold);
+    if (ImGui::SmallButton("Rescan CMakeLists.txt")) {
+        cmakeGraphReport_ = cmakeGraph_.inspectFile(workspaceRoot_ / "CMakeLists.txt", opCoordinator_, &pulse_);
+    }
+    wrapSameLine(200.0f);
+    ImGui::TextDisabled("%zu target(s)  |  %zu subdir(s)",
+                        cmakeGraphReport_.targets.size(), cmakeGraphReport_.subdirectories.size());
+    ImGui::Separator();
+    if (beginHiddenScroll("##zd_cg_list", ImVec2(0, 0), true)) {
+        for (const auto& t : cmakeGraphReport_.targets) {
+            ImGui::TextColored(t.kind == "executable" ? palette::crimsonVec() : palette::blueVec(),
+                               "[%s] %s", t.kind.c_str(), t.name.c_str());
+            for (const auto& lib : t.linkedLibs) {
+                ImGui::TextDisabled("    -> %s", lib.c_str());
+            }
+        }
+        if (!cmakeGraphReport_.subdirectories.empty()) {
+            ImGui::Separator();
+            ImGui::TextColored(palette::ivoryVec(), "Subdirectories:");
+            for (const auto& sd : cmakeGraphReport_.subdirectories) ImGui::BulletText("%s", sd.c_str());
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderClipboardRingModal() {
+    if (!showClipboardRingModal_) return;
+    const double now = ImGui::GetTime();
+    if (now - lastClipPollTime_ >= 0.75) {
+        lastClipPollTime_ = now;
+        if (const char* cur = ImGui::GetClipboardText()) {
+            clipboardRing_.push(cur, &opCoordinator_, &pulse_);
+        }
+    }
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(660.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Clipboard Ring & Paste History (zd.ui.clipboard_ring)", &showClipboardRingModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+    if (ImGui::SmallButton("Capture Now")) {
+        if (const char* cur = ImGui::GetClipboardText()) {
+            clipboardRing_.push(cur, &opCoordinator_, &pulse_);
+        }
+    }
+    wrapBeforeButton("Clear Unpinned");
+    if (ImGui::SmallButton("Clear Unpinned")) clipboardRing_.clearUnpinned();
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##cr_filter", "Filter clipboard history...", clipFilterBuf_, sizeof(clipFilterBuf_));
+    ImGui::Separator();
+
+    const auto& all = clipboardRing_.items();
+    const auto idxs = clipboardRing_.filterIndices(clipFilterBuf_);
+    if (beginHiddenScroll("##zd_cr_list", ImVec2(0, 0), true)) {
+        for (std::size_t idx : idxs) {
+            const auto& item = all[idx];
+            ImGui::TextColored(item.pinned ? palette::goldVec() : palette::boneVec(),
+                               "%s%s", item.pinned ? "[PIN] " : "", item.preview.c_str());
+            if (ImGui::SmallButton(("Copy##crc_" + std::to_string(idx)).c_str())) {
+                ImGui::SetClipboardText(item.text.c_str());
+                pushToast("Restored clipboard entry", ToastKind::Info);
+            }
+            wrapBeforeButton(("Pin##crp_" + std::to_string(idx)).c_str());
+            if (ImGui::SmallButton((std::string(item.pinned ? "Unpin" : "Pin") + "##crp_" + std::to_string(idx)).c_str())) {
+                clipboardRing_.togglePin(idx);
+            }
+            ImGui::Separator();
+        }
+        if (idxs.empty()) ImGui::TextDisabled("Clipboard ring empty.");
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderHealthAuditModal() {
+    if (!showHealthAuditModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(620.0f, 400.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Project Health & Audit Dashboard (zd.ui.health_audit)", &showHealthAuditModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kEmerald);
+
+    auto runAudit = [&]() {
+        zd::extensions::HealthInputs in;
+        in.registeredExtensions = static_cast<int>(extManager_.manifests().size());
+        in.resolveValid = lastPlan_.valid;
+        in.resolveConflicts = static_cast<int>(lastPlan_.conflicts.size());
+        in.pulseUnreadErrors = static_cast<int>(pulse_.unreadCount());
+        for (const auto& d : frameProblems_) {
+            if (d.severity == "error") ++in.buildErrors;
+            else if (d.severity == "warning") ++in.buildWarnings;
+        }
+        for (const auto& t : toolchain_.all()) {
+            ++in.toolsTotal;
+            if (t.found) ++in.toolsFound;
+        }
+        const auto td = zd::extensions::TodoScanner::summarize(todoItems_);
+        in.todoFixmeBugs = td.fixmeCount + td.bugCount;
+        in.missingIncludeGuards = includeReport_.missingGuards;
+        in.missingSpdxHeaders = licenseReport_.missing;
+        healthReport_ = zd::extensions::ProjectHealthAudit::evaluate(in, &pulse_);
+    };
+
+    if (healthReport_.checks.empty()) runAudit();
+    if (ImGui::SmallButton("Re-run Audit")) runAudit();
+    wrapSameLine(200.0f);
+    ImGui::TextColored(healthReport_.score >= 80 ? palette::emeraldVec()
+                                                 : (healthReport_.score >= 60 ? palette::goldVec() : palette::crimsonVec()),
+                       "Grade %c  (%d / 100)", healthReport_.grade, healthReport_.score);
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_ha_list", ImVec2(0, 0), true)) {
+        for (const auto& ch : healthReport_.checks) {
+            ImVec4 col = palette::emeraldVec();
+            const char* badge = "[OK]";
+            if (ch.status == "warn") { col = palette::goldVec(); badge = "[WARN]"; }
+            else if (ch.status == "fail") { col = palette::crimsonVec(); badge = "[FAIL]"; }
+            ImGui::TextColored(col, "%s %s", badge, ch.label.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", ch.detail.c_str());
+        }
+    }
+    endHiddenScroll();
     ImGui::End();
 }
 

@@ -1,0 +1,16 @@
+{
+  "id": "zd.code.format_studio",
+  "displayName": "Clang-Format Style Designer",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["file.read", "file.write"],
+  "requiresExtensions": [
+    { "id": "zd.lsp.clangd", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["code.format.config"],
+  "ownsTargets": ["format_style_studio"],
+  "priority": 43
+}

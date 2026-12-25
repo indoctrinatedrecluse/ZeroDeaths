@@ -151,20 +151,25 @@ add_library(zerodeaths_core STATIC
   src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
+  src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
   src/extensions/breadcrumbs.cpp
+  src/extensions/clipboard_ring.cpp
+  src/extensions/cmake_graph.cpp
   src/extensions/compiler_explorer.cpp
   src/extensions/crashdump_analyzer.cpp
   src/extensions/doc_generator.cpp
   src/extensions/env_profiles.cpp
   src/extensions/extension_manager.cpp
   src/extensions/file_timeline.cpp
+  src/extensions/format_studio.cpp
   src/extensions/hex_viewer.cpp
   src/extensions/include_manager.cpp
   src/extensions/keybind_manager.cpp
   src/extensions/layout_presets.cpp
   src/extensions/license_checker.cpp
   src/extensions/package_bridge.cpp
+  src/extensions/project_health.cpp
   src/extensions/regex_lab.cpp
   src/extensions/scratchpad.cpp
   src/extensions/snippet_manager.cpp
@@ -391,6 +396,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_batch4_extensions_tests tests/batch4_extensions_tests.cpp)
   target_link_libraries(zerodeaths_batch4_extensions_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_batch4_extensions_tests COMMAND zerodeaths_batch4_extensions_tests)
+
+  add_executable(zerodeaths_batch5_extensions_tests tests/batch5_extensions_tests.cpp)
+  target_link_libraries(zerodeaths_batch5_extensions_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_batch5_extensions_tests COMMAND zerodeaths_batch5_extensions_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

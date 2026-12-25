@@ -116,6 +116,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - **Crash Dump & Core Analyzer** (`zd.debug.crashdump`, `src/extensions/crashdump_analyzer.{hpp,cpp}`, `extensions/zd.crashdump/manifest.json`): MDMP/ELF header inspection, WinDbg/LLDB command builders, and faulting frame parser.
   - **Doxygen / Docstring Generator** (`zd.docs.doxygen`, `src/extensions/doc_generator.{hpp,cpp}`, `extensions/zd.docs/manifest.json`): generates `@brief`/`@param`/`@return` blocks from active signatures + Doxygen warning parser.
   - **Live Memory & Perf Telemetry** (`zd.ui.telemetry`, `src/extensions/telemetry_strip.{hpp,cpp}`, `extensions/zd.telemetry/manifest.json`): rolling frame-time sparkline, FPS stats, process working-set memory (`K32GetProcessMemoryInfo`), and Pulse frame-spike warnings.
+- **Extension Ecosystem — Batch 5 (advanced diagnostics & workflow suite):**
+  - **Binary Size & Symbol Map Analyzer** (`zd.cpp.bloat`, `src/extensions/binary_size_analyzer.{hpp,cpp}`, `extensions/zd.bloat/manifest.json`): parses `llvm-nm --size-sort` dumps, flags oversized symbols (`> 64 KB`), and emits Pulse warnings.
+  - **Clang-Format Style Designer** (`zd.code.format_studio`, `src/extensions/format_studio.{hpp,cpp}`, `extensions/zd.format_studio/manifest.json`): live `.clang-format` YAML builder with WAL-backed atomic save under `code.format.config` lease.
+  - **CMake Target & Link Inspector** (`zd.build.graph`, `src/extensions/cmake_graph.{hpp,cpp}`, `extensions/zd.cmake_graph/manifest.json`): parses `CMakeLists.txt` targets, link edges, and subdirectories (`deferred: true` on `zd.build.cmake`).
+  - **Clipboard Ring & Paste History** (`zd.ui.clipboard_ring`, `src/extensions/clipboard_ring.{hpp,cpp}`, `extensions/zd.clipboard_ring/manifest.json`): deduplicated 30-slot clipboard history with pinning and search.
+  - **Project Health & Audit Dashboard** (`zd.ui.health_audit`, `src/extensions/project_health.{hpp,cpp}`, `extensions/zd.health_audit/manifest.json`): aggregates Foundry/Resolve, Pulse, build, toolchain, TODO, include guard, and SPDX signals into a 0–100 A–F score.
 
 ---
 
