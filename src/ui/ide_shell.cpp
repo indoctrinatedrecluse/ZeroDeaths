@@ -107,6 +107,7 @@ IdeShell::IdeShell(Workbench& workbench,
       plugins_(plugins) {
     refreshToolchain();
     extManager_.registerBuiltinManifests();
+    snippetManager_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -274,6 +275,8 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     pulse_.loadJournal(root / ".zerodeaths" / "events.jsonl");
     extManager_.scanExtensionsDir(root / "extensions");
     extManager_.scanExtensionsDir(root / ".zerodeaths" / "extensions");
+    snippetManager_.registerWithIde(extManager_, &pulse_);
+    snippetManager_.loadFromFile(root / ".zerodeaths" / "snippets.json", &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -1467,9 +1470,9 @@ void IdeShell::openDiffForFile(const std::string& relativePath) {
 
 void IdeShell::updateLayout() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float maxSide = std::min(kMaxSidebarW, std::max(kMinSidebarW, vp->Size.x * 0.45f));
+    const float maxSide = std::min(kMaxSidebarW, std::max(kMinSidebarW, vp->Size.x * 0.35f));
     sidebarW_ = std::clamp(sidebarW_, kMinSidebarW, maxSide);
-    const float maxBot = std::min(kMaxBottomH, std::max(kMinBottomH, vp->Size.y * 0.48f));
+    const float maxBot = std::min(kMaxBottomH, std::max(kMinBottomH, vp->Size.y * 0.42f));
     bottomH_ = std::clamp(bottomH_, kMinBottomH, maxBot);
 
     const float leftX = vp->Pos.x + kRailW + (sidebarOpen_ ? sidebarW_ : 0.0f);
@@ -1525,6 +1528,7 @@ void IdeShell::render() {
         ImGui::End();
     }
     renderCommandPaletteModal();
+    renderSnippetsModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -1576,15 +1580,18 @@ void IdeShell::renderTitleBar() {
             x += 26.0f;
         }
 
-        // Engraved title wordmark + subtle version badge
+        // Engraved title wordmark + subtle version badge (spaced dynamically for any font scale)
         const char* title = "ZERO DEATHS";
         const ImVec2 ts = ImGui::CalcTextSize(title);
         ImGui::SetCursorPos(ImVec2(x, (h - ts.y) * 0.5f));
         ImGui::TextColored(palette::ivoryVec(), "%s", title);
-        x += ts.x + 8.0f;
-        drawBadgePill(dl, ImVec2(wp.x + x + 16.0f, wp.y + h * 0.5f), "v0.1",
+        const char* ver = "v0.1";
+        const ImVec2 vs = ImGui::CalcTextSize(ver);
+        const float badgeW = std::max(vs.y + 4.0f, vs.x + 12.0f);
+        x += ts.x + 12.0f;
+        drawBadgePill(dl, ImVec2(wp.x + x + badgeW * 0.5f, wp.y + h * 0.5f), ver,
                       IM_COL32(212, 51, 68, 52), palette::kBone);
-        x += 40.0f;
+        x += badgeW + 14.0f;
 
         // Helper that excludes menu/button rects from HTCAPTION so clicks always reach ImGui
         auto markClient = [](ImVec2 a, ImVec2 b) {
@@ -2019,21 +2026,11 @@ void IdeShell::renderSidebarDrawer() {
 
 void IdeShell::renderSidebarExplorer() {
     drawPanelHeader("EXPLORER", workspaceRoot_.empty() ? "" : workspaceRoot_.filename().string().c_str(), palette::kCrimson);
-    ImGui::SetNextItemWidth(-108.0f);
+    ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputTextWithHint("##zd_exp_filter", "Filter files...", explorerFilterBuf_, sizeof(explorerFilterBuf_));
-    ImGui::SameLine();
-    if (ImGui::SmallButton(useEnhancedExplorer_ ? "Ned" : "ZD")) {
-        useEnhancedExplorer_ = !useEnhancedExplorer_;
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Zero Deaths tree vs Ned tree");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Open")) {
-        if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
-    }
-    ImGui::SetNextItemWidth(-48.0f);
-    ImGui::InputTextWithHint("##zd_newfile", "New file path...", newFileBuf_, sizeof(newFileBuf_));
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+ File") && newFileBuf_[0] != '\0' && !workspaceRoot_.empty()) {
+
+    auto createNewFile = [&]() {
+        if (newFileBuf_[0] == '\0' || workspaceRoot_.empty()) return;
         const auto target = (workspaceRoot_ / newFileBuf_).lexically_normal();
         auto sr = preservation_.atomicSave(target, "", "new-file");
         if (sr.ok) {
@@ -2045,6 +2042,22 @@ void IdeShell::renderSidebarExplorer() {
         } else {
             pushToast("Create failed: " + sr.error, ToastKind::Error);
         }
+    };
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::InputTextWithHint("##zd_newfile", "New file path (Enter)...", newFileBuf_, sizeof(newFileBuf_),
+                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
+        createNewFile();
+    }
+
+    if (ImGui::SmallButton("+ File")) createNewFile();
+    wrapBeforeButton(useEnhancedExplorer_ ? "Ned" : "ZD");
+    if (ImGui::SmallButton(useEnhancedExplorer_ ? "Ned" : "ZD")) {
+        useEnhancedExplorer_ = !useEnhancedExplorer_;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Zero Deaths tree vs Ned tree");
+    wrapBeforeButton("Open");
+    if (ImGui::SmallButton("Open")) {
+        if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
     }
 
     if (!useEnhancedExplorer_) {
@@ -2052,18 +2065,23 @@ void IdeShell::renderSidebarExplorer() {
         return;
     }
 
+    wrapBeforeButton("Refresh##exp_ref");
     if (ImGui::SmallButton("Refresh##exp_ref")) {
         refreshWorkspaceFileCache();
         refreshVcs();
     }
-    ImGui::SameLine();
+    wrapBeforeButton("H/S");
     if (ImGui::SmallButton("H/S")) switchHeaderSourceActive();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch Header/Source (Alt+O)");
-    ImGui::SameLine();
+    wrapBeforeButton("Run File");
     if (ImGui::SmallButton("Run File")) {
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
             runSingleFile(api->path(), false);
         }
+    }
+    wrapBeforeButton("Snippets");
+    if (ImGui::SmallButton("Snippets")) {
+        showSnippetsModal_ = true;
     }
     ImGui::Separator();
 
@@ -2216,7 +2234,7 @@ void IdeShell::renderSidebarExplorer() {
         }
     };
 
-    if (beginHiddenScroll("##zd_exp_tree", ImVec2(0, 0), false)) {
+    if (beginHiddenScroll("##zd_exp_tree", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar)) {
         if (workspaceFileCache_.empty()) {
             ImGui::TextDisabled("No workspace files. Click 'Open'.");
         } else {
@@ -2645,6 +2663,8 @@ void IdeShell::renderSidebarIntel() {
                 if (ImGui::SmallButton("View ASM (-S -O2)")) previewCppTransform(activeFile, true);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Preproc (-E)")) previewCppTransform(activeFile, false);
+                wrapBeforeButton("Snippets##cpp_sn");
+                if (ImGui::SmallButton("Snippets##cpp_sn")) showSnippetsModal_ = true;
 
                 const std::string src = readFileText(activeFile);
                 if (ImGui::CollapsingHeader("Symbol Outline", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -4212,81 +4232,96 @@ void IdeShell::handleShortcuts() {
 void IdeShell::renderSplitters() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImGuiIO& io = ImGui::GetIO();
-    constexpr float kHit = 6.0f;
+    constexpr float kHit = 10.0f;
+    const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    const bool modalBlock = showAbout_ || showCmdPalette_ || showSettings_ || showBpCondModal_ || showSnippetsModal_ || showCppPreviewModal_;
+    const ImVec2 mouse = io.MousePos;
 
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
-
-    const ImGuiWindowFlags sflags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoDocking |
-        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
+    ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
 
     // 1. Vertical splitter between Left Sidebar and center editor cavity
     if (sidebarOpen_) {
-        const float sx = vp->Pos.x + kRailW + sidebarW_ - kHit * 0.5f;
+        const float lineX = vp->Pos.x + kRailW + sidebarW_;
         const float sy = vp->Pos.y + kTitleBarH;
         const float sh = vp->Size.y - kTitleBarH - kStatusBarH;
-        ImGui::SetNextWindowPos(ImVec2(sx, sy));
-        ImGui::SetNextWindowSize(ImVec2(kHit, sh));
-        if (ImGui::Begin("##zd_split_side", nullptr, sflags)) {
-            ImGui::InvisibleButton("##zd_split_side_btn", ImVec2(kHit, sh));
-            const bool hov = ImGui::IsItemHovered();
-            const bool act = ImGui::IsItemActive();
-            if (hov || act) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-                ImGui::GetWindowDrawList()->AddLine(
-                    ImVec2(sx + kHit * 0.5f, sy),
-                    ImVec2(sx + kHit * 0.5f, sy + sh),
-                    act ? kCrimsonHot : kCrimson, act ? 2.5f : 1.5f);
-            }
-            if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                sidebarW_ = kDefaultSidebarW;
-                saveState();
-            } else if (act) {
-                const float maxSide = std::min(kMaxSidebarW, std::max(kMinSidebarW, vp->Size.x * 0.45f));
-                sidebarW_ = std::clamp(sidebarW_ + io.MouseDelta.x, kMinSidebarW, maxSide);
-            }
-            if (ImGui::IsItemDeactivated()) saveState();
+        const bool inBand = !popupOpen && !modalBlock &&
+                            mouse.x >= (lineX - kHit * 0.5f) && mouse.x <= (lineX + kHit * 0.5f) &&
+                            mouse.y >= sy && mouse.y <= (sy + sh);
+
+        if (inBand && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            sidebarW_ = kDefaultSidebarW;
+            draggingSidebarSplitter_ = false;
+            saveState();
+        } else if (inBand && !draggingBottomSplitter_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            draggingSidebarSplitter_ = true;
         }
-        ImGui::End();
+        if (draggingSidebarSplitter_) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float maxSide = std::min(kMaxSidebarW, std::max(kMinSidebarW, vp->Size.x * 0.35f));
+                sidebarW_ = std::clamp(mouse.x - (vp->Pos.x + kRailW), kMinSidebarW, maxSide);
+            } else {
+                draggingSidebarSplitter_ = false;
+                saveState();
+            }
+        }
+
+        const bool hot = inBand || draggingSidebarSplitter_;
+        if (hot) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            fg->AddLine(ImVec2(lineX, sy), ImVec2(lineX, sy + sh),
+                        draggingSidebarSplitter_ ? kCrimsonHot : kCrimson,
+                        draggingSidebarSplitter_ ? 2.5f : 2.0f);
+        }
+        // Subtle always-visible center grip handle pill
+        const float midY = sy + sh * 0.5f;
+        fg->AddRectFilled(ImVec2(lineX - 2.0f, midY - 18.0f),
+                          ImVec2(lineX + 2.0f, midY + 18.0f),
+                          hot ? kCrimsonHot : IM_COL32(120, 134, 160, 165), 2.0f);
+    } else {
+        draggingSidebarSplitter_ = false;
     }
 
     // 2. Horizontal splitter between center editor cavity and Bottom Drawer
     if (bottomOpen_) {
         const float bx = vp->Pos.x + kRailW + (sidebarOpen_ ? sidebarW_ : 0.0f);
         const float bw = vp->Size.x - kRailW - (sidebarOpen_ ? sidebarW_ : 0.0f);
-        const float by = vp->Pos.y + vp->Size.y - kStatusBarH - bottomH_ - kHit * 0.5f;
-        ImGui::SetNextWindowPos(ImVec2(bx, by));
-        ImGui::SetNextWindowSize(ImVec2(bw, kHit));
-        if (ImGui::Begin("##zd_split_bot", nullptr, sflags)) {
-            ImGui::InvisibleButton("##zd_split_bot_btn", ImVec2(bw, kHit));
-            const bool hov = ImGui::IsItemHovered();
-            const bool act = ImGui::IsItemActive();
-            if (hov || act) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                ImGui::GetWindowDrawList()->AddLine(
-                    ImVec2(bx, by + kHit * 0.5f),
-                    ImVec2(bx + bw, by + kHit * 0.5f),
-                    act ? kCrimsonHot : kCrimson, act ? 2.5f : 1.5f);
-            }
-            if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                bottomH_ = kDefaultBottomH;
-                saveState();
-            } else if (act) {
-                const float maxBot = std::min(kMaxBottomH, std::max(kMinBottomH, vp->Size.y * 0.48f));
-                bottomH_ = std::clamp(bottomH_ - io.MouseDelta.y, kMinBottomH, maxBot);
-            }
-            if (ImGui::IsItemDeactivated()) saveState();
-        }
-        ImGui::End();
-    }
+        const float lineY = vp->Pos.y + vp->Size.y - kStatusBarH - bottomH_;
+        const bool inBand = !popupOpen && !modalBlock &&
+                            mouse.x >= bx && mouse.x <= (bx + bw) &&
+                            mouse.y >= (lineY - kHit * 0.5f) && mouse.y <= (lineY + kHit * 0.5f);
 
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(3);
+        if (inBand && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            bottomH_ = kDefaultBottomH;
+            draggingBottomSplitter_ = false;
+            saveState();
+        } else if (inBand && !draggingSidebarSplitter_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            draggingBottomSplitter_ = true;
+        }
+        if (draggingBottomSplitter_) {
+            if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                const float maxBot = std::min(kMaxBottomH, std::max(kMinBottomH, vp->Size.y * 0.42f));
+                bottomH_ = std::clamp((vp->Pos.y + vp->Size.y - kStatusBarH) - mouse.y, kMinBottomH, maxBot);
+            } else {
+                draggingBottomSplitter_ = false;
+                saveState();
+            }
+        }
+
+        const bool hot = inBand || draggingBottomSplitter_;
+        if (hot) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+            fg->AddLine(ImVec2(bx, lineY), ImVec2(bx + bw, lineY),
+                        draggingBottomSplitter_ ? kCrimsonHot : kCrimson,
+                        draggingBottomSplitter_ ? 2.5f : 2.0f);
+        }
+        // Subtle always-visible center grip handle pill
+        const float midX = bx + bw * 0.5f;
+        fg->AddRectFilled(ImVec2(midX - 18.0f, lineY - 2.0f),
+                          ImVec2(midX + 18.0f, lineY + 2.0f),
+                          hot ? kCrimsonHot : IM_COL32(120, 134, 160, 165), 2.0f);
+    } else {
+        draggingBottomSplitter_ = false;
+    }
 }
 
 void IdeShell::renderBreakpointConditionModal() {
@@ -4550,6 +4585,10 @@ void IdeShell::renderSidebarExtensions() {
             }
             ImGui::SameLine();
             ImGui::TextDisabled("[%s]", zd::extensions::extensionKindLabel(m.kind));
+            if (m.id == zd::extensions::SnippetManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_sn")) showSnippetsModal_ = true;
+            }
         }
         ImGui::Separator();
         ImGui::TextDisabled("WASM (Extism): %s  |  %zu discovered",
@@ -4856,6 +4895,11 @@ void IdeShell::renderCommandPaletteModal() {
     add("View", "Tests & Sanitizers", "", [&]() { openBottomTab(BottomTab::Tests); });
     add("View", "Pulse Notifications", "", [&]() { openBottomTab(BottomTab::Notifications); });
     add("View", "Foundry & Resolve (Extensions / Conflicts)", "", [&]() { selectSidebar(SidebarView::Extensions); });
+    add("Snippets", "Open Snippet Manager", "", [&]() { showSnippetsModal_ = true; });
+    for (const auto& sn : snippetManager_.all()) {
+        add("Snippets", "Insert: " + sn.title + " [" + sn.prefix + "]", "",
+            [this, sn]() { insertSnippetIntoEditor(sn); });
+    }
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -4930,6 +4974,7 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "C++") catCol = palette::kIceBlue;
             else if (it.category == "Git") catCol = palette::kGold;
             else if (it.category == "TUI" || it.category == "Terminal") catCol = palette::kCyan;
+            else if (it.category == "Snippets") catCol = palette::kEmerald;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -4950,6 +4995,163 @@ void IdeShell::renderCommandPaletteModal() {
         if (items.empty()) ImGui::TextDisabled("No matching commands or files.");
     }
     ImGui::EndChild();
+    ImGui::End();
+}
+
+void IdeShell::insertSnippetIntoEditor(const zd::extensions::SnippetEntry& s) {
+    ImGui::SetClipboardText(s.body.c_str());
+    auto* api = workbench_.activeApi();
+    if (!api) {
+        pushToast("Copied snippet '" + s.title + "' (no active editor)", ToastKind::Info);
+        return;
+    }
+    int row = 0, col = 0;
+    api->getCaret(row, col);
+    std::string doc = api->text();
+    // Compute byte offset for (row, col)
+    std::size_t off = 0;
+    int curRow = 0;
+    while (off < doc.size() && curRow < row) {
+        if (doc[off] == '\n') ++curRow;
+        ++off;
+    }
+    int curCol = 0;
+    while (off < doc.size() && doc[off] != '\n' && curCol < col) {
+        ++off;
+        ++curCol;
+    }
+    doc.insert(off, s.body);
+    api->setContent(doc);
+    api->forceColorUpdate();
+    api->requestFocus();
+    pushToast("Inserted snippet: " + s.title, ToastKind::Success);
+    zd::events::PulseEvent ev;
+    ev.source = "ext.snippets";
+    ev.category = zd::events::EventCategory::Extension;
+    ev.severity = zd::events::EventSeverity::Info;
+    ev.code = "SNIPPET_INSERTED";
+    ev.title = "Inserted snippet: " + s.title;
+    ev.message = s.prefix + " (" + s.language + ")";
+    ev.workspace = workspaceRoot_.filename().string();
+    pulse_.publish(std::move(ev));
+}
+
+void IdeShell::renderSnippetsModal() {
+    if (!showSnippetsModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Snippet Manager (zd.editor.snippets)", &showSnippetsModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kEmerald);
+
+    static const char* kLangs[] = {"all", "cpp", "c", "cmake", "rust", "general"};
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::Combo("##sn_lang", &snippetLangIdx_, kLangs, 6);
+    wrapSameLine(200.0f);
+    ImGui::SetNextItemWidth(std::max(140.0f, ImGui::GetContentRegionAvail().x));
+    ImGui::InputTextWithHint("##sn_filter", "Filter by title, prefix, or description...",
+                             snippetFilterBuf_, sizeof(snippetFilterBuf_));
+    ImGui::Separator();
+
+    const auto items = snippetManager_.filter(snippetFilterBuf_, kLangs[std::clamp(snippetLangIdx_, 0, 5)]);
+    if (selectedSnippetId_.empty() && !items.empty()) {
+        selectedSnippetId_ = items.front().id;
+    }
+
+    const zd::extensions::SnippetEntry* selected = nullptr;
+    for (const auto& s : items) {
+        if (s.id == selectedSnippetId_) { selected = &s; break; }
+    }
+
+    if (ImGui::BeginTable("##zd_sn_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV,
+                          ImVec2(0, 260.0f))) {
+        ImGui::TableSetupColumn("List", ImGuiTableColumnFlags_WidthFixed, 250.0f);
+        ImGui::TableSetupColumn("Preview", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextColumn();
+        if (beginHiddenScroll("##zd_sn_list", ImVec2(0, 0), false)) {
+            for (const auto& s : items) {
+                const std::string lbl = "[" + s.language + "] " + s.title + " (" + s.prefix + ")##sn_" + s.id;
+                if (ImGui::Selectable(lbl.c_str(), s.id == selectedSnippetId_)) {
+                    selectedSnippetId_ = s.id;
+                    selected = &s;
+                }
+            }
+            if (items.empty()) ImGui::TextDisabled("No matching snippets.");
+        }
+        endHiddenScroll();
+
+        ImGui::TableNextColumn();
+        if (selected) {
+            ImGui::TextColored(palette::ivoryVec(), "%s", selected->title.c_str());
+            ImGui::TextDisabled("Prefix: %s  |  Lang: %s  |  %s",
+                                selected->prefix.c_str(), selected->language.c_str(),
+                                selected->builtin ? "built-in" : "user");
+            if (!selected->description.empty()) ImGui::TextWrapped("%s", selected->description.c_str());
+            if (ImGui::SmallButton("Insert into Editor")) {
+                insertSnippetIntoEditor(*selected);
+                showSnippetsModal_ = false;
+            }
+            wrapBeforeButton("Copy##sn_cp");
+            if (ImGui::SmallButton("Copy##sn_cp")) {
+                ImGui::SetClipboardText(selected->body.c_str());
+                pushToast("Copied snippet to clipboard", ToastKind::Info);
+            }
+            if (!selected->builtin) {
+                wrapBeforeButton("Delete##sn_del");
+                if (ImGui::SmallButton("Delete##sn_del")) {
+                    std::string err;
+                    if (snippetManager_.removeSnippet(selected->id, opCoordinator_, pulse_, &err)) {
+                        snippetManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "snippets.json",
+                                                   preservation_, opCoordinator_, pulse_, &err);
+                        selectedSnippetId_.clear();
+                    } else {
+                        pushToast(err, ToastKind::Error);
+                    }
+                }
+            }
+            ImGui::Separator();
+            ImGui::InputTextMultiline("##sn_prev", const_cast<char*>(selected->body.c_str()),
+                                      selected->body.size() + 1, ImVec2(-1, -1),
+                                      ImGuiInputTextFlags_ReadOnly);
+        } else {
+            ImGui::TextDisabled("Select a snippet to preview.");
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("Create User Snippet (saved via WAL + Resolve Lease)")) {
+        ImGui::InputTextWithHint("Title##snt", "e.g. Fast IO", snippetTitleBuf_, sizeof(snippetTitleBuf_));
+        ImGui::InputTextWithHint("Prefix##snp", "e.g. fio", snippetPrefixBuf_, sizeof(snippetPrefixBuf_));
+        ImGui::InputTextWithHint("Description##snd", "Short description", snippetDescBuf_, sizeof(snippetDescBuf_));
+        ImGui::InputTextMultiline("Body##snb", snippetBodyBuf_, sizeof(snippetBodyBuf_), ImVec2(-1, 88.0f));
+        if (ImGui::Button("Save Snippet")) {
+            zd::extensions::SnippetEntry entry;
+            entry.title = snippetTitleBuf_;
+            entry.prefix = snippetPrefixBuf_;
+            entry.description = snippetDescBuf_;
+            entry.body = snippetBodyBuf_;
+            entry.language = (snippetLangIdx_ > 0 && snippetLangIdx_ < 6) ? kLangs[snippetLangIdx_] : "cpp";
+            std::string err;
+            if (snippetManager_.upsertUserSnippet(entry, opCoordinator_, pulse_, &err)) {
+                if (!workspaceRoot_.empty()) {
+                    snippetManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "snippets.json",
+                                               preservation_, opCoordinator_, pulse_, &err);
+                }
+                snippetTitleBuf_[0] = '\0';
+                snippetPrefixBuf_[0] = '\0';
+                snippetDescBuf_[0] = '\0';
+                snippetBodyBuf_[0] = '\0';
+                pushToast("Saved user snippet", ToastKind::Success);
+            } else {
+                pushToast(err, ToastKind::Error);
+            }
+        }
+    }
     ImGui::End();
 }
 

@@ -1,0 +1,18 @@
+{
+  "id": "zd.editor.snippets",
+  "displayName": "Snippet Manager",
+  "version": "1.0.0",
+  "kind": "ide",
+  "priority": 62,
+  "capabilities": [
+    "editor.insert",
+    "storage.snippets.read",
+    "storage.snippets.write"
+  ],
+  "provides": [
+    "editor.snippets"
+  ],
+  "ownsTargets": [
+    "snippet_provider"
+  ]
+}

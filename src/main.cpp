@@ -139,6 +139,7 @@ int main(int argc, char** argv) {
     // buttons replace the OS native title bar cleanly (with DWM shadow + Win11 snap).
     glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
 #endif
+    glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
 
     GLFWwindow* window = glfwCreateWindow(1440, 900, "Zero Deaths", nullptr, nullptr);
     if (!window) {
@@ -150,6 +151,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     configureWindowsWindow(window);
 #endif
+    glfwMaximizeWindow(window);
     applyGlfwWindowIcons(window, exeDir);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);

@@ -14,6 +14,7 @@
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/snippet_manager.hpp"
 #include "extensions/wasm_extension_host.hpp"
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
@@ -164,6 +165,8 @@ class IdeShell {
     void renderStatusBar();
     void renderAboutModal();
     void renderCommandPaletteModal();
+    void renderSnippetsModal();
+    void insertSnippetIntoEditor(const zd::extensions::SnippetEntry& s);
     void renderBreakpointConditionModal();
     void renderSettingsModal();
     void renderToasts();
@@ -214,7 +217,7 @@ class IdeShell {
     static constexpr float kTitleBarH = 44.0f;
     static constexpr float kRailW = 50.0f;
     static constexpr float kStatusBarH = 30.0f;
-    static constexpr float kDefaultSidebarW = 285.0f;
+    static constexpr float kDefaultSidebarW = 310.0f;
     static constexpr float kMinSidebarW = kDefaultSidebarW * 0.70f;
     static constexpr float kMaxSidebarW = kDefaultSidebarW * 1.30f;
     static constexpr float kDefaultBottomH = 215.0f;
@@ -222,6 +225,8 @@ class IdeShell {
     static constexpr float kMaxBottomH = kDefaultBottomH * 1.30f;
     bool sidebarOpen_ = true;
     bool bottomOpen_ = false;
+    bool draggingSidebarSplitter_ = false;
+    bool draggingBottomSplitter_ = false;
     float sidebarW_ = kDefaultSidebarW;
     float bottomH_ = kDefaultBottomH;
     SidebarView activeSidebar_ = SidebarView::Explorer;
@@ -267,7 +272,16 @@ class IdeShell {
     zd::events::EventHub pulse_;
     zd::toolchains::ToolchainInventory toolchainInv_;
     zd::extensions::ExtensionManager extManager_;
+    zd::extensions::SnippetManager snippetManager_;
     zd::extensions::WasmExtensionHost wasmHost_;
+    bool showSnippetsModal_ = false;
+    char snippetFilterBuf_[128]{};
+    int snippetLangIdx_ = 0;
+    std::string selectedSnippetId_;
+    char snippetTitleBuf_[128]{};
+    char snippetPrefixBuf_[64]{};
+    char snippetDescBuf_[256]{};
+    char snippetBodyBuf_[4096]{};
     std::vector<zd::extensions::WasmPluginInfo> discoveredWasmPlugins_;
     zd::extensions::ResolutionPlan lastPlan_;
     zd::resolver::OperationCoordinator opCoordinator_;

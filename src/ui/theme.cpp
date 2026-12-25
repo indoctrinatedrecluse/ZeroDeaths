@@ -155,17 +155,34 @@ void drawPanelHeader(const char* title, const char* rightHint, ImU32 accent) {
     const float availW = ImGui::GetContentRegionAvail().x;
     const float lh = ImGui::GetTextLineHeight();
     drawStatusDot(dl, ImVec2(sp.x + 5.0f, sp.y + lh * 0.5f), 2.8f, accent, false);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f);
+    const float titleStartX = ImGui::GetCursorPosX() + 14.0f;
+    ImGui::SetCursorPosX(titleStartX);
     ImGui::TextColored(palette::ivoryVec(), "%s", title);
+    const float titleW = ImGui::CalcTextSize(title).x;
     if (rightHint && rightHint[0] != '\0') {
         const float rw = ImGui::CalcTextSize(rightHint).x;
-        if (ImGui::GetContentRegionAvail().x > rw + 10.0f) {
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, availW - rw));
+        const float gap = 10.0f;
+        const float used = 14.0f + titleW + gap;
+        const float remain = availW - used;
+        if (remain >= rw) {
+            ImGui::SameLine(0.0f, 0.0f);
+            ImGui::SetCursorPosX(sp.x - ImGui::GetWindowPos().x + availW - rw);
+            ImGui::TextDisabled("%s", rightHint);
+        } else if (remain >= 34.0f) {
+            const float clipX0 = sp.x + used;
+            const float clipX1 = sp.x + availW;
+            dl->PushClipRect(ImVec2(clipX0, sp.y), ImVec2(clipX1, sp.y + lh + 2.0f), true);
+            dl->AddText(ImVec2(clipX0, sp.y), palette::kAsh, rightHint);
+            dl->PopClipRect();
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            if (mouse.x >= clipX0 && mouse.x <= clipX1 && mouse.y >= sp.y && mouse.y <= sp.y + lh + 2.0f &&
+                ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+                ImGui::SetTooltip("%s", rightHint);
+            }
         }
-        ImGui::TextDisabled("%s", rightHint);
     }
     const ImVec2 endSp = ImGui::GetCursorScreenPos();
-    drawGlowRule(dl, sp.x, sp.x + availW, endSp.y - 1.0f, accent);
+    drawGlowRule(dl, sp.x, sp.x + availW, std::max(sp.y + lh + 3.0f, endSp.y - 1.0f), accent);
     ImGui::Dummy(ImVec2(0.0f, 3.0f));
 }
 

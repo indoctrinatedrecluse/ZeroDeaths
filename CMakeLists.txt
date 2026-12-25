@@ -152,6 +152,7 @@ add_library(zerodeaths_core STATIC
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
   src/extensions/extension_manager.cpp
+  src/extensions/snippet_manager.cpp
   src/extensions/wasm_extension_host.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
@@ -248,6 +249,16 @@ add_custom_command(TARGET ZeroDeaths POST_BUILD
     "$<TARGET_FILE_DIR:ZeroDeaths>/resources/icons/ned.png"
   COMMENT "Staging Zero Deaths skull icons next to ZeroDeaths.exe"
 )
+
+# Ensure Tree-sitter syntax highlighting queries are always staged next to ZeroDeaths.exe
+if(EXISTS "${NED_ROOT}/editor/services/highlight/queries")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${NED_ROOT}/editor/services/highlight/queries"
+      "$<TARGET_FILE_DIR:ZeroDeaths>/queries"
+    COMMENT "Staging Tree-sitter highlight queries next to ZeroDeaths.exe"
+  )
+endif()
 
 # Optional staging of the Rust ACP/genai companion sidecar (sidecar/zd-ai) if already built
 if(WIN32)
@@ -351,6 +362,11 @@ target_compile_definitions(ZeroDeaths PRIVATE
 )
 
 if(WIN32)
+  # Suppress background console window on launch (keep standard main() entrypoint)
+  set_target_properties(ZeroDeaths PROPERTIES WIN32_EXECUTABLE TRUE)
+  if(MSVC)
+    target_link_options(ZeroDeaths PRIVATE "/ENTRY:mainCRTStartup")
+  endif()
   target_link_libraries(ZeroDeaths PRIVATE
     winhttp
     secur32

@@ -275,10 +275,8 @@ echo "[build.sh] Built: $EXE"
 if [[ "$RUN" -eq 1 ]]; then
     echo "[build.sh] Launching Zero Deaths ..."
     if [[ "$IS_CYGWIN" -eq 1 ]] && command -v cygstart >/dev/null 2>&1; then
-        cygstart -d "$BUILD_DIR" "$EXE"
-    elif [[ "$IS_WIN_BASH" -eq 1 ]]; then
-        (cd "$BUILD_DIR" && nohup "./$EXE_NAME" >/dev/null 2>&1 &)
+        cygstart -d "$REPO_ROOT" "$EXE"
     else
-        (cd "$BUILD_DIR" && nohup "./$EXE_NAME" >/dev/null 2>&1 &)
+        (cd "$REPO_ROOT" && nohup "$EXE" >/dev/null 2>&1 &)
     fi
 fi

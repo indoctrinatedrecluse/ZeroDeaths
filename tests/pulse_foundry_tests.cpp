@@ -3,7 +3,9 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/snippet_manager.hpp"
 #include "extensions/wasm_extension_host.hpp"
+#include "preservation/preservation_service.hpp"
 #include "resolver/operation_coordinator.hpp"
 #include "toolchains/inventory.hpp"
 
@@ -172,6 +174,63 @@ void testWasmExtensionHost() {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
+void testSnippetManagerExtension() {
+    using namespace zd::extensions;
+    zd::events::EventHub pulse;
+    zd::toolchains::ToolchainInventory inv;
+    ExtensionManager foundry;
+    foundry.registerBuiltinManifests();
+    zd::resolver::OperationCoordinator coord;
+
+    SnippetManager mgr;
+    mgr.registerWithIde(foundry, &pulse);
+    check(mgr.all().size() >= 25, "SnippetManager seeds built-in snippets");
+    check(!mgr.filter("jthread", "cpp").empty(), "filter finds cpp jthread snippet");
+    check(!mgr.filter("", "cmake").empty(), "filter finds cmake snippets");
+    check(pulse.totalCount() >= 1, "registerWithIde publishes Pulse event");
+
+    bool foundManifest = false;
+    for (const auto& m : foundry.manifests()) {
+        if (m.id == SnippetManager::kExtensionId && m.state == LifecycleState::Enabled) {
+            foundManifest = true;
+            break;
+        }
+    }
+    check(foundManifest, "zd.editor.snippets manifest registered and enabled in Foundry");
+
+    auto plan = foundry.analyzeConflicts(inv);
+    check(plan.valid, "Resolve produces conflict-free plan with zd.editor.snippets");
+
+    // Lease exclusion test
+    auto busy = coord.tryAcquire(SnippetManager::kResourceKey, "other-op", zd::resolver::LeaseMode::ExclusiveWrite);
+    check(busy.valid(), "acquire competing snippet store lease");
+    SnippetEntry user;
+    user.title = "Custom Fast Log";
+    user.prefix = "flog";
+    user.language = "cpp";
+    user.description = "User log macro";
+    user.body = "std::cerr << msg << '\\n';\n";
+    std::string err;
+    check(!mgr.upsertUserSnippet(user, coord, pulse, &err), "upsert blocked when snippet store is leased");
+    check(coord.release(busy), "release competing snippet store lease");
+    check(mgr.upsertUserSnippet(user, coord, pulse, &err), "upsert succeeds after lease release");
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / "zd_snippets_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+    zd::preservation::PreservationService pres(tmpDir / "history");
+    const auto storePath = tmpDir / "snippets.json";
+    check(mgr.saveToFile(storePath, pres, coord, pulse, &err), "saveToFile writes snippets.json atomically");
+
+    SnippetManager loaded;
+    loaded.seedBuiltins();
+    check(loaded.loadFromFile(storePath, &pulse), "loadFromFile reads saved user snippets");
+    check(!loaded.filter("flog", "cpp").empty(), "loaded SnippetManager contains saved user snippet");
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -180,6 +239,7 @@ int main() {
     testFoundryAndResolver();
     testOperationCoordinatorLeases();
     testWasmExtensionHost();
+    testSnippetManagerExtension();
 
     std::cout << "[pulse_foundry_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";
     return gFailures == 0 ? 0 : 1;

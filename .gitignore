@@ -27,3 +27,7 @@ compile_commands.json
 /.jj/
 *.zd-bak
 *.zd-tmp
+
+# Local agent instructions & workspace state
+AGENTS.md
+/.zerodeaths/

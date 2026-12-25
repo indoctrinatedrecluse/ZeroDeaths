@@ -116,5 +116,5 @@ Write-Host "[build.ps1] Built: $exe ($($verInfo.ProductName) v$($verInfo.Product
 
 if ($Run) {
     Write-Host "[build.ps1] Launching Zero Deaths ..."
-    Start-Process -FilePath $exe -WorkingDirectory $buildDir
+    Start-Process -FilePath $exe -WorkingDirectory $repoRoot
 }
