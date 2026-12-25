@@ -30,6 +30,7 @@ class WelcomeScreen {
     unsigned int logoTexture() const { return logoTexture_; }
 
     void render(const WelcomeCallbacks& callbacks);
+    void renderInRect(float x, float y, float w, float h, const WelcomeCallbacks& callbacks);
 
     bool visible = true;
 

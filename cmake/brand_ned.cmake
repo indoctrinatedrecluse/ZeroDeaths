@@ -9,32 +9,46 @@ endif()
 
 file(MAKE_DIRECTORY "${OUT_DIR}")
 
-# 1. Brand workbench.cpp (title text + skull icon in custom Windows title bar)
+# 1. Brand workbench.cpp:
+#    - Replace UI titles & dock IDs
+#    - Suppress Ned's duplicate Windows title bar (Zero Deaths owns the frameless chrome)
+#    - Route ##ned_root into the exact center pane rect from zdGetCenterEditorRect()
 file(READ "${NED_ROOT}/workbench.cpp" _wb)
 string(REPLACE "\"Ned Text Editor\"" "\"Zero Deaths\"" _wb "${_wb}")
 string(REPLACE "\"TextEditor\"" "\"Zero Deaths\"" _wb "${_wb}")
 string(REPLACE "\"NedEditorDock\"" "\"ZeroDeathsEditorDock\"" _wb "${_wb}")
 
-# Draw the Zero Deaths skull emblem left of the title text in the custom caption strip
-set(_zd_old_title_block "	const char *title = \"Zero Deaths\";
-	const ImVec2 ts = ImGui::CalcTextSize(title);
-	const float titleX = fs * 0.7f;
-	ImGui::SetCursorPos(ImVec2(titleX, (h - ts.y) * 0.5f));
-	ImGui::TextUnformatted(title);")
-set(_zd_new_title_block "	extern unsigned int zdGetTitlebarLogoTexture();
-	const char *title = \"Zero Deaths\";
-	const ImVec2 ts = ImGui::CalcTextSize(title);
-	float titleX = fs * 0.55f;
-	if (const unsigned int zdTex = zdGetTitlebarLogoTexture(); zdTex != 0)
-	{
-		const float iconSide = std::max(16.0f, h - 8.0f);
-		ImGui::SetCursorPos(ImVec2(titleX, (h - iconSide) * 0.5f));
-		ImGui::Image((ImTextureID)(intptr_t)zdTex, ImVec2(iconSide, iconSide));
-		titleX += iconSide + fs * 0.35f;
-	}
-	ImGui::SetCursorPos(ImVec2(titleX, (h - ts.y) * 0.5f));
-	ImGui::TextUnformatted(title);")
-string(REPLACE "${_zd_old_title_block}" "${_zd_new_title_block}" _wb "${_wb}")
+string(REPLACE
+  "if (mode_ == WorkbenchHostMode::Fullscreen)\n\t\tdrawWindowsTitlebar();"
+  "if (false)\n\t\tdrawWindowsTitlebar();"
+  _wb "${_wb}")
+string(REPLACE
+  "if (mode_ == WorkbenchHostMode::Fullscreen)\r\n\t\tdrawWindowsTitlebar();"
+  "if (false)\r\n\t\tdrawWindowsTitlebar();"
+  _wb "${_wb}")
+
+set(_zd_old_root "	// Fullscreen: fill the OS window below the native title bar.
+	const float top = macOSTitlebarInset();
+	ImGui::SetNextWindowPos(ImVec2(0.0f, top));
+	ImGui::SetNextWindowSize(
+		ImVec2(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y - top));")
+set(_zd_old_root_crlf "	// Fullscreen: fill the OS window below the native title bar.\r\n	const float top = macOSTitlebarInset();\r\n	ImGui::SetNextWindowPos(ImVec2(0.0f, top));\r\n	ImGui::SetNextWindowSize(\r\n		ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y - top));")
+set(_zd_new_root "	// Framed seamlessly inside Zero Deaths' unified IDE shell center cavity.
+	extern void zdGetCenterEditorRect(float *x, float *y, float *w, float *h);
+	float zdX = 0.0f, zdY = 0.0f, zdW = ImGui::GetIO().DisplaySize.x, zdH = ImGui::GetIO().DisplaySize.y;
+	zdGetCenterEditorRect(&zdX, &zdY, &zdW, &zdH);
+	ImGui::SetNextWindowPos(ImVec2(zdX, zdY));
+	ImGui::SetNextWindowSize(ImVec2(zdW, zdH));")
+string(REPLACE "${_zd_old_root}" "${_zd_new_root}" _wb "${_wb}")
+string(REPLACE
+  "ImGui::SetNextWindowPos(ImVec2(0.0f, top));"
+  "extern void zdGetCenterEditorRect(float *x, float *y, float *w, float *h); float zdX=0,zdY=top,zdW=ImGui::GetIO().DisplaySize.x,zdH=ImGui::GetIO().DisplaySize.y-top; zdGetCenterEditorRect(&zdX,&zdY,&zdW,&zdH); ImGui::SetNextWindowPos(ImVec2(zdX, zdY));"
+  _wb "${_wb}")
+string(REPLACE
+  "ImVec2(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y - top));"
+  "ImVec2(zdW, zdH));"
+  _wb "${_wb}")
+
 file(WRITE "${OUT_DIR}/workbench.cpp" "${_wb}")
 
 # 2. Brand util/welcome.cpp (fallback if ever toggled on)

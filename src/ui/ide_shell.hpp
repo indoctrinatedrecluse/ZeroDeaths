@@ -1,0 +1,222 @@
+// Copyright 2026 ZeroDeaths Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include "ai/acp_session.hpp"
+#include "ai/http_client.hpp"
+#include "ai/mcp_router.hpp"
+#include "ai/model_router.hpp"
+#include "build/cmake_project_provider.hpp"
+#include "debug/dap_client.hpp"
+#include "diff/diff_engine.hpp"
+#include "ext/plugin_registry.hpp"
+#include "extras/extras_toolkit.hpp"
+#include "intel/ast_grep_client.hpp"
+#include "intel/scip_index.hpp"
+#include "lsp/clangd_bridge.hpp"
+#include "preservation/preservation_service.hpp"
+#include "process/session_manager.hpp"
+#include "quality/quality_tools.hpp"
+#include "ui/welcome_screen.hpp"
+#include "vcs/workspace_manager.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <future>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+class Workbench;
+
+namespace zd::ui {
+
+enum class SidebarView {
+    Explorer,
+    Build,
+    Vcs,
+    Intel,
+    Debug,
+    Ai,
+    Extras,
+    Toolchain
+};
+
+enum class BottomTab {
+    Terminal,
+    Problems,
+    Diff,
+    Tests
+};
+
+struct ShellRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float w = 0.0f;
+    float h = 0.0f;
+};
+
+/// Consolidated Skull-and-Bones IDE Shell wrapping Ned's multi-tab editor core:
+/// - Frameless custom Windows title bar with working Min / Max / Close & Win11 snap
+/// - Left Activity Rail (vector glyphs + crimson indicator + bottom Terminal prompt icon)
+/// - Collapsible & resizable Left Sidebar Drawer (Explorer, Build, VCS, Intel, Debug, AI, Extras, Toolchain)
+/// - Center cavity for Ned's editor tabs OR the embedded Zero Deaths Welcome Screen
+/// - Collapsible & resizable Bottom Drawer (Terminal/Sessions, Problems, Diff & Merge, Tests & Sanitizers)
+/// - Bottom Status Bar with mini skull, VCS mode, preset, error/warning counts, tool dots
+class IdeShell {
+  public:
+    IdeShell(Workbench& workbench,
+             WelcomeScreen& welcome,
+             zd::process::SessionManager& sessions,
+             zd::build::CMakeProjectProvider& cmake,
+             zd::preservation::PreservationService& preservation,
+             zd::debug::DapClient& dap,
+             zd::vcs::WorkspaceManager& vcs,
+             zd::intel::AstGrepClient& astGrep,
+             zd::intel::ScipIndex& scip,
+             zd::ai::ModelRouter& aiRouter,
+             zd::ai::McpRouter& mcp,
+             zd::ai::AcpSessionManager& acp,
+             zd::ext::PluginRegistry& plugins);
+
+    void setWorkspaceRoot(const std::filesystem::path& root);
+    void refreshToolchain();
+    void pollBackgroundState();
+    void openFileAtLocation(const std::filesystem::path& file, int line1, int col1);
+
+    /// Computes and caches the exact center editor rect before `workbench.render()`.
+    void updateLayout();
+    ShellRect centerRect() const { return centerRect_; }
+
+    /// Renders all shell chrome (title bar, activity rail, sidebar, bottom drawer, status bar, welcome, modals).
+    void render();
+
+    void selectSidebar(SidebarView view);
+    void openBottomTab(BottomTab tab);
+    void toggleSidebar() { sidebarOpen_ = !sidebarOpen_; }
+    void toggleBottomDrawer() { bottomOpen_ = !bottomOpen_; }
+    void triggerBuild();
+    void triggerConfigure();
+    void triggerTest();
+    void triggerRunSelectedTarget();
+    void launchNewShell();
+    void refreshVcs();
+    void openDiffForFile(const std::string& relativePath);
+
+    unsigned int logoTexture = 0;
+
+  private:
+    void renderTitleBar();
+    void renderActivityRail();
+    void renderSidebarDrawer();
+    void renderBottomDrawer();
+    void renderStatusBar();
+    void renderAboutModal();
+    void renderCommandPaletteModal();
+
+    // Sidebar view renderers
+    void renderSidebarExplorer();
+    void renderSidebarBuild();
+    void renderSidebarVcs();
+    void renderSidebarIntel();
+    void renderSidebarDebug();
+    void renderSidebarAi();
+    void renderSidebarExtras();
+    void renderSidebarToolchain();
+
+    // Bottom drawer tab renderers
+    void renderBottomTerminal();
+    void renderBottomProblems();
+    void renderBottomDiff();
+    void renderBottomTests();
+
+    Workbench& workbench_;
+    WelcomeScreen& welcome_;
+    zd::process::SessionManager& sessions_;
+    zd::build::CMakeProjectProvider& cmake_;
+    zd::preservation::PreservationService& preservation_;
+    zd::debug::DapClient& dap_;
+    zd::vcs::WorkspaceManager& vcs_;
+    zd::intel::AstGrepClient& astGrep_;
+    zd::intel::ScipIndex& scip_;
+    zd::ai::ModelRouter& aiRouter_;
+    zd::ai::McpRouter& mcp_;
+    zd::ai::AcpSessionManager& acp_;
+    zd::ext::PluginRegistry& plugins_;
+
+    // Layout state
+    static constexpr float kTitleBarH = 38.0f;
+    static constexpr float kRailW = 48.0f;
+    static constexpr float kStatusBarH = 26.0f;
+    bool sidebarOpen_ = true;
+    bool bottomOpen_ = true;
+    float sidebarW_ = 285.0f;
+    float bottomH_ = 215.0f;
+    SidebarView activeSidebar_ = SidebarView::Explorer;
+    BottomTab activeBottom_ = BottomTab::Terminal;
+    ShellRect centerRect_{};
+
+    // Modals
+    bool showAbout_ = false;
+    bool showCmdPalette_ = false;
+
+    // Shared workspace / toolchain state
+    std::filesystem::path workspaceRoot_;
+    zd::lsp::ToolchainReport toolchain_;
+    std::string statusMessage_;
+    int selectedPresetIndex_ = 0;
+    int selectedTargetIndex_ = 0;
+    std::uint64_t selectedSessionId_ = 0;
+    std::uint64_t lastHandledConfigureSid_ = 0;
+    std::uint64_t lastHandledBuildSid_ = 0;
+    char sessionInputBuf_[512]{};
+
+    // VCS / Diff state
+    std::vector<zd::vcs::WorkspaceInfo> workspaces_;
+    std::vector<zd::vcs::StatusEntry> vcsStatus_;
+    std::vector<zd::vcs::LogEntry> vcsLog_;
+    std::vector<zd::vcs::OpLogEntry> vcsOpLog_;
+    char newWsName_[128]{};
+    int newWsRole_ = 1;
+    zd::diff::DiffMode diffMode_ = zd::diff::DiffMode::LineDiff;
+    std::string activeDiffRelPath_;
+    std::vector<zd::diff::DiffHunk> activeHunks_;
+    std::vector<zd::diff::ConflictBlock> activeConflicts_;
+    std::vector<zd::diff::AstDiffEntry> activeAstDiff_;
+    std::string activeDifftasticText_;
+
+    // Intel / Quality state
+    char patternBuf_[256]{};
+    char replaceBuf_[256]{};
+    char scipQueryBuf_[128]{};
+    char sanitizerInputBuf_[2048]{};
+    std::vector<zd::intel::AstMatch> astMatches_;
+    std::vector<zd::quality::SanitizerReport> sanitizerReports_;
+
+    // AI / ACP / MCP state
+    bool preferLocal_ = false;
+    char newAgentName_[128] = "agent-worker";
+    char promptBuf_[1024]{};
+    char mcpToolName_[128] = "zerodeaths.cmake.targets";
+    char mcpArgsBuf_[512] = "{}";
+    std::optional<std::future<zd::ai::HttpResponse>> pendingHttp_;
+    std::string lastHttpOutput_;
+    std::string lastMcpOutput_;
+
+    // Extras / Command palette state
+    std::vector<std::string> detectedBuildSystems_;
+    std::vector<zd::extras::DocsetEntry> docsetIndex_;
+    char cmdFilterBuf_[128]{};
+    char docQueryBuf_[128]{};
+    char dumpPathBuf_[260]{};
+    char semgrepJsonBuf_[1024]{};
+    std::vector<zd::extras::SemgrepFinding> semgrepFindings_;
+
+    // Thread-safe DAP events
+    mutable std::mutex dapEventsMutex_;
+    std::vector<std::string> dapEvents_;
+};
+
+} // namespace zd::ui

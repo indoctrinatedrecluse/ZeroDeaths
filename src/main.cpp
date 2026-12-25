@@ -11,7 +11,7 @@
 #include "intel/scip_index.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
-#include "ui/ide_panels.hpp"
+#include "ui/ide_shell.hpp"
 #include "ui/theme.hpp"
 #include "ui/welcome_screen.hpp"
 #include "vcs/workspace_manager.hpp"
@@ -24,6 +24,9 @@
 
 #include "stb_image.h"
 #include "workbench.h"
+#ifdef _WIN32
+#include "util/windows_window.h"
+#endif
 
 #include <filesystem>
 #include <iostream>
@@ -32,6 +35,7 @@
 namespace {
 
 unsigned int gTitlebarLogoTexture = 0;
+zd::ui::ShellRect gCenterEditorRect{48.0f, 38.0f, 1100.0f, 620.0f};
 
 std::filesystem::path findIconFile(const std::filesystem::path& exeDir, const char* filename) {
     const std::vector<std::filesystem::path> candidates = {
@@ -73,9 +77,16 @@ void applyGlfwWindowIcons(GLFWwindow* window, const std::filesystem::path& exeDi
 
 } // namespace
 
-// Referenced by the build-time branded custom Windows title bar in workbench.cpp
+// Referenced by build-time branded workbench.cpp
 unsigned int zdGetTitlebarLogoTexture() {
     return gTitlebarLogoTexture;
+}
+
+void zdGetCenterEditorRect(float* x, float* y, float* w, float* h) {
+    if (x) *x = gCenterEditorRect.x;
+    if (y) *y = gCenterEditorRect.y;
+    if (w) *w = gCenterEditorRect.w;
+    if (h) *h = gCenterEditorRect.h;
 }
 
 int main(int argc, char** argv) {
@@ -101,6 +112,12 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 #endif
 
+#ifdef _WIN32
+    // Frameless borderless window so Zero Deaths' custom title bar & Min/Max/Close
+    // buttons replace the OS native title bar cleanly (with DWM shadow + Win11 snap).
+    glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
+#endif
+
     GLFWwindow* window = glfwCreateWindow(1440, 900, "Zero Deaths", nullptr, nullptr);
     if (!window) {
         std::cerr << "Zero Deaths: failed to create window\n";
@@ -108,6 +125,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifdef _WIN32
+    configureWindowsWindow(window);
+#endif
     applyGlfwWindowIcons(window, exeDir);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
@@ -144,8 +164,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Replace upstream Ned welcome screen with our branded Zero Deaths welcome screen
+    // Zero Deaths shell owns chrome, sidebar, welcome screen, and bottom terminal drawer
     workbench.showWelcome = false;
+    workbench.settings.sidebarVisible = false;
+    workbench.settings.terminalVisible = false;
     if (workbench.fileExplorer) {
         workbench.fileExplorer->showWelcomeScreen = false;
     }
@@ -170,83 +192,57 @@ int main(int argc, char** argv) {
     mcp.registerBuiltinIdeTools(scip, cmakeProvider, vcs);
     zd::ai::AcpSessionManager acp;
     zd::ext::PluginRegistry plugins;
-    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs,
-                             astGrep, scip, aiRouter, mcp, acp, plugins);
-    panels.showWelcomePtr = &welcome.visible;
-    panels.logoTexture = welcome.logoTexture();
 
-    // Wire Command Palette actions to live IDE panels & workflows
-    plugins.registerCommand({"zd.build.panel", "Open Build & Targets", "Build", [&]() {
-        welcome.visible = false; panels.showBuild = true; return true;
-    }});
-    plugins.registerCommand({"zd.sessions.panel", "Open Sessions / Output", "Terminal", [&]() {
-        welcome.visible = false; panels.showSessions = true; return true;
-    }});
-    plugins.registerCommand({"zd.vcs.studio", "Open Workspace Studio (jj + Git)", "VCS", [&]() {
-        welcome.visible = false; panels.openVcsStudio(); return true;
-    }});
-    plugins.registerCommand({"zd.vcs.diff", "Open Diff & Merge Viewer", "VCS", [&]() {
-        welcome.visible = false; panels.openDiffViewer(); return true;
-    }});
-    plugins.registerCommand({"zd.intel.panel", "Open Intelligence, Profiling & Tests", "Intel", [&]() {
-        welcome.visible = false; panels.openQualityPanel(); return true;
-    }});
-    plugins.registerCommand({"zd.ai.panel", "Open AI Agents (ACP / MCP)", "AI", [&]() {
-        welcome.visible = false; panels.openAiPanel(); return true;
-    }});
-    plugins.registerCommand({"zd.extras.panel", "Open Extensions, Docs & Extras", "Extras", [&]() {
-        welcome.visible = false; panels.openExtrasPanel(); return true;
-    }});
-    plugins.registerCommand({"zd.diagnostics.panel", "Open Diagnostics & History", "Build", [&]() {
-        welcome.visible = false; panels.showDiagnostics = true; return true;
-    }});
-    plugins.registerCommand({"zd.debug.panel", "Open Debug (lldb-dap)", "Debug", [&]() {
-        welcome.visible = false; panels.showDebug = true; return true;
-    }});
-    plugins.registerCommand({"zd.toolchain.panel", "Open Toolchain Status", "View", [&]() {
-        welcome.visible = false; panels.showToolchain = true; return true;
-    }});
-    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", [&]() {
-        panels.refreshToolchain();
-        if (!workbench.projectRoot.empty()) {
-            panels.setWorkspaceRoot(workbench.projectRoot);
-        }
+    zd::ui::IdeShell shell(workbench, welcome, sessions, cmakeProvider, preservation,
+                           dap, vcs, astGrep, scip, aiRouter, mcp, acp, plugins);
+    shell.logoTexture = welcome.logoTexture();
+
+    // Wire Command Palette commands directly into the consolidated shell
+    plugins.registerCommand({"zd.build.configure", "CMake: Configure Project", "Build", [&]() { shell.triggerConfigure(); return true; }});
+    plugins.registerCommand({"zd.build.build", "CMake: Build", "Build", [&]() { shell.triggerBuild(); return true; }});
+    plugins.registerCommand({"zd.build.test", "CTest: Run Tests", "Build", [&]() { shell.triggerTest(); return true; }});
+    plugins.registerCommand({"zd.build.run", "Run Executable Target", "Build", [&]() { shell.triggerRunSelectedTarget(); return true; }});
+    plugins.registerCommand({"zd.term.new", "Terminal: New Shell Session", "Terminal", [&]() { shell.launchNewShell(); return true; }});
+    plugins.registerCommand({"zd.view.explorer", "View: Explorer", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Explorer); return true; }});
+    plugins.registerCommand({"zd.view.build", "View: Build & Targets", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Build); return true; }});
+    plugins.registerCommand({"zd.view.vcs", "View: Workspace Studio (jj + Git)", "VCS", [&]() { shell.selectSidebar(zd::ui::SidebarView::Vcs); shell.refreshVcs(); return true; }});
+    plugins.registerCommand({"zd.view.intel", "View: Search & Intel (ast-grep / SCIP)", "Intel", [&]() { shell.selectSidebar(zd::ui::SidebarView::Intel); return true; }});
+    plugins.registerCommand({"zd.view.debug", "View: Debug (lldb-dap)", "Debug", [&]() { shell.selectSidebar(zd::ui::SidebarView::Debug); return true; }});
+    plugins.registerCommand({"zd.view.ai", "View: AI Agents (ACP / MCP)", "AI", [&]() { shell.selectSidebar(zd::ui::SidebarView::Ai); return true; }});
+    plugins.registerCommand({"zd.view.extras", "View: Docs & Extras", "Extras", [&]() { shell.selectSidebar(zd::ui::SidebarView::Extras); return true; }});
+    plugins.registerCommand({"zd.view.toolchain", "View: Toolchain Status", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Toolchain); return true; }});
+    plugins.registerCommand({"zd.view.problems", "View: Problems", "View", [&]() { shell.openBottomTab(zd::ui::BottomTab::Problems); return true; }});
+    plugins.registerCommand({"zd.view.diff", "View: Diff & Merge", "VCS", [&]() { shell.openBottomTab(zd::ui::BottomTab::Diff); return true; }});
+    plugins.registerCommand({"zd.view.welcome", "View: Welcome Screen", "View", [&]() { welcome.visible = true; return true; }});
+    plugins.registerCommand({"zd.rescan", "Workspace: Rescan Project & Toolchain", "Workspace", [&]() {
+        shell.refreshToolchain();
+        if (!workbench.projectRoot.empty()) shell.setWorkspaceRoot(workbench.projectRoot);
         return true;
-    }});
-    plugins.registerCommand({"zd.welcome", "Show Welcome Screen", "View", [&]() {
-        welcome.visible = true; return true;
     }});
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
         activeRoot = std::filesystem::current_path().string();
     }
-    panels.setWorkspaceRoot(activeRoot);
+    shell.setWorkspaceRoot(activeRoot);
     std::cout << "[Zero Deaths] Ready (workspace: " << activeRoot << ")" << std::endl;
-
-    zd::ui::WelcomeCallbacks welcomeCbs;
-    welcomeCbs.onOpenBuild = [&]() { panels.showBuild = true; panels.showSessions = true; };
-    welcomeCbs.onOpenVcsStudio = [&]() { panels.openVcsStudio(); };
-    welcomeCbs.onOpenIntel = [&]() { panels.openQualityPanel(); };
-    welcomeCbs.onOpenAi = [&]() { panels.openAiPanel(); };
-    welcomeCbs.onOpenExtras = [&]() { panels.openExtrasPanel(); };
-    welcomeCbs.onOpenToolchain = [&]() { panels.showToolchain = true; };
-    welcomeCbs.onDismiss = [&]() { panels.showBuild = false; };
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         workbench.tick();
-        panels.pollBackgroundState();
+        shell.pollBackgroundState();
 
-        // Keep Ned's internal welcome screen suppressed in favor of Zero Deaths'
+        // Keep Ned's duplicate chrome suppressed inside the consolidated shell
         workbench.showWelcome = false;
+        workbench.settings.sidebarVisible = false;
+        workbench.settings.terminalVisible = false;
         if (workbench.fileExplorer) {
             workbench.fileExplorer->showWelcomeScreen = false;
         }
 
         if (!workbench.projectRoot.empty() && workbench.projectRoot != activeRoot) {
             activeRoot = workbench.projectRoot;
-            panels.setWorkspaceRoot(activeRoot);
+            shell.setWorkspaceRoot(activeRoot);
             welcome.visible = false;
         }
 
@@ -254,16 +250,19 @@ int main(int argc, char** argv) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
+        // Compute exact center editor rect before Ned draws ##ned_root
+        shell.updateLayout();
+        gCenterEditorRect = shell.centerRect();
+
         workbench.render();
-        panels.render();
-        welcome.render(welcomeCbs);
+        shell.render();
 
         ImGui::Render();
         int displayW = 0;
         int displayH = 0;
         glfwGetFramebufferSize(window, &displayW, &displayH);
         glViewport(0, 0, displayW, displayH);
-        glClearColor(0.055f, 0.067f, 0.090f, 1.0f);
+        glClearColor(0.039f, 0.047f, 0.063f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

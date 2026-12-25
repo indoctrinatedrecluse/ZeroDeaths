@@ -173,7 +173,9 @@ add_executable(ZeroDeaths
   src/ui/ai_agent_panel.cpp
   src/ui/extras_panel.cpp
   src/ui/ide_panels.cpp
+  src/ui/ide_shell.cpp
   src/ui/quality_intel_panel.cpp
+  src/ui/skull_icons.cpp
   src/ui/theme.cpp
   src/ui/vcs_studio_panel.cpp
   src/ui/welcome_screen.cpp
@@ -202,6 +204,8 @@ add_custom_command(TARGET ZeroDeaths POST_BUILD
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths-32.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths-16.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.ico"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/terminal.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/terminal-hover.svg"
     "$<TARGET_FILE_DIR:ZeroDeaths>/resources/icons"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.png"
