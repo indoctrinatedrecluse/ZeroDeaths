@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.telemetry",
+  "displayName": "Live Memory & Perf Telemetry",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["telemetry.read", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.telemetry"],
+  "ownsTargets": ["telemetry_strip"],
+  "priority": 45
+}

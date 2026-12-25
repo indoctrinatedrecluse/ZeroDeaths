@@ -1,0 +1,16 @@
+{
+  "id": "zd.docs.doxygen",
+  "displayName": "Doxygen / Docstring Generator",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["editor.insert", "diagnostics.publish"],
+  "requiresExtensions": [
+    { "id": "zd.lsp.clangd", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["docs.generator"],
+  "ownsTargets": ["doc_generator"],
+  "priority": 46
+}

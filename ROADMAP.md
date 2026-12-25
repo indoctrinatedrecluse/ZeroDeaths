@@ -110,6 +110,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - **Session & Layout Presets** (`zd.ui.layouts`, `src/extensions/layout_presets.{hpp,cpp}`, `extensions/zd.layouts/manifest.json`): 5 built-in layouts + custom presets (`.zerodeaths/layouts.json`) under `ui.layout.store` lease.
   - **Git Blame & File Timeline** (`zd.ui.timeline`, `src/extensions/file_timeline.{hpp,cpp}`, `extensions/zd.timeline/manifest.json`): async per-file `git log` timeline opening diffs directly (`deferred: true` on `zd.vcs.jj`).
   - **Package Bridge (vcpkg + Conan)** (`zd.pkg.deps`, `src/extensions/package_bridge.{hpp,cpp}`, `extensions/zd.pkg/manifest.json`): parses `vcpkg.json` and `conanfile.txt`/`conanfile.py` manifests as a Foundry `Sdk` extension.
+- **Extension Ecosystem — Batch 4 (completes the full 20-extension catalog):**
+  - **Test Framework Adapter** (`zd.test.adapters`, `src/extensions/test_adapters.{hpp,cpp}`, `extensions/zd.test_adapters/manifest.json`): async GTest / Catch2 / doctest discovery under `test.discovery` `SharedRead` lease with click-to-jump.
+  - **Macro & Compiler Explorer Bridge** (`zd.cpp.explorer`, `src/extensions/compiler_explorer.{hpp,cpp}`, `extensions/zd.explorer/manifest.json`): `-S` Assembly, `-E` Preprocessed, and `-emit-llvm -S` LLVM IR previews under `cpp.scratch_compile` lease.
+  - **Crash Dump & Core Analyzer** (`zd.debug.crashdump`, `src/extensions/crashdump_analyzer.{hpp,cpp}`, `extensions/zd.crashdump/manifest.json`): MDMP/ELF header inspection, WinDbg/LLDB command builders, and faulting frame parser.
+  - **Doxygen / Docstring Generator** (`zd.docs.doxygen`, `src/extensions/doc_generator.{hpp,cpp}`, `extensions/zd.docs/manifest.json`): generates `@brief`/`@param`/`@return` blocks from active signatures + Doxygen warning parser.
+  - **Live Memory & Perf Telemetry** (`zd.ui.telemetry`, `src/extensions/telemetry_strip.{hpp,cpp}`, `extensions/zd.telemetry/manifest.json`): rolling frame-time sparkline, FPS stats, process working-set memory (`K32GetProcessMemoryInfo`), and Pulse frame-spike warnings.
 
 ---
 

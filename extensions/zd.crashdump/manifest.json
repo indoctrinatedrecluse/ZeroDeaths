@@ -1,0 +1,16 @@
+{
+  "id": "zd.debug.crashdump",
+  "displayName": "Crash Dump & Core Analyzer",
+  "version": "1.0.0",
+  "kind": "debugger",
+  "capabilities": ["file.read", "diagnostics.publish"],
+  "requiresExtensions": [
+    { "id": "zd.debug.lldb", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["debug.crashdump"],
+  "ownsTargets": ["crashdump_provider"],
+  "priority": 52
+}

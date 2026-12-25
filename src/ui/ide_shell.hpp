@@ -15,6 +15,9 @@
 #include "ext/plugin_registry.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
+#include "extensions/compiler_explorer.hpp"
+#include "extensions/crashdump_analyzer.hpp"
+#include "extensions/doc_generator.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
 #include "extensions/file_timeline.hpp"
@@ -28,6 +31,8 @@
 #include "extensions/scratchpad.hpp"
 #include "extensions/snippet_manager.hpp"
 #include "extensions/task_runner.hpp"
+#include "extensions/telemetry_strip.hpp"
+#include "extensions/test_adapters.hpp"
 #include "extensions/theme_studio.hpp"
 #include "extensions/todo_scanner.hpp"
 #include "extensions/wasm_extension_host.hpp"
@@ -197,6 +202,13 @@ class IdeShell {
     void renderLayoutsModal();
     void renderTimelineModal();
     void renderPackageBridgeModal();
+    void renderTestAdaptersModal();
+    void renderCompilerExplorerModal();
+    void renderCrashDumpModal();
+    void renderDocGenModal();
+    void renderTelemetryModal();
+    void startAsyncTestDiscovery();
+    void runCompilerExplorer(zd::extensions::CompilerViewMode mode);
     void applyLayoutPreset(const zd::extensions::LayoutPreset& p);
     void startAsyncTimelineLoad();
     void startAsyncIncludeScan();
@@ -327,6 +339,11 @@ class IdeShell {
     zd::extensions::LayoutPresetManager layoutPresets_;
     zd::extensions::FileTimeline fileTimeline_;
     zd::extensions::PackageBridge packageBridge_;
+    zd::extensions::TestFrameworkAdapter testAdapters_;
+    zd::extensions::CompilerExplorerBridge compilerExplorer_;
+    zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
+    zd::extensions::DocGenerator docGenerator_;
+    zd::extensions::TelemetryStrip telemetryStrip_;
     zd::extensions::WasmExtensionHost wasmHost_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
@@ -344,6 +361,21 @@ class IdeShell {
     bool showLayoutsModal_ = false;
     bool showTimelineModal_ = false;
     bool showPkgModal_ = false;
+    bool showTestAdaptersModal_ = false;
+    bool showExplorerModal_ = false;
+    bool showCrashDumpModal_ = false;
+    bool showDocGenModal_ = false;
+    bool showTelemetryModal_ = false;
+    std::vector<zd::extensions::DiscoveredTestCase> discoveredTests_;
+    std::optional<std::future<std::vector<zd::extensions::DiscoveredTestCase>>> pendingTestDiscovery_;
+    int explorerOptIdx_ = 1; // 0=-O0, 1=-O2, 2=-O3
+    char crashDumpPathBuf_[260]{};
+    char crashLogBuf_[2048]{};
+    std::string crashFormat_;
+    std::uint64_t crashSizeBytes_ = 0;
+    std::vector<zd::extensions::CrashFrame> crashFrames_;
+    char docSigBuf_[256]{};
+    std::string docGenerated_;
     char regexPatternBuf_[256]{};
     char regexReplaceBuf_[256]{};
     char regexInputBuf_[2048]{};

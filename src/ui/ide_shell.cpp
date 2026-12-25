@@ -150,6 +150,11 @@ IdeShell::IdeShell(Workbench& workbench,
     layoutPresets_.registerWithIde(extManager_, &pulse_);
     fileTimeline_.registerWithIde(extManager_, &pulse_);
     packageBridge_.registerWithIde(extManager_, &pulse_);
+    testAdapters_.registerWithIde(extManager_, &pulse_);
+    compilerExplorer_.registerWithIde(extManager_, &pulse_);
+    crashDumpAnalyzer_.registerWithIde(extManager_, &pulse_);
+    docGenerator_.registerWithIde(extManager_, &pulse_);
+    telemetryStrip_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -344,6 +349,11 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     fileTimeline_.registerWithIde(extManager_, &pulse_);
     packageBridge_.registerWithIde(extManager_, &pulse_);
     pkgReport_ = packageBridge_.discover(root, opCoordinator_, &pulse_);
+    testAdapters_.registerWithIde(extManager_, &pulse_);
+    compilerExplorer_.registerWithIde(extManager_, &pulse_);
+    crashDumpAnalyzer_.registerWithIde(extManager_, &pulse_);
+    docGenerator_.registerWithIde(extManager_, &pulse_);
+    telemetryStrip_.registerWithIde(extManager_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -643,6 +653,13 @@ void IdeShell::pollBackgroundState() {
         pendingTimeline_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         timelineEntries_ = pendingTimeline_->get();
         pendingTimeline_.reset();
+    }
+
+    if (pendingTestDiscovery_.has_value() &&
+        pendingTestDiscovery_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        discoveredTests_ = pendingTestDiscovery_->get();
+        pendingTestDiscovery_.reset();
+        pushToast("Discovered " + std::to_string(discoveredTests_.size()) + " test case(s)", ToastKind::Success);
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1695,6 +1712,7 @@ void IdeShell::updateLayout() {
 }
 
 void IdeShell::render() {
+    telemetryStrip_.recordFrameMs(ImGui::GetIO().DeltaTime * 1000.0f, &pulse_);
     frameProblems_ = collectAllProblems();
     handleShortcuts();
     renderTitleBar();
@@ -1753,6 +1771,11 @@ void IdeShell::render() {
     renderLayoutsModal();
     renderTimelineModal();
     renderPackageBridgeModal();
+    renderTestAdaptersModal();
+    renderCompilerExplorerModal();
+    renderCrashDumpModal();
+    renderDocGenModal();
+    renderTelemetryModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -4401,7 +4424,9 @@ void IdeShell::renderSplitters() {
                             showIncludesModal_ || showEnvModal_ || showLicenseModal_ ||
                             showHexModal_ || showScratchpadModal_ || showBreadcrumbsModal_ ||
                             showRegexLabModal_ || showLayoutsModal_ || showTimelineModal_ ||
-                            showPkgModal_ || showCppPreviewModal_;
+                            showPkgModal_ || showTestAdaptersModal_ || showExplorerModal_ ||
+                            showCrashDumpModal_ || showDocGenModal_ || showTelemetryModal_ ||
+                            showCppPreviewModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4815,6 +4840,24 @@ void IdeShell::renderSidebarExtensions() {
                     pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
                     showPkgModal_ = true;
                 }
+            } else if (m.id == zd::extensions::TestFrameworkAdapter::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_ta")) {
+                    showTestAdaptersModal_ = true;
+                    if (discoveredTests_.empty() && !pendingTestDiscovery_.has_value()) startAsyncTestDiscovery();
+                }
+            } else if (m.id == zd::extensions::CompilerExplorerBridge::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_ce")) showExplorerModal_ = true;
+            } else if (m.id == zd::extensions::CrashDumpAnalyzer::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_cd")) showCrashDumpModal_ = true;
+            } else if (m.id == zd::extensions::DocGenerator::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_dg")) showDocGenModal_ = true;
+            } else if (m.id == zd::extensions::TelemetryStrip::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_tm")) showTelemetryModal_ = true;
             }
         }
         ImGui::Separator();
@@ -5189,6 +5232,14 @@ void IdeShell::renderCommandPaletteModal() {
         pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
         showPkgModal_ = true;
     });
+    add("Tests", "Open Test Framework Adapter (GTest/Catch2/doctest)", "", [&]() {
+        showTestAdaptersModal_ = true;
+        if (discoveredTests_.empty() && !pendingTestDiscovery_.has_value()) startAsyncTestDiscovery();
+    });
+    add("Explorer", "Open Macro & Compiler Explorer (ASM / PP / LLVM IR)", "", [&]() { showExplorerModal_ = true; });
+    add("CrashDump", "Open Crash Dump & Core Analyzer (WinDbg / LLDB)", "", [&]() { showCrashDumpModal_ = true; });
+    add("Docs", "Open Doxygen / Docstring Generator", "", [&]() { showDocGenModal_ = true; });
+    add("Telemetry", "Open Live Memory & Perf Telemetry", "", [&]() { showTelemetryModal_ = true; });
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -5270,6 +5321,8 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "Env" || it.category == "Hex" || it.category == "Scratchpad") catCol = palette::kCyan;
             else if (it.category == "Breadcrumbs" || it.category == "Layouts" || it.category == "Packages") catCol = palette::kEmerald;
             else if (it.category == "Regex" || it.category == "Timeline") catCol = palette::kAmethyst;
+            else if (it.category == "Tests" || it.category == "Docs") catCol = palette::kIceBlue;
+            else if (it.category == "Explorer" || it.category == "CrashDump" || it.category == "Telemetry") catCol = palette::kCrimsonHot;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -6432,6 +6485,224 @@ void IdeShell::renderPackageBridgeModal() {
         }
     }
     endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::startAsyncTestDiscovery() {
+    if (pendingTestDiscovery_.has_value()) return;
+    std::vector<std::filesystem::path> files;
+    files.reserve(workspaceFileCache_.size());
+    for (const auto& cf : workspaceFileCache_) files.push_back(cf.fullPath);
+    const auto root = workspaceRoot_;
+    pendingTestDiscovery_ = std::async(std::launch::async, [this, root, files = std::move(files)]() {
+        return testAdapters_.discoverWorkspace(root, files, opCoordinator_, &pulse_);
+    });
+}
+
+void IdeShell::runCompilerExplorer(zd::extensions::CompilerViewMode mode) {
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        pushToast("Open a C/C++ file first", ToastKind::Warning);
+        return;
+    }
+    const auto compiler = zd::lsp::findExecutable("clang++").value_or(
+        zd::lsp::findExecutable("g++").value_or(std::filesystem::path{}));
+    if (compiler.empty()) {
+        pushToast("No clang++/g++ compiler found", ToastKind::Error);
+        return;
+    }
+    auto lease = opCoordinator_.tryAcquire(zd::extensions::CompilerExplorerBridge::kResourceKey,
+                                           zd::extensions::CompilerExplorerBridge::kExtensionId,
+                                           zd::resolver::LeaseMode::ExclusiveWrite);
+    if (!lease.valid()) {
+        pushToast("Compiler Explorer is busy", ToastKind::Warning);
+        return;
+    }
+    static const char* kOpts[] = {"-O0", "-O2", "-O3"};
+    const char* opt = kOpts[std::clamp(explorerOptIdx_, 0, 2)];
+    const std::filesystem::path src(api->path());
+    zd::process::SessionLaunchSpec spec;
+    spec.label = std::string(zd::extensions::CompilerExplorerBridge::modeLabel(mode)) + " " + src.filename().string();
+    spec.kind = zd::process::SessionKind::Tool;
+    spec.executable = compiler.string();
+    spec.args = zd::extensions::CompilerExplorerBridge::buildArgs(src, mode, opt);
+    spec.workingDirectory = workspaceRoot_.empty() ? src.parent_path() : workspaceRoot_;
+    lastPreviewTitle_ = spec.label + " [" + opt + "]";
+    lastPreviewSid_ = sessions_.start(spec);
+    opCoordinator_.release(lease);
+    pushToast("Compiling " + lastPreviewTitle_ + "...", ToastKind::Info);
+}
+
+void IdeShell::renderTestAdaptersModal() {
+    if (!showTestAdaptersModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Test Framework Adapter (zd.test.adapters)", &showTestAdaptersModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kIceBlue);
+    if (ImGui::SmallButton(pendingTestDiscovery_.has_value() ? "Discovering..." : "Rescan Tests") &&
+        !pendingTestDiscovery_.has_value()) {
+        startAsyncTestDiscovery();
+    }
+    wrapSameLine(180.0f);
+    ImGui::TextDisabled("Discovered: %zu test case(s)", discoveredTests_.size());
+    ImGui::Separator();
+    if (beginHiddenScroll("##zd_ta_list", ImVec2(0, 0), true)) {
+        for (std::size_t i = 0; i < discoveredTests_.size(); ++i) {
+            const auto& tc = discoveredTests_[i];
+            const std::string lbl = "[" + tc.framework + "] " +
+                                    (tc.suite.empty() ? "" : (tc.suite + ".")) + tc.name +
+                                    "  (" + tc.relPath + ":" + std::to_string(tc.line) + ")##ta_" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str())) {
+                openFileAtLocation(tc.file, tc.line, 1);
+                showTestAdaptersModal_ = false;
+            }
+        }
+        if (discoveredTests_.empty() && !pendingTestDiscovery_.has_value()) {
+            ImGui::TextDisabled("No TEST / TEST_CASE / SCENARIO definitions found.");
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderCompilerExplorerModal() {
+    if (!showExplorerModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(540.0f, 260.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Macro & Compiler Explorer (zd.cpp.explorer)", &showExplorerModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimsonHot);
+    static const char* kOpts[] = {"-O0", "-O2", "-O3"};
+    ImGui::Combo("Optimization", &explorerOptIdx_, kOpts, 3);
+    ImGui::Spacing();
+    if (ImGui::Button("Assembly (-S)")) { runCompilerExplorer(zd::extensions::CompilerViewMode::Assembly); showExplorerModal_ = false; }
+    wrapBeforeButton("Preprocessed (-E)");
+    if (ImGui::Button("Preprocessed (-E)")) { runCompilerExplorer(zd::extensions::CompilerViewMode::Preprocessed); showExplorerModal_ = false; }
+    wrapBeforeButton("LLVM IR (-emit-llvm)");
+    if (ImGui::Button("LLVM IR (-emit-llvm)")) { runCompilerExplorer(zd::extensions::CompilerViewMode::LlvmIr); showExplorerModal_ = false; }
+    ImGui::Spacing();
+    ImGui::TextDisabled("Output opens in the C++ Preview window with one-click Copy.");
+    ImGui::End();
+}
+
+void IdeShell::renderCrashDumpModal() {
+    if (!showCrashDumpModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(680.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Crash Dump & Core Analyzer (zd.debug.crashdump)", &showCrashDumpModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimsonHot);
+    ImGui::InputTextWithHint("Dump/Core Path", "path/to/app.dmp or core", crashDumpPathBuf_, sizeof(crashDumpPathBuf_));
+    if (ImGui::SmallButton("Inspect Header") && crashDumpPathBuf_[0] != '\0') {
+        crashDumpAnalyzer_.inspectFileHeader(crashDumpPathBuf_, crashFormat_, crashSizeBytes_, opCoordinator_, &pulse_);
+    }
+    wrapBeforeButton("Copy WinDbg Cmd");
+    if (ImGui::SmallButton("Copy WinDbg Cmd") && crashDumpPathBuf_[0] != '\0') {
+        std::string cmd = "windbgx";
+        for (const auto& a : zd::extensions::CrashDumpAnalyzer::buildWinDbgArgs(crashDumpPathBuf_)) cmd += " \"" + a + "\"";
+        ImGui::SetClipboardText(cmd.c_str());
+        pushToast("Copied WinDbg command", ToastKind::Info);
+    }
+    wrapBeforeButton("Copy LLDB Cmd");
+    if (ImGui::SmallButton("Copy LLDB Cmd") && crashDumpPathBuf_[0] != '\0') {
+        std::string cmd = "lldb";
+        for (const auto& a : zd::extensions::CrashDumpAnalyzer::buildLldbCoreArgs(crashDumpPathBuf_)) cmd += " \"" + a + "\"";
+        ImGui::SetClipboardText(cmd.c_str());
+        pushToast("Copied LLDB core command", ToastKind::Info);
+    }
+    if (!crashFormat_.empty()) {
+        ImGui::TextDisabled("Format: %s  |  Size: %llu B", crashFormat_.c_str(),
+                            static_cast<unsigned long long>(crashSizeBytes_));
+    }
+    ImGui::Separator();
+    ImGui::InputTextMultiline("##cd_log", crashLogBuf_, sizeof(crashLogBuf_), ImVec2(-1, 130.0f));
+    if (ImGui::SmallButton("Extract Faulting Frames")) {
+        crashFrames_ = zd::extensions::CrashDumpAnalyzer::parseFrames(crashLogBuf_);
+    }
+    if (beginHiddenScroll("##zd_cd_frames", ImVec2(0, 0), true)) {
+        for (std::size_t i = 0; i < crashFrames_.size(); ++i) {
+            const auto& f = crashFrames_[i];
+            if (ImGui::Selectable((f.file + ":" + std::to_string(f.line) + "  " + f.raw + "##cdf_" + std::to_string(i)).c_str())) {
+                openFileAtLocation(f.file, f.line, 1);
+                showCrashDumpModal_ = false;
+            }
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderDocGenModal() {
+    if (!showDocGenModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 360.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Doxygen / Docstring Generator (zd.docs.doxygen)", &showDocGenModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kIceBlue);
+    ImGui::InputTextWithHint("Signature", "int compute(const Foo& a, int count = 0);", docSigBuf_, sizeof(docSigBuf_));
+    if (ImGui::SmallButton("Generate")) {
+        docGenerated_ = zd::extensions::DocGenerator::generateDocstring(docSigBuf_);
+    }
+    wrapBeforeButton("Grab Active Line");
+    if (ImGui::SmallButton("Grab Active Line")) {
+        if (auto* api = workbench_.activeApi()) {
+            int row = 0, col = 0;
+            api->getCaret(row, col);
+            std::snprintf(docSigBuf_, sizeof(docSigBuf_), "%s", api->line(row).c_str());
+            docGenerated_ = zd::extensions::DocGenerator::generateDocstring(docSigBuf_);
+        }
+    }
+    wrapBeforeButton("Copy##dg_cp");
+    if (ImGui::SmallButton("Copy##dg_cp") && !docGenerated_.empty()) {
+        ImGui::SetClipboardText(docGenerated_.c_str());
+        pushToast("Copied Doxygen block", ToastKind::Info);
+    }
+    ImGui::Separator();
+    ImGui::InputTextMultiline("##dg_out", const_cast<char*>(docGenerated_.c_str()),
+                              docGenerated_.size() + 1, ImVec2(-1, -1),
+                              ImGuiInputTextFlags_ReadOnly);
+    ImGui::End();
+}
+
+void IdeShell::renderTelemetryModal() {
+    if (!showTelemetryModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 300.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Live Memory & Perf Telemetry (zd.ui.telemetry)", &showTelemetryModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimsonHot);
+    const auto st = telemetryStrip_.stats();
+    const double memMb = static_cast<double>(st.workingSetBytes) / (1024.0 * 1024.0);
+    ImGui::TextColored(palette::ivoryVec(), "FPS: %.1f  |  Frame: %.2f ms (avg %.2f / max %.2f)",
+                       st.fps, st.lastFrameMs, st.avgFrameMs, st.maxFrameMs);
+    ImGui::TextColored(palette::goldVec(), "Process Working Set: %.1f MB", memMb);
+    ImGui::Separator();
+    const auto& hist = telemetryStrip_.history();
+    if (!hist.empty()) {
+        ImGui::PlotLines("Frame Time (ms)", hist.data(), static_cast<int>(hist.size()),
+                         0, nullptr, 0.0f, std::max(33.3f, st.maxFrameMs), ImVec2(-1, 140.0f));
+    }
     ImGui::End();
 }
 

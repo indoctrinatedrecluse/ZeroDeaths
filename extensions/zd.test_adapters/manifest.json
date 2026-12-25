@@ -1,0 +1,16 @@
+{
+  "id": "zd.test.adapters",
+  "displayName": "Test Framework Adapter (GTest/Catch2/doctest)",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["workspace.read", "test.discover"],
+  "requiresExtensions": [
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["test.discovery"],
+  "ownsTargets": ["test_adapter"],
+  "priority": 60
+}

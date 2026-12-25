@@ -1,0 +1,14 @@
+{
+  "id": "zd.cpp.explorer",
+  "displayName": "Macro & Compiler Explorer Bridge",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["process.launch:compiler", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.explorer"],
+  "ownsTargets": ["cpp_disasm_provider"],
+  "priority": 53
+}
