@@ -390,6 +390,12 @@ git submodule update --init --recursive --depth 1
 - **Title Bar Target Picker:** Compact target dropdown beside quick Configure / Build / Run / Test / Debug icons with full Win32 frameless Min/Max/Close & Aero Snap.
 - **Persistent Workspace State:** `.zerodeaths/state.json` stores layout/splitter sizes, active tabs, preset, target ID, breakpoints, watch expressions, AI preference, and `ModelRouter` config.
 - **Windows `lldb-dap` Note:** LLVM's `liblldb.dll` delay-loads `python3.dll`. `DapClient::launchAdapter` automatically locates `%LOCALAPPDATA%\Python\pythoncore-*` (or `%ProgramFiles%\Python*`) and prepends it to the child adapter's `PATH` if `python3.dll` isn't already on `PATH`. Default Windows CodeView/PDB (`clang++ -g`) debugs cleanly with zero linker warnings.
+- **Code Quality & Structural Rewrites:** `File -> Format Active File (clang-format)` (saves with WAL backup via `PreservationService`), `File -> Lint Active File (clang-tidy)` (merges findings into `Problems` tagged `[tidy]`), and `ast-grep` atomic rewrite preview/apply inside Search & Intel.
+- **Release Packaging, CI, POSIX & Lua 5.4 Readiness (Not Published):**
+  - **Local packaging:** `cmake/packaging.cmake` (CPack) and `.\scripts\package-release.ps1 -Config release` (creates local archives + SHA-256 checksums in `dist/`; never tags or uploads).
+  - **CI & Manual Release Gate:** `.github/workflows/ci.yml` runs Windows x64 build + CTest on push/PR; `.github/workflows/release-package.yml` is strictly `workflow_dispatch` with `confirm_publish: false` by default.
+  - **POSIX Backends:** `DapClient` and `DiffEngine` now include guarded `#else` POSIX `fork`/`execvp`/pipe implementations alongside the Windows backends.
+  - **Lua 5.4 Plugin Host Seam:** `src/ext/lua_plugin_host.{hpp,cpp}` behind `-DZD_ENABLE_LUA=OFF` (discovers `*.lua` scripts cleanly when disabled; exposes `zd.log`, `zd.register_command`, and `zd.on` when enabled).
 
 ### Phase 1 Status (Complete)
 

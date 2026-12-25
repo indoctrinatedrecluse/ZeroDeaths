@@ -18,6 +18,7 @@ option(ZD_ENABLE_TERMINAL "Enable Ned embedded terminal (BUSL-1.1; OFF for pure 
 option(ZD_ENABLE_GIT      "Enable libgit2 integration via Ned" ON)
 option(ZD_ENABLE_LSP      "Enable LSP client (clangd) via Ned" ON)
 option(ZD_ENABLE_SHADERS  "Enable Ned CRT/postprocess shaders" OFF)
+option(ZD_ENABLE_LUA      "Enable optional Lua 5.4 plugin host" OFF)
 
 # Mirror toggles onto Ned before add_subdirectory
 set(NED_ENABLE_TERMINAL ${ZD_ENABLE_TERMINAL} CACHE BOOL "" FORCE)
@@ -137,6 +138,7 @@ add_library(zerodeaths_core STATIC
   src/core/ide_state.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
+  src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
@@ -158,6 +160,12 @@ target_link_libraries(zerodeaths_core PUBLIC
 )
 if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "static")
   target_compile_definitions(zerodeaths_core PUBLIC CURL_STATICLIB)
+endif()
+if(ZD_ENABLE_LUA)
+  find_package(Lua 5.4 REQUIRED)
+  target_compile_definitions(zerodeaths_core PUBLIC ZD_ENABLE_LUA=1)
+  target_include_directories(zerodeaths_core PRIVATE ${LUA_INCLUDE_DIR})
+  target_link_libraries(zerodeaths_core PUBLIC ${LUA_LIBRARIES})
 endif()
 
 # Windows application icon (custom skull emblem) + VERSIONINFO
@@ -258,6 +266,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_milestone_tests tests/milestone_tests.cpp)
   target_link_libraries(zerodeaths_milestone_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_milestone_tests COMMAND zerodeaths_milestone_tests)
+
+  add_executable(zerodeaths_workflow_tests tests/workflow_tests.cpp)
+  target_link_libraries(zerodeaths_workflow_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_workflow_tests COMMAND zerodeaths_workflow_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE
@@ -297,3 +309,6 @@ if(WIN32)
     endif()
   endif()
 endif()
+
+# Local install & CPack packaging rules (does NOT publish or tag anything)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/packaging.cmake")

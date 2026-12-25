@@ -13,6 +13,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <csignal>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace zd::debug {
@@ -382,11 +387,46 @@ bool DapClient::launchAdapter(const std::string& adapterExecutable,
     readerThread_ = std::thread([this]() { readerLoop(); });
     return true;
 #else
-    (void)adapterExecutable;
-    (void)args;
-    (void)workingDirectory;
-    lastError_ = "POSIX DAP transport pending Linux/macOS pass";
-    return false;
+    int inPipe[2] = {-1, -1};
+    int outPipe[2] = {-1, -1};
+    if (pipe(inPipe) != 0 || pipe(outPipe) != 0) {
+        if (inPipe[0] >= 0) { close(inPipe[0]); close(inPipe[1]); }
+        if (outPipe[0] >= 0) { close(outPipe[0]); close(outPipe[1]); }
+        lastError_ = "Failed to create stdio pipes for POSIX DAP adapter";
+        return false;
+    }
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(inPipe[0]); close(inPipe[1]);
+        close(outPipe[0]); close(outPipe[1]);
+        lastError_ = "fork() failed launching DAP adapter";
+        return false;
+    }
+    if (pid == 0) {
+        dup2(inPipe[0], STDIN_FILENO);
+        dup2(outPipe[1], STDOUT_FILENO);
+        dup2(outPipe[1], STDERR_FILENO);
+        close(inPipe[0]); close(inPipe[1]);
+        close(outPipe[0]); close(outPipe[1]);
+        if (!workingDirectory.empty()) {
+            (void)chdir(workingDirectory.c_str());
+        }
+        std::vector<char*> argv;
+        argv.push_back(const_cast<char*>(adapterExecutable.c_str()));
+        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        execvp(adapterExecutable.c_str(), argv.data());
+        _exit(127);
+    }
+    close(inPipe[0]);
+    close(outPipe[1]);
+    posixPid_ = static_cast<int>(pid);
+    posixStdinWrite_ = inPipe[1];
+    posixStdoutRead_ = outPipe[0];
+    running_ = true;
+    lastError_.clear();
+    readerThread_ = std::thread([this]() { readerLoop(); });
+    return true;
 #endif
 }
 
@@ -405,9 +445,18 @@ void DapClient::stopAdapter() {
     if (threadHandle_) { CloseHandle(static_cast<HANDLE>(threadHandle_)); threadHandle_ = nullptr; }
     if (processHandle_) { CloseHandle(static_cast<HANDLE>(processHandle_)); processHandle_ = nullptr; }
 #else
+    if (posixPid_ > 0) {
+        kill(static_cast<pid_t>(posixPid_), SIGTERM);
+        int status = 0;
+        waitpid(static_cast<pid_t>(posixPid_), &status, 0);
+        posixPid_ = -1;
+    }
     if (readerThread_.joinable()) {
         readerThread_.join();
     }
+    std::lock_guard<std::mutex> lock(writeMutex_);
+    if (posixStdinWrite_ >= 0) { close(posixStdinWrite_); posixStdinWrite_ = -1; }
+    if (posixStdoutRead_ >= 0) { close(posixStdoutRead_); posixStdoutRead_ = -1; }
 #endif
     std::lock_guard<std::mutex> stateLock(stateMutex_);
     pending_.clear();
@@ -422,6 +471,20 @@ void DapClient::readerLoop() {
            ReadFile(static_cast<HANDLE>(stdoutRead_), chunk, sizeof(chunk), &bytesRead, nullptr) &&
            bytesRead > 0) {
         buffer.append(chunk, bytesRead);
+        std::string err;
+        auto msgs = decodeFrames(buffer, &err);
+        for (const auto& msg : msgs) {
+            dispatchMessage(msg);
+        }
+    }
+    running_ = false;
+#else
+    std::string buffer;
+    char chunk[4096];
+    while (running_.load() && posixStdoutRead_ >= 0) {
+        const ssize_t n = read(posixStdoutRead_, chunk, sizeof(chunk));
+        if (n <= 0) break;
+        buffer.append(chunk, static_cast<std::size_t>(n));
         std::string err;
         auto msgs = decodeFrames(buffer, &err);
         for (const auto& msg : msgs) {
@@ -491,8 +554,14 @@ int DapClient::sendRequest(const std::string& command,
     }
     return seq;
 #else
-    (void)frame;
-    return 0;
+    std::lock_guard<std::mutex> lock(writeMutex_);
+    if (posixStdinWrite_ < 0) return 0;
+    const ssize_t written = write(posixStdinWrite_, frame.data(), frame.size());
+    if (written < 0) {
+        lastError_ = "write() failed sending DAP request " + command;
+        return 0;
+    }
+    return seq;
 #endif
 }
 

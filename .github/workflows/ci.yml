@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  windows-build-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Visual Studio developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure and build (Debug, pure Apache-2.0)
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = "C:\vcpkg"
+          cmake --preset win-x64-debug -DZD_ENABLE_TERMINAL=OFF
+          cmake --build --preset win-x64-debug
+
+      - name: Run CTest suites
+        shell: pwsh
+        run: ctest --test-dir build/win-x64-debug --output-on-failure

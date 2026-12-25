@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -343,6 +345,51 @@ void IdeShell::pollBackgroundState() {
             plugins_.emitHook({"onBuildComplete", "build:" + std::to_string(snap.exitCode)});
         }
     }
+
+    if (lastFormatSid_ != 0 && lastFormatSid_ != lastHandledFormatSid_) {
+        const auto snap = sessions_.snapshot(lastFormatSid_);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledFormatSid_ = lastFormatSid_;
+            if (snap.exitCode == 0 && !pendingFormatFile_.empty()) {
+                std::string formatted;
+                for (std::size_t i = 0; i < snap.lines.size(); ++i) {
+                    if (i > 0) formatted.push_back('\n');
+                    formatted += snap.lines[i];
+                }
+                if (!formatted.empty()) {
+                    const auto res = preservation_.atomicSave(pendingFormatFile_, formatted, "clang-format");
+                    if (res.ok) {
+                        statusMessage_ = "Formatted " + std::filesystem::path(pendingFormatFile_).filename().string();
+                        if (workbench_.fileExplorer) {
+                            workbench_.fileExplorer->loadFileContent(pendingFormatFile_);
+                        }
+                    } else {
+                        statusMessage_ = "Format save failed: " + res.error;
+                    }
+                }
+            } else {
+                statusMessage_ = "clang-format failed (exit " + std::to_string(snap.exitCode) + ")";
+            }
+            pendingFormatFile_.clear();
+        }
+    }
+
+    if (lastTidySid_ != 0 && lastTidySid_ != lastHandledTidySid_) {
+        const auto snap = sessions_.snapshot(lastTidySid_);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledTidySid_ = lastTidySid_;
+            std::string combined;
+            for (const auto& l : snap.lines) {
+                combined += l;
+                combined.push_back('\n');
+            }
+            tidyDiagnostics_ = zd::lsp::parseClangTidyOutput(combined);
+            statusMessage_ = "clang-tidy: " + std::to_string(tidyDiagnostics_.size()) + " finding(s)";
+            if (!tidyDiagnostics_.empty()) {
+                openBottomTab(BottomTab::Problems);
+            }
+        }
+    }
 }
 
 void IdeShell::openFileAtLocation(const std::filesystem::path& file, int line1, int col1) {
@@ -532,6 +579,70 @@ bool IdeShell::isExecutionLine(const std::string& path, int line1) const {
     std::lock_guard<std::mutex> lock(dapEventsMutex_);
     if (!debugPaused_ || pausedLine_ != line1 || pausedFile_.empty()) return false;
     return normalizePathKey(path) == normalizePathKey(pausedFile_);
+}
+
+void IdeShell::openBreakpointConditionEditor(const std::string& path, int line1) {
+    const std::string key = normalizePathKey(path);
+    for (const auto& bp : breakpoints_) {
+        if (bp.line == line1 && normalizePathKey(bp.file) == key) {
+            editBpFile_ = bp.file;
+            editBpLine_ = bp.line;
+            editBpEnabled_ = bp.enabled;
+            std::strncpy(editBpCondBuf_, bp.condition.c_str(), sizeof(editBpCondBuf_) - 1);
+            editBpCondBuf_[sizeof(editBpCondBuf_) - 1] = '\0';
+            showBpCondModal_ = true;
+            return;
+        }
+    }
+}
+
+void IdeShell::triggerFormatActiveFile() {
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        statusMessage_ = "No active file open to format";
+        return;
+    }
+    if (!toolchain_.clangFormat.found) {
+        statusMessage_ = "clang-format not found — install LLVM";
+        return;
+    }
+    api->save();
+    pendingFormatFile_ = api->path();
+    zd::process::SessionLaunchSpec spec;
+    spec.label = "clang-format";
+    spec.kind = zd::process::SessionKind::Tool;
+    spec.executable = toolchain_.clangFormat.path.string();
+    spec.args = zd::lsp::buildClangFormatArgs(pendingFormatFile_, false);
+    spec.workingDirectory = workspaceRoot_;
+    lastFormatSid_ = sessions_.start(spec);
+    statusMessage_ = "Formatting " + std::filesystem::path(pendingFormatFile_).filename().string() + "...";
+}
+
+void IdeShell::triggerTidyActiveFile() {
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        statusMessage_ = "No active file open to lint";
+        return;
+    }
+    if (!toolchain_.clangTidy.found) {
+        statusMessage_ = "clang-tidy not found — install LLVM";
+        return;
+    }
+    api->save();
+    std::filesystem::path cdbDir;
+    if (auto cdb = cmake_.compilationDatabase()) {
+        cdbDir = cdb->parent_path();
+    }
+    zd::process::SessionLaunchSpec spec;
+    spec.label = "clang-tidy";
+    spec.kind = zd::process::SessionKind::Tool;
+    spec.executable = toolchain_.clangTidy.path.string();
+    spec.args = zd::lsp::buildClangTidyArgs(api->path(), cdbDir);
+    spec.workingDirectory = workspaceRoot_;
+    lastTidySid_ = sessions_.start(spec);
+    selectedSessionId_ = lastTidySid_;
+    openBottomTab(BottomTab::Terminal);
+    statusMessage_ = "Running clang-tidy on " + std::filesystem::path(api->path()).filename().string() + "...";
 }
 
 void IdeShell::toggleBreakpointAtCaret() {
@@ -807,6 +918,7 @@ void IdeShell::render() {
 
     renderAboutModal();
     renderCommandPaletteModal();
+    renderBreakpointConditionModal();
 }
 
 void IdeShell::renderTitleBar() {
@@ -903,6 +1015,12 @@ void IdeShell::renderTitleBar() {
             }
             if (ImGui::MenuItem("Save Active File")) {
                 if (auto* api = workbench_.activeApi()) api->save();
+            }
+            if (ImGui::MenuItem("Format Active File (clang-format)")) {
+                triggerFormatActiveFile();
+            }
+            if (ImGui::MenuItem("Lint Active File (clang-tidy)")) {
+                triggerTidyActiveFile();
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Command Palette...")) {
@@ -1383,10 +1501,27 @@ void IdeShell::renderSidebarIntel() {
         astMatches_ = astGrep_.search(workspaceRoot_, patternBuf_, "cpp", &err);
         statusMessage_ = err.empty() ? ("ast-grep: " + std::to_string(astMatches_.size()) + " match(es)") : err;
     }
+    if (!astMatches_.empty() && replaceBuf_[0] != '\0') {
+        ImGui::SameLine();
+        if (ImGui::Button("Apply Rewrite (Atomic)")) {
+            int applied = 0;
+            for (const auto& m : astMatches_) {
+                auto res = zd::intel::AstGrepClient::applyReplacementAtomic(m, replaceBuf_, preservation_);
+                if (res.ok) ++applied;
+            }
+            statusMessage_ = "ast-grep rewrite applied: " + std::to_string(applied) + "/" +
+                             std::to_string(astMatches_.size()) + " (WAL backed up)";
+        }
+    }
     for (std::size_t i = 0; i < astMatches_.size(); ++i) {
         const auto& m = astMatches_[i];
         if (ImGui::Selectable((m.file + ":" + std::to_string(m.line) + "##ag" + std::to_string(i)).c_str())) {
             openFileAtLocation(m.file, m.line, m.column);
+        }
+        if (ImGui::IsItemHovered() && !m.text.empty()) {
+            ImGui::SetTooltip("%s%s%s", m.text.c_str(),
+                              replaceBuf_[0] ? "\n-> " : "",
+                              replaceBuf_[0] ? replaceBuf_ : "");
         }
     }
 
@@ -1740,6 +1875,10 @@ std::vector<IdeShell::UnifiedProblem> IdeShell::collectAllProblems() const {
     for (const auto& d : cmake_.diagnostics()) {
         out.push_back({"build", d.severity, d.file, d.line, d.column, d.code, d.message});
     }
+    for (const auto& d : tidyDiagnostics_) {
+        const std::string sev = (d.severity == "note") ? "info" : d.severity;
+        out.push_back({"tidy", sev, d.file, d.line, d.column, d.check, d.message});
+    }
 #if NED_ENABLE_LSP
     if (workbench_.lspClient) {
         auto* api = const_cast<Workbench&>(workbench_).activeApi();
@@ -1815,9 +1954,19 @@ void IdeShell::renderBottomDiff() {
                 }
             }
         } else if (diffMode_ == zd::diff::DiffMode::DiffmanticAst) {
+            const auto sum = zd::diff::DiffEngine::summarizeAstDiff(activeAstDiff_);
+            ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f),
+                               "AST Summary: +%zu  -%zu  ~%zu  moved:%zu  renamed:%zu  other:%zu",
+                               sum.added, sum.removed, sum.modified, sum.moved, sum.renamed, sum.other);
+            ImGui::Separator();
             for (const auto& e : activeAstDiff_) {
-                ImGui::BulletText("[%s] %s (%d -> %d)", zd::diff::astChangeKindLabel(e.kind),
-                                  e.symbol.c_str(), e.oldLine, e.newLine);
+                if (!e.detail.empty()) {
+                    ImGui::BulletText("[%s] %s (%s)  %s", zd::diff::astChangeKindLabel(e.kind),
+                                      e.symbol.c_str(), e.nodeType.c_str(), e.detail.c_str());
+                } else {
+                    ImGui::BulletText("[%s] %s (%d -> %d)", zd::diff::astChangeKindLabel(e.kind),
+                                      e.symbol.c_str(), e.oldLine, e.newLine);
+                }
             }
         } else {
             ImGui::TextUnformatted(activeDifftasticText_.c_str());
@@ -1865,6 +2014,10 @@ void IdeShell::renderBottomDebugConsole() {
     std::vector<zd::debug::WatchEntry> watches;
     std::vector<std::string> consoleLines;
     std::int64_t frameId = 0;
+    std::int64_t tid = 0;
+    bool paused = false;
+    std::string pFile;
+    int pLine = 0;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
         scopes = debugScopes_;
@@ -1872,6 +2025,26 @@ void IdeShell::renderBottomDebugConsole() {
         watches = watchResults_;
         consoleLines = debugConsoleLines_;
         frameId = activeFrameId_;
+        tid = activeThreadId_;
+        paused = debugPaused_;
+        pFile = pausedFile_;
+        pLine = pausedLine_;
+    }
+
+    if (paused && pLine > 0) {
+        ImGui::TextColored(ImVec4(0.97f, 0.80f, 0.34f, 1.0f), "PAUSED  %s:%d",
+                           std::filesystem::path(pFile).filename().string().c_str(), pLine);
+        ImGui::SameLine(0.0f, 12.0f);
+        if (ImGui::SmallButton("Cont (F5)")) dap_.continueExecution(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Over (F10)")) dap_.stepOver(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Into (F11)")) dap_.stepInto(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Out (Shift+F11)")) dap_.stepOut(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop")) triggerStopDebugging();
+        ImGui::Separator();
     }
 
     if (ImGui::BeginTable("##zd_dbg_split", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
@@ -2208,6 +2381,36 @@ void IdeShell::renderSplitters() {
 
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
+}
+
+void IdeShell::renderBreakpointConditionModal() {
+    if (!showBpCondModal_) return;
+    ImGui::SetNextWindowSize(ImVec2(400.0f, 175.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Edit Breakpoint", &showBpCondModal_, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextDisabled("%s:%d",
+                        std::filesystem::path(editBpFile_).filename().string().c_str(),
+                        editBpLine_);
+    ImGui::Checkbox("Enabled", &editBpEnabled_);
+    ImGui::InputText("Condition", editBpCondBuf_, sizeof(editBpCondBuf_));
+    if (ImGui::Button("Save")) {
+        const std::string key = normalizePathKey(editBpFile_);
+        for (auto& bp : breakpoints_) {
+            if (bp.line == editBpLine_ && normalizePathKey(bp.file) == key) {
+                bp.enabled = editBpEnabled_;
+                bp.condition = editBpCondBuf_;
+                break;
+            }
+        }
+        if (dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+        saveState();
+        showBpCondModal_ = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) showBpCondModal_ = false;
+    ImGui::End();
 }
 
 void IdeShell::renderCommandPaletteModal() {

@@ -15,6 +15,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace zd::diff {
@@ -432,6 +436,63 @@ std::vector<AstDiffEntry> DiffEngine::parseDiffmanticJson(const std::string& jso
     return entries;
 }
 
+AstDiffSummary DiffEngine::summarizeAstDiff(const std::vector<AstDiffEntry>& entries) {
+    AstDiffSummary s;
+    for (const auto& e : entries) {
+        switch (e.kind) {
+        case AstChangeKind::Added: ++s.added; break;
+        case AstChangeKind::Removed: ++s.removed; break;
+        case AstChangeKind::Modified: ++s.modified; break;
+        case AstChangeKind::Moved: ++s.moved; break;
+        case AstChangeKind::Renamed: ++s.renamed; break;
+        default: ++s.other; break;
+        }
+    }
+    return s;
+}
+
+#ifndef _WIN32
+std::string runCliCapturePosix(const std::filesystem::path& exe,
+                               const std::vector<std::string>& args,
+                               std::string* errorOut) {
+    int pipeFd[2] = {-1, -1};
+    if (pipe(pipeFd) != 0) {
+        if (errorOut) *errorOut = "pipe() failed";
+        return {};
+    }
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(pipeFd[0]);
+        close(pipeFd[1]);
+        if (errorOut) *errorOut = "fork() failed";
+        return {};
+    }
+    if (pid == 0) {
+        dup2(pipeFd[1], STDOUT_FILENO);
+        dup2(pipeFd[1], STDERR_FILENO);
+        close(pipeFd[0]);
+        close(pipeFd[1]);
+        std::vector<char*> argv;
+        argv.push_back(const_cast<char*>(exe.c_str()));
+        for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+        argv.push_back(nullptr);
+        execvp(exe.c_str(), argv.data());
+        _exit(127);
+    }
+    close(pipeFd[1]);
+    std::string out;
+    char buf[4096];
+    ssize_t n = 0;
+    while ((n = read(pipeFd[0], buf, sizeof(buf))) > 0) {
+        out.append(buf, static_cast<std::size_t>(n));
+    }
+    close(pipeFd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return out;
+}
+#endif
+
 std::vector<AstDiffEntry> DiffEngine::runDiffmantic(const std::filesystem::path& diffmanticExe,
                                                     const std::filesystem::path& beforeFile,
                                                     const std::filesystem::path& afterFile,
@@ -440,11 +501,8 @@ std::vector<AstDiffEntry> DiffEngine::runDiffmantic(const std::filesystem::path&
     const std::string raw = runCliCapture(diffmanticExe, {"-f", "json", beforeFile.string(), afterFile.string()}, errorOut);
     return parseDiffmanticJson(raw);
 #else
-    (void)diffmanticExe;
-    (void)beforeFile;
-    (void)afterFile;
-    if (errorOut) *errorOut = "POSIX CLI runner pending Linux/macOS pass";
-    return {};
+    const std::string raw = runCliCapturePosix(diffmanticExe, {"-f", "json", beforeFile.string(), afterFile.string()}, errorOut);
+    return parseDiffmanticJson(raw);
 #endif
 }
 
@@ -455,11 +513,7 @@ std::string DiffEngine::runDifftastic(const std::filesystem::path& difftasticExe
 #ifdef _WIN32
     return runCliCapture(difftasticExe, {"--color=never", beforeFile.string(), afterFile.string()}, errorOut);
 #else
-    (void)difftasticExe;
-    (void)beforeFile;
-    (void)afterFile;
-    if (errorOut) *errorOut = "POSIX CLI runner pending Linux/macOS pass";
-    return {};
+    return runCliCapturePosix(difftasticExe, {"--color=never", beforeFile.string(), afterFile.string()}, errorOut);
 #endif
 }
 

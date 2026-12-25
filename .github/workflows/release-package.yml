@@ -1,0 +1,57 @@
+name: Release Package (Manual Only)
+
+# Strictly manual trigger — never tags, builds, or publishes automatically.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_publish:
+        description: "Set to true ONLY when explicitly approving a GitHub Release upload"
+        required: true
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag name (used only if confirm_publish is true, e.g. v0.1.0)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  package-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up Visual Studio developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build Release & run CTest
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = "C:\vcpkg"
+          cmake --preset win-x64-release -DZD_ENABLE_TERMINAL=OFF
+          cmake --build --preset win-x64-release
+          ctest --test-dir build/win-x64-release --output-on-failure
+
+      - name: Create local CPack archive
+        shell: pwsh
+        run: cpack --config build/win-x64-release/CPackConfig.cmake
+
+      - name: Upload workflow artifact (not a public release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroDeaths-win-x64
+          path: dist/*.zip
+          retention-days: 14
+
+      - name: Publish gate check
+        if: ${{ inputs.confirm_publish == false }}
+        shell: pwsh
+        run: Write-Host "confirm_publish=false — archive kept as workflow artifact only. Nothing released."

@@ -112,7 +112,10 @@ class IdeShell {
     void toggleBreakpointAtCaret();
     int hasBreakpointAtLine(const std::string& path, int line1) const;
     void toggleBreakpointAtLine(const std::string& path, int line1);
+    void openBreakpointConditionEditor(const std::string& path, int line1);
     bool isExecutionLine(const std::string& path, int line1) const;
+    void triggerFormatActiveFile();
+    void triggerTidyActiveFile();
     void syncAllBreakpoints();
     void launchNewShell();
     void refreshVcs();
@@ -141,6 +144,7 @@ class IdeShell {
     void renderStatusBar();
     void renderAboutModal();
     void renderCommandPaletteModal();
+    void renderBreakpointConditionModal();
 
     // Sidebar view renderers
     void renderSidebarExplorer();
@@ -202,6 +206,17 @@ class IdeShell {
     std::uint64_t selectedSessionId_ = 0;
     std::uint64_t lastHandledConfigureSid_ = 0;
     std::uint64_t lastHandledBuildSid_ = 0;
+    std::uint64_t lastTidySid_ = 0;
+    std::uint64_t lastHandledTidySid_ = 0;
+    std::uint64_t lastFormatSid_ = 0;
+    std::uint64_t lastHandledFormatSid_ = 0;
+    std::string pendingFormatFile_;
+    std::vector<zd::lsp::TidyDiagnostic> tidyDiagnostics_;
+    bool showBpCondModal_ = false;
+    std::string editBpFile_;
+    int editBpLine_ = 1;
+    bool editBpEnabled_ = true;
+    char editBpCondBuf_[256]{};
     bool pendingRunAfterBuild_ = false;
     bool debugUseBreakpoints_ = true;
     bool debugStopOnEntry_ = false;

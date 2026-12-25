@@ -76,6 +76,7 @@ string(REPLACE "#include \"../" "#include \"${NED_ROOT}/editor/" _gv "${_gv}")
 
 set(_zd_bp_decl "extern int zdIsBreakpointAtLine(const std::string &path, int line1);
 extern void zdToggleBreakpointAtLine(const std::string &path, int line1);
+extern void zdEditBreakpointCondition(const std::string &path, int line1);
 extern int zdIsExecutionLine(const std::string &path, int line1);
 static constexpr float kZdBpColWidth = 14.0f;
 
@@ -121,6 +122,16 @@ set(_zd_bp_draw_new "		// Zero Deaths breakpoint gutter dot + click-to-toggle
 			if (inRow && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 			{
 				zdToggleBreakpointAtLine(state->path, i + 1);
+			}
+			if (inRow && bpState > 0 && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+			{
+				zdEditBreakpointCondition(state->path, i + 1);
+			}
+			if (inRow && bpState > 0 && ImGui::IsWindowHovered())
+			{
+				ImGui::SetTooltip(bpState == 1
+					? \"Breakpoint (L-click remove, R-click condition)\"
+					: \"Disabled breakpoint (L-click remove, R-click edit)\");
 			}
 			// Paused debugger execution pointer (gold right-pointing arrow + subtle highlight)
 			if (zdIsExecutionLine(state->path, i + 1) != 0)

@@ -69,6 +69,15 @@ struct AstDiffEntry {
     std::string detail;
 };
 
+struct AstDiffSummary {
+    std::size_t added = 0;
+    std::size_t removed = 0;
+    std::size_t modified = 0;
+    std::size_t moved = 0;
+    std::size_t renamed = 0;
+    std::size_t other = 0;
+};
+
 enum class DiffMode {
     LineDiff,
     DiffmanticAst,
@@ -100,8 +109,11 @@ class DiffEngine {
                                                               ConflictResolution resolution,
                                                               zd::preservation::PreservationService& preservation);
 
-    /// Parses JSON output from `HarshK97/diffmantic` (`diffm --json` / structured changes).
+    /// Parses JSON output from `HarshK97/diffmantic` (`diffm -f json`).
     static std::vector<AstDiffEntry> parseDiffmanticJson(const std::string& jsonText);
+
+    /// Tallies AST diff counts by change kind for the Diff & Merge header.
+    static AstDiffSummary summarizeAstDiff(const std::vector<AstDiffEntry>& entries);
 
     /// Runs optional external `diffmantic` CLI on two files and parses JSON AST entries.
     static std::vector<AstDiffEntry> runDiffmantic(const std::filesystem::path& diffmanticExe,

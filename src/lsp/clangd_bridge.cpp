@@ -3,8 +3,10 @@
 
 #include "lsp/clangd_bridge.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <regex>
 #include <sstream>
 
 namespace zd::lsp {
@@ -159,6 +161,52 @@ bool ensureClangdConfig(const std::filesystem::path& workspaceRoot,
     out.flush();
     messageOut = "Generated " + cfgPath.string() + " -> " + relOrAbs;
     return true;
+}
+
+std::vector<std::string> buildClangFormatArgs(const std::filesystem::path& filePath,
+                                              bool inPlace) {
+    std::vector<std::string> args;
+    if (inPlace) {
+        args.push_back("-i");
+    }
+    args.push_back("--style=file");
+    args.push_back("--fallback-style=LLVM");
+    args.push_back(filePath.string());
+    return args;
+}
+
+std::vector<std::string> buildClangTidyArgs(const std::filesystem::path& filePath,
+                                            const std::filesystem::path& compileCommandsDir) {
+    std::vector<std::string> args;
+    if (!compileCommandsDir.empty()) {
+        args.push_back("-p");
+        args.push_back(compileCommandsDir.string());
+    }
+    args.push_back(filePath.string());
+    return args;
+}
+
+std::vector<TidyDiagnostic> parseClangTidyOutput(const std::string& rawOutput) {
+    // Matches: path/to/file.cpp:42:10: warning: message [check-name]
+    static const std::regex kPattern(R"(^(.+?):(\d+):(\d+):\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?\s*$)");
+    std::vector<TidyDiagnostic> out;
+    std::istringstream iss(rawOutput);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::smatch m;
+        if (std::regex_match(line, m, kPattern)) {
+            TidyDiagnostic d;
+            d.file = m[1].str();
+            d.line = std::atoi(m[2].str().c_str());
+            d.column = std::atoi(m[3].str().c_str());
+            d.severity = m[4].str();
+            d.message = m[5].str();
+            if (m[6].matched) d.check = m[6].str();
+            out.push_back(std::move(d));
+        }
+    }
+    return out;
 }
 
 } // namespace zd::lsp

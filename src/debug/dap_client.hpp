@@ -146,6 +146,10 @@ class DapClient {
     void* threadHandle_ = nullptr;
     void* stdinWrite_ = nullptr;
     void* stdoutRead_ = nullptr;
+#else
+    int posixPid_ = -1;
+    int posixStdinWrite_ = -1;
+    int posixStdoutRead_ = -1;
 #endif
     std::thread readerThread_;
 };

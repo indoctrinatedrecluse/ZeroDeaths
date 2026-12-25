@@ -101,6 +101,12 @@ void zdToggleBreakpointAtLine(const std::string& path, int line1) {
     }
 }
 
+void zdEditBreakpointCondition(const std::string& path, int line1) {
+    if (gActiveShell) {
+        gActiveShell->openBreakpointConditionEditor(path, line1);
+    }
+}
+
 int zdIsExecutionLine(const std::string& path, int line1) {
     return (gActiveShell && gActiveShell->isExecutionLine(path, line1)) ? 1 : 0;
 }
@@ -224,6 +230,8 @@ int main(int argc, char** argv) {
     plugins.registerCommand({"zd.debug.no_bp", "Debug: Start (No Breakpoints)", "Debug", [&]() { shell.triggerStartDebugging(false); return true; }});
     plugins.registerCommand({"zd.debug.stop", "Debug: Stop", "Debug", [&]() { shell.triggerStopDebugging(); return true; }});
     plugins.registerCommand({"zd.debug.add_bp", "Debug: Toggle Breakpoint at Caret", "Debug", [&]() { shell.toggleBreakpointAtCaret(); return true; }});
+    plugins.registerCommand({"zd.code.format", "Code: Format Active File (clang-format)", "Code", [&]() { shell.triggerFormatActiveFile(); return true; }});
+    plugins.registerCommand({"zd.code.tidy", "Code: Lint Active File (clang-tidy)", "Code", [&]() { shell.triggerTidyActiveFile(); return true; }});
     plugins.registerCommand({"zd.view.debug_console", "View: Debug Console & Watch", "Debug", [&]() { shell.openBottomTab(zd::ui::BottomTab::DebugConsole); return true; }});
     plugins.registerCommand({"zd.term.new", "Terminal: New Shell Session", "Terminal", [&]() { shell.launchNewShell(); return true; }});
     plugins.registerCommand({"zd.view.explorer", "View: Explorer", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Explorer); return true; }});
