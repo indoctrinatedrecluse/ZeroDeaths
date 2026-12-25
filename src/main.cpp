@@ -269,12 +269,17 @@ int main(int argc, char** argv) {
         workbench.tick();
         shell.pollBackgroundState();
 
-        // Keep Ned's duplicate chrome suppressed inside the consolidated shell
+        // Keep Ned's duplicate chrome & legacy Find File modal suppressed inside the consolidated shell
         workbench.showWelcome = false;
         workbench.settings.sidebarVisible = false;
         workbench.settings.terminalVisible = false;
         if (workbench.fileExplorer) {
             workbench.fileExplorer->showWelcomeScreen = false;
+            if (workbench.fileExplorer->fileFinder.showFFWindow) {
+                workbench.fileExplorer->fileFinder.showFFWindow = false;
+                workbench.fileExplorer->setEditorsBlockInput(false);
+                shell.openCommandPalette("");
+            }
         }
 
         if (!workbench.projectRoot.empty() && workbench.projectRoot != activeRoot) {

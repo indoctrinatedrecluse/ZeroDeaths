@@ -139,6 +139,7 @@ class IdeShell {
     void toggleSidebar() { sidebarOpen_ = !sidebarOpen_; }
     void toggleBottomDrawer() { bottomOpen_ = !bottomOpen_; }
     void toggleSettings() { showSettings_ = !showSettings_; }
+    void openCommandPalette(const char* initialPrefix = "");
     void triggerBuild();
     void triggerBuildAndRun();
     void triggerConfigure();
@@ -599,6 +600,8 @@ class IdeShell {
     std::vector<zd::cpp::IncludeEntry> cppIncludesCache_;
     bool paletteNeedsFocus_ = false;
     int paletteSelectedIdx_ = 0;
+    int paletteScopeIdx_ = 0; // 0=All, 1=Files, 2=Commands, 3=Extensions, 4=Symbols, 5=Git, 6=TUI
+    std::string paletteLastQuery_;
     int problemSeverityFilter_ = -1; // -1=All, 0=Error, 1=Warning, 2=Info
     bool testsFailedOnly_ = false;
     std::string pendingDapStatus_;

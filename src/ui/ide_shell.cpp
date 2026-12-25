@@ -1913,7 +1913,7 @@ void IdeShell::renderTitleBar() {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Command Palette...")) {
-                showCmdPalette_ = true;
+                openCommandPalette(">");
             }
             if (ImGui::MenuItem("Rescan Workspace & Toolchain")) {
                 refreshToolchain();
@@ -3380,7 +3380,7 @@ void IdeShell::renderSidebarExtras() {
         statusMessage_ = "windbgx -z " + std::string(dumpPathBuf_);
     }
     ImGui::Separator();
-    if (ImGui::Button("Open Command Palette")) showCmdPalette_ = true;
+    if (ImGui::Button("Open Command Palette")) openCommandPalette(">");
 }
 
 void IdeShell::renderSidebarToolchain() {
@@ -4331,11 +4331,39 @@ void IdeShell::renderAboutModal() {
     ImGui::End();
 }
 
+void IdeShell::openCommandPalette(const char* initialPrefix) {
+    if (workbench_.fileExplorer && workbench_.fileExplorer->fileFinder.showFFWindow) {
+        workbench_.fileExplorer->fileFinder.showFFWindow = false;
+        workbench_.fileExplorer->setEditorsBlockInput(false);
+    }
+    showCmdPalette_ = true;
+    paletteNeedsFocus_ = true;
+    paletteSelectedIdx_ = 0;
+    if (initialPrefix && initialPrefix[0] != '\0') {
+        std::snprintf(cmdFilterBuf_, sizeof(cmdFilterBuf_), "%s", initialPrefix);
+        if (initialPrefix[0] == '>') paletteScopeIdx_ = 2;
+        else if (initialPrefix[0] == '@') paletteScopeIdx_ = 4;
+        else paletteScopeIdx_ = 0;
+    } else {
+        cmdFilterBuf_[0] = '\0';
+        paletteScopeIdx_ = 0;
+    }
+    paletteLastQuery_ = cmdFilterBuf_;
+}
+
 void IdeShell::handleShortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
     const bool ctrl = io.KeyCtrl;
     const bool shift = io.KeyShift;
     const bool alt = io.KeyAlt;
+
+    // Suppress Ned's standalone Find File modal in favor of our unified palette
+    if (workbench_.fileExplorer && workbench_.fileExplorer->fileFinder.showFFWindow) {
+        workbench_.fileExplorer->fileFinder.showFFWindow = false;
+        workbench_.fileExplorer->setEditorsBlockInput(false);
+        openCommandPalette("");
+        return;
+    }
 
     // Ctrl+`: Toggle Bottom Drawer / Terminal (always allowed so user can exit TUI drawer)
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
@@ -4355,12 +4383,14 @@ void IdeShell::handleShortcuts() {
         triggerFormatActiveFile();
         return;
     }
-    // Ctrl+Shift+P: Unified Command Palette
-    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-        showCmdPalette_ = !showCmdPalette_;
-        if (showCmdPalette_) {
-            paletteNeedsFocus_ = true;
-            paletteSelectedIdx_ = 0;
+    // Ctrl+Shift+P: Unified Palette (Commands mode) / Ctrl+P: Unified Palette (Quick Open All/Files)
+    if (ctrl && !alt && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+        if (showCmdPalette_ && !shift && paletteScopeIdx_ == 0) {
+            showCmdPalette_ = false;
+        } else if (showCmdPalette_ && shift && paletteScopeIdx_ == 2) {
+            showCmdPalette_ = false;
+        } else {
+            openCommandPalette(shift ? ">" : "");
         }
         return;
     }
@@ -5168,9 +5198,20 @@ void IdeShell::renderBottomNotifications() {
 
 void IdeShell::renderCommandPaletteModal() {
     if (!showCmdPalette_) return;
-    drawModalBackdrop(0.45f);
-    ImGui::SetNextWindowSize(ImVec2(580.0f, 420.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Command Palette", &showCmdPalette_)) {
+    if (workbench_.fileExplorer && workbench_.fileExplorer->fileFinder.showFFWindow) {
+        workbench_.fileExplorer->fileFinder.showFFWindow = false;
+        workbench_.fileExplorer->setEditorsBlockInput(false);
+    }
+
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float defaultW = std::min(720.0f, vp->Size.x - 48.0f);
+    const float defaultH = std::min(500.0f, vp->Size.y - 120.0f);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + 76.0f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(defaultW, defaultH), ImGuiCond_Appearing);
+    const ImGuiWindowFlags pFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings;
+    if (!ImGui::Begin("Unified Palette  —  Files, Commands, Symbols & Extensions", &showCmdPalette_, pFlags)) {
         ImGui::End();
         return;
     }
@@ -5182,50 +5223,189 @@ void IdeShell::renderCommandPaletteModal() {
         paletteNeedsFocus_ = false;
     }
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##zd_cmd_filter", "Search commands, files, C++ tools, Git, TUI apps...",
+    ImGui::InputTextWithHint("##zd_cmd_filter",
+                             "Type to search anything  ( > commands   @ symbols   : line )",
                              cmdFilterBuf_, sizeof(cmdFilterBuf_));
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         showCmdPalette_ = false;
         ImGui::End();
         return;
     }
+
+    // Dynamic scope filter pills
+    static const char* kScopes[] = {"All", "Files", "Cmds >", "Ext", "Symbols @", "Git", "TUI"};
+    for (int si = 0; si < 7; ++si) {
+        if (si > 0) wrapBeforeButton(kScopes[si], 4.0f);
+        const bool active = (paletteScopeIdx_ == si);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, palette::crimsonVec(0.88f));
+        if (ImGui::SmallButton(kScopes[si])) {
+            paletteScopeIdx_ = si;
+            paletteSelectedIdx_ = 0;
+            paletteNeedsFocus_ = true;
+            // Keep prefix aligned with Commands / Symbols pill clicks
+            if (si == 2 && cmdFilterBuf_[0] != '>') {
+                std::string cur = cmdFilterBuf_;
+                if (!cur.empty() && (cur[0] == '@' || cur[0] == ':')) cur.erase(0, 1);
+                std::snprintf(cmdFilterBuf_, sizeof(cmdFilterBuf_), ">%s", cur.c_str());
+            } else if (si == 4 && cmdFilterBuf_[0] != '@') {
+                std::string cur = cmdFilterBuf_;
+                if (!cur.empty() && (cur[0] == '>' || cur[0] == ':')) cur.erase(0, 1);
+                std::snprintf(cmdFilterBuf_, sizeof(cmdFilterBuf_), "@%s", cur.c_str());
+            } else if (si != 2 && si != 4 && (cmdFilterBuf_[0] == '>' || cmdFilterBuf_[0] == '@')) {
+                std::string cur = cmdFilterBuf_ + 1;
+                std::snprintf(cmdFilterBuf_, sizeof(cmdFilterBuf_), "%s", cur.c_str());
+            }
+        }
+        if (active) ImGui::PopStyleColor();
+    }
     ImGui::Separator();
+
+    // Determine effective mode from prefix or active scope pill
+    std::string rawQ = cmdFilterBuf_;
+    if (rawQ != paletteLastQuery_) {
+        paletteLastQuery_ = rawQ;
+        paletteSelectedIdx_ = 0;
+    }
+
+    int effectiveScope = paletteScopeIdx_;
+    bool goToLineMode = false;
+    int targetLineNum = 0;
+    std::string needle = rawQ;
+    if (!needle.empty() && needle[0] == '>') {
+        effectiveScope = 2;
+        needle.erase(0, 1);
+    } else if (!needle.empty() && needle[0] == '@') {
+        effectiveScope = 4;
+        needle.erase(0, 1);
+    } else if (!needle.empty() && needle[0] == ':') {
+        goToLineMode = true;
+        needle.erase(0, 1);
+        targetLineNum = std::max(1, static_cast<int>(std::strtol(needle.c_str(), nullptr, 10)));
+    }
+    while (!needle.empty() && std::isspace(static_cast<unsigned char>(needle.front()))) needle.erase(needle.begin());
+    std::string qLow = needle;
+    std::transform(qLow.begin(), qLow.end(), qLow.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // Fuzzy subsequence scorer (prefix > word start > substring > ordered subsequence)
+    auto scoreFuzzy = [&](const std::string& cat, const std::string& lbl) -> int {
+        if (qLow.empty()) return 1;
+        std::string lLow = lbl;
+        std::transform(lLow.begin(), lLow.end(), lLow.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lLow.rfind(qLow, 0) == 0) return 1000 - static_cast<int>(lLow.size());
+        const auto pos = lLow.find(qLow);
+        if (pos != std::string::npos) {
+            const bool wordBoundary = (pos == 0) || !std::isalnum(static_cast<unsigned char>(lLow[pos - 1]));
+            return (wordBoundary ? 700 : 500) - static_cast<int>(pos);
+        }
+        std::string hay = cat + " " + lbl;
+        std::transform(hay.begin(), hay.end(), hay.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (hay.find(qLow) != std::string::npos) return 350;
+
+        // Ordered fuzzy subsequence on label
+        std::size_t qi = 0;
+        int score = 100;
+        int prevMatch = -2;
+        for (std::size_t hi = 0; hi < lLow.size() && qi < qLow.size(); ++hi) {
+            if (lLow[hi] == qLow[qi]) {
+                if (static_cast<int>(hi) == prevMatch + 1) score += 12;
+                else if (hi == 0 || !std::isalnum(static_cast<unsigned char>(lLow[hi - 1]))) score += 8;
+                prevMatch = static_cast<int>(hi);
+                ++qi;
+            }
+        }
+        return (qi == qLow.size()) ? score : 0;
+    };
 
     struct PaletteItem {
         std::string category;
         std::string label;
         std::string shortcut;
+        int score = 0;
         std::function<void()> run;
     };
 
-    std::string q = cmdFilterBuf_;
-    std::transform(q.begin(), q.end(), q.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    auto matches = [&](const std::string& cat, const std::string& lbl) {
-        if (q.empty()) return true;
-        std::string hay = cat + " " + lbl;
-        std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return hay.find(q) != std::string::npos;
-    };
-
     std::vector<PaletteItem> items;
-    auto add = [&](std::string cat, std::string lbl, std::string sc, std::function<void()> fn) {
-        if (matches(cat, lbl)) items.push_back({std::move(cat), std::move(lbl), std::move(sc), std::move(fn)});
+    std::unordered_map<std::string, bool> seenLabels;
+    auto isExtCat = [](const std::string& cat) {
+        return cat == "Snippets" || cat == "Tasks" || cat == "Bookmarks" || cat == "TODOs" ||
+               cat == "Themes" || cat == "Keybinds" || cat == "Includes" || cat == "Env" ||
+               cat == "License" || cat == "Hex" || cat == "Scratchpad" || cat == "Breadcrumbs" ||
+               cat == "Regex" || cat == "Layouts" || cat == "Timeline" || cat == "Packages" ||
+               cat == "Tests" || cat == "Explorer" || cat == "CrashDump" || cat == "Docs" ||
+               cat == "Telemetry" || cat == "Bloat" || cat == "Format" || cat == "CMake" ||
+               cat == "Clipboard" || cat == "Health";
     };
 
+    auto allowCat = [&](const std::string& cat) -> bool {
+        if (goToLineMode) return cat == "Line";
+        if (effectiveScope == 0) return true;
+        if (effectiveScope == 1) return cat == "File";
+        if (effectiveScope == 2) return cat != "File" && cat != "Symbol";
+        if (effectiveScope == 3) return isExtCat(cat);
+        if (effectiveScope == 4) return cat == "Symbol";
+        if (effectiveScope == 5) return cat == "Git" || cat == "Timeline";
+        if (effectiveScope == 6) return cat == "TUI" || cat == "Terminal";
+        return true;
+    };
+
+    auto add = [&](std::string cat, std::string lbl, std::string sc, std::function<void()> fn) {
+        if (!allowCat(cat)) return;
+        const int scVal = scoreFuzzy(cat, lbl);
+        if (scVal <= 0) return;
+        const std::string key = cat + "|" + lbl;
+        if (seenLabels.count(key)) return;
+        seenLabels[key] = true;
+        items.push_back({std::move(cat), std::move(lbl), std::move(sc), scVal, std::move(fn)});
+    };
+
+    // Go-to-line mode (`:123`)
+    if (goToLineMode) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            const std::string fp = api->path();
+            items.push_back({"Line", "Go to line " + std::to_string(targetLineNum) + " in " +
+                                         std::filesystem::path(fp).filename().string(),
+                             "Enter", 2000, [this, fp, targetLineNum]() { openFileAtLocation(fp, targetLineNum, 1); }});
+        } else {
+            items.push_back({"Line", "No active file open to jump to line", "", 1, []() {}});
+        }
+    }
+
+    // Active-file C/C++ Symbols (`@` or All)
+    if (!goToLineMode && (effectiveScope == 0 || effectiveScope == 4)) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            const std::string fp = api->path();
+            if (fp != cppCachePath_ || api->version() != cppCacheVersion_) {
+                const std::string src = api->text();
+                cppOutlineCache_ = zd::cpp::CppTools::parseOutline(src);
+                cppIncludesCache_ = zd::cpp::CppTools::parseIncludes(src);
+                cppCachePath_ = fp;
+                cppCacheVersion_ = api->version();
+            }
+            for (const auto& sym : cppOutlineCache_) {
+                add("Symbol", sym.name + "  [" + sym.kind + "] :" + std::to_string(sym.line),
+                    "", [this, fp, ln = sym.line]() { openFileAtLocation(fp, ln, 1); });
+            }
+        }
+    }
+
+    if (!goToLineMode && effectiveScope != 1 && effectiveScope != 4) {
     // Build & Debug
     add("Build", "Configure (CMake)", "", [&]() { triggerConfigure(); });
-    add("Build", "Build Project", "Ctrl+Shift+B", [&]() { triggerBuild(); });
+    add("Build", "Build Project", keybindManager_.chordFor("zd.build.run"), [&]() { triggerBuild(); });
     add("Build", "Build & Run Target", "", [&]() { triggerBuildAndRun(); });
-    add("Build", "Run Selected Target", "Ctrl+F5", [&]() { triggerRunSelectedTarget(); });
+    add("Build", "Run Selected Target", keybindManager_.chordFor("zd.run.no_debug"), [&]() { triggerRunSelectedTarget(); });
     add("Build", "Run CTest", "", [&]() { triggerTest(); });
-    add("Debug", "Start Debugging (With Breakpoints)", "F5", [&]() { triggerStartDebugging(true); });
+    add("Debug", "Start Debugging (With Breakpoints)", keybindManager_.chordFor("zd.debug.start"), [&]() { triggerStartDebugging(true); });
     add("Debug", "Start Debugging (No Breakpoints)", "", [&]() { triggerStartDebugging(false); });
-    add("Debug", "Stop Debugging", "Shift+F5", [&]() { triggerStopDebugging(); });
-    add("Debug", "Toggle Breakpoint at Caret", "F9", [&]() { toggleBreakpointAtCaret(); });
+    add("Debug", "Stop Debugging", keybindManager_.chordFor("zd.debug.stop"), [&]() { triggerStopDebugging(); });
+    add("Debug", "Toggle Breakpoint at Caret", keybindManager_.chordFor("zd.debug.toggle_bp"), [&]() { toggleBreakpointAtCaret(); });
 
     // C/C++
-    add("C++", "Switch Header / Source", "Alt+O", [&]() { switchHeaderSourceActive(); });
-    add("C++", "Run Active Single File", "Ctrl+Shift+R", [&]() {
+    add("C++", "Switch Header / Source", keybindManager_.chordFor("zd.cpp.switch_hs"), [&]() { switchHeaderSourceActive(); });
+    add("C++", "Run Active Single File", keybindManager_.chordFor("zd.cpp.run_single"), [&]() {
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) runSingleFile(api->path(), false);
     });
     add("C++", "Run Active Single File (ASan + UBSan)", "", [&]() {
@@ -5244,7 +5424,7 @@ void IdeShell::renderCommandPaletteModal() {
     add("C++", "Lint Active File (clang-tidy)", "", [&]() { triggerTidyActiveFile(); });
 
     // Git Studio
-    add("Git", "Open Git Studio", "Ctrl+Shift+G", [&]() { selectSidebar(SidebarView::Vcs); refreshVcs(); });
+    add("Git", "Open Git Studio", keybindManager_.chordFor("zd.vcs.studio"), [&]() { selectSidebar(SidebarView::Vcs); refreshVcs(); });
     add("Git", "Refresh Status, Graph & Branches", "", [&]() { refreshVcs(); });
     add("Git", "Stage All", "", [&]() { vcs_.stageAll(); refreshVcs(); });
     add("Git", "Unstage All", "", [&]() { vcs_.unstageAll(); refreshVcs(); });
@@ -5255,16 +5435,25 @@ void IdeShell::renderCommandPaletteModal() {
         add("Git", "Push", "", [this]() { launchCommandInTerminal("git push", cachedGitExe_, {"push"}); });
     }
 
-    // Views
+    // Views & Core
     add("View", "Explorer", "", [&]() { selectSidebar(SidebarView::Explorer); });
-    add("View", "Search & Replace", "Ctrl+Shift+F", [&]() { activeSidebar_ = SidebarView::Intel; sidebarOpen_ = true; });
-    add("View", "Terminal / Sessions", "Ctrl+`", [&]() { openBottomTab(BottomTab::Terminal); });
+    add("View", "Search & Replace", keybindManager_.chordFor("zd.search"), [&]() { activeSidebar_ = SidebarView::Intel; sidebarOpen_ = true; });
+    add("View", "Terminal / Sessions", keybindManager_.chordFor("zd.terminal.toggle"), [&]() { openBottomTab(BottomTab::Terminal); });
     add("View", "Problems", "", [&]() { openBottomTab(BottomTab::Problems); });
     add("View", "Diff & Merge", "", [&]() { openBottomTab(BottomTab::Diff); });
     add("View", "Tests & Sanitizers", "", [&]() { openBottomTab(BottomTab::Tests); });
     add("View", "Pulse Notifications", "", [&]() { openBottomTab(BottomTab::Notifications); });
     add("View", "Foundry & Resolve (Extensions / Conflicts)", "", [&]() { selectSidebar(SidebarView::Extensions); });
-    add("Snippets", "Open Snippet Manager", "", [&]() { showSnippetsModal_ = true; });
+    add("View", "Welcome Screen", "", [&]() { welcome_.visible = true; });
+    add("View", "Settings", "", [&]() { showSettings_ = true; });
+    add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
+    add("View", "Rescan Workspace & Toolchain", "", [&]() {
+        refreshToolchain();
+        if (!workspaceRoot_.empty()) setWorkspaceRoot(workspaceRoot_);
+    });
+
+    // All Registered Extensions (Batches 1–5 + Snippets)
+    add("Snippets", "Open Snippet Manager", keybindManager_.chordFor("zd.ext.snippets"), [&]() { showSnippetsModal_ = true; });
     for (const auto& sn : snippetManager_.all()) {
         add("Snippets", "Insert: " + sn.title + " [" + sn.prefix + "]", "",
             [this, sn]() { insertSnippetIntoEditor(sn); });
@@ -5347,8 +5536,6 @@ void IdeShell::renderCommandPaletteModal() {
     });
     add("Clipboard", "Open Clipboard Ring & Paste History", "", [&]() { showClipboardRingModal_ = true; });
     add("Health", "Open Project Health & Audit Dashboard", "", [&]() { showHealthAuditModal_ = true; });
-    add("View", "Settings", "", [&]() { showSettings_ = true; });
-    add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
     // Terminal & ir TUI Apps
     add("Terminal", "New Shell Session", "", [&]() { launchNewShell(); });
@@ -5365,27 +5552,45 @@ void IdeShell::renderCommandPaletteModal() {
         });
     }
 
-    // Plugin commands
-    for (const auto& c : plugins_.searchCommands(cmdFilterBuf_)) {
-        items.push_back({c.category, c.title, "", [this, id = c.id]() { plugins_.executeCommand(id); }});
+    // Plugin commands (use stripped query so > prefix works)
+    for (const auto& c : plugins_.searchCommands(needle)) {
+        add(c.category, c.title, "", [this, id = c.id]() { plugins_.executeCommand(id); });
+    }
     }
 
-    // Workspace files (precomputed relative paths, capped to keep palette instant)
-    int fileHits = 0;
-    for (const auto& cf : workspaceFileCache_) {
-        if (fileHits >= 30) break;
-        if (matches("file", cf.relPath)) {
-            items.push_back({"File", cf.relPath, "", [this, fp = cf.fullPath]() { openFileAtLocation(fp, 1, 1); }});
-            ++fileHits;
+    // Workspace files (unified quick-open across all files, precomputed relPath)
+    if (!goToLineMode && (effectiveScope == 0 || effectiveScope == 1)) {
+        int fileHits = 0;
+        const int maxFiles = (effectiveScope == 1) ? 80 : 40;
+        for (const auto& cf : workspaceFileCache_) {
+            if (effectiveScope == 0 && qLow.empty() && fileHits >= 12) break;
+            if (fileHits >= maxFiles) break;
+            const int scVal = scoreFuzzy("file", cf.relPath);
+            if (scVal > 0) {
+                // Slight boost when user specifically asked for Files or typed a path/extension
+                const int boost = (effectiveScope == 1 || qLow.find('.') != std::string::npos || qLow.find('/') != std::string::npos) ? 200 : 0;
+                items.push_back({"File", cf.relPath, "", scVal + boost, [this, fp = cf.fullPath]() { openFileAtLocation(fp, 1, 1); }});
+                ++fileHits;
+            }
         }
     }
 
+    // Sort dynamically by relevance score when filtering
+    if (!qLow.empty()) {
+        std::stable_sort(items.begin(), items.end(), [](const PaletteItem& a, const PaletteItem& b) {
+            return a.score > b.score;
+        });
+    }
+
+    bool scrollToSelected = false;
     if (!items.empty()) {
         paletteSelectedIdx_ = std::clamp(paletteSelectedIdx_, 0, static_cast<int>(items.size()) - 1);
         if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
             paletteSelectedIdx_ = (paletteSelectedIdx_ + 1) % static_cast<int>(items.size());
+            scrollToSelected = true;
         } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
             paletteSelectedIdx_ = (paletteSelectedIdx_ - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size());
+            scrollToSelected = true;
         } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
             items[paletteSelectedIdx_].run();
             showCmdPalette_ = false;
@@ -5394,18 +5599,30 @@ void IdeShell::renderCommandPaletteModal() {
         }
     }
 
-    if (ImGui::BeginChild("##zd_cp_list", ImVec2(0, 0), false)) {
+    // Dynamically compute widest badge so pills NEVER overlap labels at any font scale
+    float maxBadgeW = 54.0f;
+    for (const auto& it : items) {
+        maxBadgeW = std::max(maxBadgeW, ImGui::CalcTextSize(it.category.c_str()).x + 16.0f);
+    }
+    const float labelStartX = maxBadgeW + 14.0f;
+    const float listH = std::max(120.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing() - 6.0f);
+
+    if (beginHiddenScroll("##zd_cp_list", ImVec2(0, listH), false)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float rowW = ImGui::GetContentRegionAvail().x;
+        const float rowH = std::max(26.0f, ImGui::GetTextLineHeight() + 9.0f);
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
             const auto& it = items[i];
             const bool sel = (i == paletteSelectedIdx_);
             if (sel) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.831f, 0.200f, 0.267f, 0.34f));
-            if (ImGui::Selectable(("##cp_" + std::to_string(i)).c_str(), sel, 0, ImVec2(rowW, 24.0f))) {
+            if (ImGui::Selectable(("##cp_" + std::to_string(i)).c_str(), sel, 0, ImVec2(rowW, rowH))) {
                 it.run();
                 showCmdPalette_ = false;
             }
-            if (sel) ImGui::PopStyleColor();
+            if (sel) {
+                ImGui::PopStyleColor();
+                if (scrollToSelected) ImGui::SetScrollHereY(0.5f);
+            }
 
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
@@ -5433,13 +5650,20 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "Bloat" || it.category == "CMake") catCol = palette::kGold;
             else if (it.category == "Format" || it.category == "Clipboard") catCol = palette::kCyan;
             else if (it.category == "Health") catCol = palette::kEmerald;
-            else if (it.category == "File") catCol = palette::kAmethyst;
+            else if (it.category == "File" || it.category == "Symbol" || it.category == "Line") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
-            drawBadgePill(dl, ImVec2(a.x + 34.0f, midY), it.category.c_str(),
+            drawBadgePill(dl, ImVec2(a.x + maxBadgeW * 0.5f + 4.0f, midY), it.category.c_str(),
                           (catCol & 0x00FFFFFFu) | 0x36000000u, catCol);
-            dl->AddText(ImVec2(a.x + 70.0f, midY - ImGui::GetTextLineHeight() * 0.5f),
+
+            float rightReserve = 12.0f;
+            if (!it.shortcut.empty()) {
+                rightReserve = ImGui::CalcTextSize(it.shortcut.c_str()).x + 26.0f;
+            }
+            dl->PushClipRect(ImVec2(a.x + labelStartX, a.y), ImVec2(b.x - rightReserve, b.y), true);
+            dl->AddText(ImVec2(a.x + labelStartX, midY - ImGui::GetTextLineHeight() * 0.5f),
                         sel ? palette::kIvory : palette::kBone, it.label.c_str());
+            dl->PopClipRect();
 
             if (!it.shortcut.empty()) {
                 const ImVec2 ks = ImGui::CalcTextSize(it.shortcut.c_str());
@@ -5450,9 +5674,12 @@ void IdeShell::renderCommandPaletteModal() {
                 dl->AddText(ImVec2(ka.x + 5.0f, ka.y + 1.5f), palette::kBone, it.shortcut.c_str());
             }
         }
-        if (items.empty()) ImGui::TextDisabled("No matching commands or files.");
+        if (items.empty()) ImGui::TextDisabled("No matching files, commands, or symbols.");
     }
-    ImGui::EndChild();
+    endHiddenScroll();
+    ImGui::Separator();
+    ImGui::TextDisabled("%zu result(s)   •   Ctrl+P All/Files   •   Ctrl+Shift+P Commands   •   @ Symbol   •   : Line",
+                        items.size());
     ImGui::End();
 }
 
