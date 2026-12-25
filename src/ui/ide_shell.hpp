@@ -311,6 +311,13 @@ class IdeShell {
         std::string text;
     };
     mutable std::mutex aiChatMutex_;
+    struct AcpPermissionCard {
+        nlohmann::json rpcId;
+        std::string title;
+        std::string allowOptionId = "allow_once";
+        std::string denyOptionId = "deny";
+    };
+    std::vector<AcpPermissionCard> pendingAcpPermissions_;
     std::vector<ChatEntry> aiChatHistory_;
     std::string acpSessionId_;
     int nextAcpReqId_ = 3;

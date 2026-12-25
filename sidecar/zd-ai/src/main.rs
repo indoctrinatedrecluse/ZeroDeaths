@@ -8,8 +8,10 @@
 //   - genai (MIT OR Apache-2.0, unified multi-provider LLM client)
 //
 // Modes:
-//   - default (no args): ACP v1 agent over stdio with token-by-token streaming
-//   - --mcp-stdio [root]: rmcp MCP server exposing read-only workspace tools
+//   - default (no args): ACP v1 agent over stdio with LLM-initiated tool calling,
+//     official ACP `session/request_permission` approval gates for file writes,
+//     and streaming fallback.
+//   - --mcp-stdio [root]: rmcp MCP server exposing read-only workspace tools.
 //
 // Strictly logs diagnostics to stderr; stdout carries protocol JSON only.
 
@@ -17,17 +19,22 @@ mod workspace_tools;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
-    NewSessionRequest, NewSessionResponse, PromptRequest, PromptResponse, SessionId,
-    SessionNotification, SessionUpdate, StopReason, TextContent,
+    NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest,
+    PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, SessionId,
+    SessionNotification, SessionUpdate, StopReason, TextContent, ToolCall, ToolCallUpdate,
+    ToolCallUpdateFields,
 };
 use agent_client_protocol::{Agent, Result, Stdio};
 use futures::StreamExt;
-use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent};
+use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent, Tool, ToolCall as GenaiToolCall, ToolResponse};
 use genai::Client;
 use rmcp::ServiceExt;
+use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+const MAX_TOOL_ROUNDS: usize = 6;
 
 #[derive(Clone, Debug)]
 struct TurnMessage {
@@ -126,10 +133,55 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
     parts.join("\n")
 }
 
-fn build_chat_request(history: &[TurnMessage]) -> ChatRequest {
+fn build_workspace_tools() -> Vec<Tool> {
+    vec![
+        Tool::new("list_files")
+            .with_description("List workspace-relative files (skips build/target/.git/.jj).")
+            .with_schema(json!({
+                "type": "object",
+                "properties": {
+                    "subdir": { "type": "string", "description": "Optional subdirectory" },
+                    "limit": { "type": "integer", "description": "Max entries (default 100)" }
+                }
+            })),
+        Tool::new("read_file")
+            .with_description("Read a UTF-8 file inside the workspace.")
+            .with_schema(json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative path" }
+                },
+                "required": ["path"]
+            })),
+        Tool::new("search_text")
+            .with_description("Case-insensitive substring search across workspace files.")
+            .with_schema(json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Substring to search for" }
+                },
+                "required": ["query"]
+            })),
+        Tool::new("vcs_status")
+            .with_description("Read working-copy VCS status (prefers colocated jj, falls back to git).")
+            .with_schema(json!({ "type": "object", "properties": {} })),
+        Tool::new("write_file")
+            .with_description("Atomically write a file inside the workspace (requires user approval).")
+            .with_schema(json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative file path" },
+                    "content": { "type": "string", "description": "Full UTF-8 file contents" }
+                },
+                "required": ["path", "content"]
+            })),
+    ]
+}
+
+fn build_chat_request(history: &[TurnMessage], with_tools: bool) -> ChatRequest {
     let mut messages = Vec::with_capacity(history.len() + 1);
     messages.push(ChatMessage::system(
-        "You are Zero Deaths AI, a concise, accurate C/C++ systems engineering assistant.",
+        "You are Zero Deaths AI, a concise, accurate C/C++ systems engineering assistant. Use workspace tools when helpful; never fabricate file contents.",
     ));
     for turn in history {
         if turn.is_user {
@@ -138,23 +190,49 @@ fn build_chat_request(history: &[TurnMessage]) -> ChatRequest {
             messages.push(ChatMessage::assistant(turn.text.clone()));
         }
     }
-    ChatRequest::new(messages)
+    let mut req = ChatRequest::new(messages);
+    if with_tools {
+        for tool in build_workspace_tools() {
+            req = req.append_tool(tool);
+        }
+    }
+    req
 }
 
-/// Handles built-in workspace tool slash commands directly using `workspace_tools`.
-/// Returns `Some(output)` if handled locally without calling the LLM provider.
-fn try_handle_slash_command(cwd: &PathBuf, input: &str) -> Option<String> {
+fn execute_readonly_tool(cwd: &Path, call: &GenaiToolCall) -> Option<std::result::Result<String, String>> {
+    match call.fn_name.as_str() {
+        "list_files" => {
+            let sub = call.fn_arguments.get("subdir").and_then(|v| v.as_str());
+            let limit = call
+                .fn_arguments
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(100) as usize;
+            Some(workspace_tools::list_files_impl(cwd, sub, limit))
+        }
+        "read_file" => {
+            let path = call.fn_arguments.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            Some(workspace_tools::read_file_impl(cwd, path, 16_384))
+        }
+        "search_text" => {
+            let q = call.fn_arguments.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            Some(workspace_tools::search_text_impl(cwd, q, 30))
+        }
+        "vcs_status" => Some(workspace_tools::vcs_status_impl(cwd)),
+        _ => None,
+    }
+}
+
+fn try_handle_slash_command(cwd: &Path, input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed == "/help" {
         return Some(format!(
-            "Zero Deaths AI commands (model: {}):\n  /status          - Working-copy VCS status (jj/git)\n  /files [subdir]  - List workspace files\n  /read <path>     - Read a workspace-relative file\n  /search <query>  - Case-insensitive workspace search\n  /help            - Show this help\n\nMCP mode: zd-ai --mcp-stdio [workspace_root]",
+            "Zero Deaths AI commands (model: {}):\n  /status          - Working-copy VCS status (jj/git)\n  /files [subdir]  - List workspace files\n  /read <path>     - Read a workspace-relative file\n  /search <query>  - Case-insensitive workspace search\n  /help            - Show this help\n\nLLM tool calling enabled (write_file gated by approval cards).\nMCP mode: zd-ai --mcp-stdio [workspace_root]",
             select_model()
         ));
     }
     if trimmed == "/status" {
-        return Some(
-            workspace_tools::vcs_status_impl(cwd).unwrap_or_else(|e| format!("[error] {e}")),
-        );
+        return Some(workspace_tools::vcs_status_impl(cwd).unwrap_or_else(|e| format!("[error] {e}")));
     }
     if let Some(rest) = trimmed.strip_prefix("/files") {
         let sub = rest.trim();
@@ -205,7 +283,7 @@ async fn main() -> Result<()> {
     let store = Arc::new(Mutex::new(SessionStore::default()));
     let client = Arc::new(Client::default());
     eprintln!(
-        "[zd-ai] Starting ACP v1 sidecar (streaming enabled, default model: {})",
+        "[zd-ai] Starting ACP v1 sidecar (tool calling + streaming, model: {})",
         select_model()
     );
 
@@ -250,7 +328,6 @@ async fn main() -> Result<()> {
                     guard.snapshot(&session_id)
                 };
 
-                // Built-in workspace tool slash commands bypass the LLM call.
                 if let Some(tool_out) = try_handle_slash_command(&cwd, &user_text) {
                     store_prompt
                         .lock()
@@ -266,64 +343,145 @@ async fn main() -> Result<()> {
                 }
 
                 let model = select_model();
-                let chat_req = build_chat_request(&history);
-                let mut accumulated = String::new();
+                let mut chat_req = build_chat_request(&history, true);
+                let mut final_reply = String::new();
+                let mut tools_supported = true;
 
-                match client_prompt.exec_chat_stream(&model, chat_req, None).await {
-                    Ok(stream_resp) => {
-                        let mut stream = stream_resp.stream;
-                        while let Some(item) = stream.next().await {
-                            match item {
-                                Ok(ChatStreamEvent::Chunk(chunk)) => {
-                                    if !chunk.content.is_empty() {
-                                        accumulated.push_str(&chunk.content);
+                for _round in 0..MAX_TOOL_ROUNDS {
+                    match client_prompt.exec_chat(&model, chat_req.clone(), None).await {
+                        Ok(resp) => {
+                            let text_opt = resp.content_text_as_str().map(str::to_string);
+                            if let Some(calls) = resp.into_tool_calls() {
+                                if !calls.is_empty() {
+                                    chat_req = chat_req.append_message(ChatMessage::from(calls.clone()));
+                                    for call in calls {
+                                        let label = format!("{} {}", call.fn_name, call.fn_arguments);
+                                        let _ = connection.send_notification(SessionNotification::new(
+                                            req.session_id.clone(),
+                                            SessionUpdate::ToolCall(ToolCall::new(
+                                                call.call_id.clone(),
+                                                label.clone(),
+                                            )),
+                                        ));
+
+                                        let tool_output = if let Some(res) = execute_readonly_tool(&cwd, &call) {
+                                            res.unwrap_or_else(|e| format!("ERROR: {e}"))
+                                        } else if call.fn_name == "write_file" {
+                                            let path = call.fn_arguments.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                                            let content = call.fn_arguments.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                                            let perm_req = RequestPermissionRequest::new(
+                                                req.session_id.clone(),
+                                                ToolCallUpdate::new(
+                                                    call.call_id.clone(),
+                                                    ToolCallUpdateFields::new()
+                                                        .title(format!("write_file: {path} ({} bytes)", content.len())),
+                                                ),
+                                                vec![
+                                                    PermissionOption::new("allow_once", "Allow Once", PermissionOptionKind::AllowOnce),
+                                                    PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+                                                ],
+                                            );
+                                            let approved = match connection.send_request(perm_req).block_task().await {
+                                                Ok(perm_resp) => matches!(
+                                                    perm_resp.outcome,
+                                                    RequestPermissionOutcome::Selected(ref sel)
+                                                        if sel.option_id.0.as_ref() == "allow_once"
+                                                ),
+                                                Err(_) => false,
+                                            };
+                                            if approved {
+                                                workspace_tools::write_file_atomic_impl(&cwd, path, content)
+                                                    .unwrap_or_else(|e| format!("ERROR: {e}"))
+                                            } else {
+                                                "ERROR: User denied write_file permission.".into()
+                                            }
+                                        } else {
+                                            format!("ERROR: Unknown tool '{}'", call.fn_name)
+                                        };
+
+                                        chat_req = chat_req.append_message(ChatMessage::from(
+                                            ToolResponse::new(call.call_id, tool_output),
+                                        ));
+                                    }
+                                    continue;
+                                }
+                            }
+                            final_reply = text_opt.unwrap_or_else(|| "(empty response)".into());
+                            break;
+                        }
+                        Err(err) => {
+                            eprintln!("[zd-ai] tool-calling exec_chat failed, falling back to streaming: {err}");
+                            tools_supported = false;
+                            break;
+                        }
+                    }
+                }
+
+                if tools_supported && !final_reply.is_empty() {
+                    let _ = connection.send_notification(SessionNotification::new(
+                        req.session_id.clone(),
+                        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                            TextContent::new(final_reply.clone()),
+                        ))),
+                    ));
+                } else if !tools_supported {
+                    let stream_req = build_chat_request(&history, false);
+                    match client_prompt.exec_chat_stream(&model, stream_req, None).await {
+                        Ok(stream_resp) => {
+                            let mut stream = stream_resp.stream;
+                            while let Some(item) = stream.next().await {
+                                match item {
+                                    Ok(ChatStreamEvent::Chunk(chunk)) => {
+                                        if !chunk.content.is_empty() {
+                                            final_reply.push_str(&chunk.content);
+                                            let _ = connection.send_notification(
+                                                SessionNotification::new(
+                                                    req.session_id.clone(),
+                                                    SessionUpdate::AgentMessageChunk(
+                                                        ContentChunk::new(ContentBlock::Text(
+                                                            TextContent::new(chunk.content),
+                                                        )),
+                                                    ),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    Ok(ChatStreamEvent::Start | ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::End(_)) => {}
+                                    Err(err) => {
+                                        let msg = format!("\n[stream error] {err}");
+                                        final_reply.push_str(&msg);
                                         let _ = connection.send_notification(
                                             SessionNotification::new(
                                                 req.session_id.clone(),
-                                                SessionUpdate::AgentMessageChunk(
-                                                    ContentChunk::new(ContentBlock::Text(
-                                                        TextContent::new(chunk.content),
-                                                    )),
-                                                ),
+                                                SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                                    ContentBlock::Text(TextContent::new(msg)),
+                                                )),
                                             ),
                                         );
+                                        break;
                                     }
-                                }
-                                Ok(ChatStreamEvent::Start | ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::End(_)) => {}
-                                Err(err) => {
-                                    let msg = format!("\n[stream error] {err}");
-                                    accumulated.push_str(&msg);
-                                    let _ = connection.send_notification(
-                                        SessionNotification::new(
-                                            req.session_id.clone(),
-                                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                                                ContentBlock::Text(TextContent::new(msg)),
-                                            )),
-                                        ),
-                                    );
-                                    break;
                                 }
                             }
                         }
-                    }
-                    Err(err) => {
-                        let msg = format!(
-                            "[zd-ai error] model={model}: {err}\nSet ZD_AI_MODEL or API key env var (GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY), or run Ollama locally."
-                        );
-                        accumulated = msg.clone();
-                        let _ = connection.send_notification(SessionNotification::new(
-                            req.session_id,
-                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                                ContentBlock::Text(TextContent::new(msg)),
-                            )),
-                        ));
+                        Err(err) => {
+                            let msg = format!(
+                                "[zd-ai error] model={model}: {err}\nSet ZD_AI_MODEL or API key env var (GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY), or run Ollama locally."
+                            );
+                            final_reply = msg.clone();
+                            let _ = connection.send_notification(SessionNotification::new(
+                                req.session_id,
+                                SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                    ContentBlock::Text(TextContent::new(msg)),
+                                )),
+                            ));
+                        }
                     }
                 }
 
                 store_prompt
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .append_assistant(&session_id, accumulated);
+                    .append_assistant(&session_id, final_reply);
 
                 responder.respond(PromptResponse::new(StopReason::EndTurn))
             },
@@ -361,29 +519,23 @@ mod tests {
     }
 
     #[test]
-    fn build_chat_request_prepends_system_prompt() {
-        let history = vec![
-            TurnMessage {
-                is_user: true,
-                text: "hi".into(),
-            },
-            TurnMessage {
-                is_user: false,
-                text: "hello".into(),
-            },
-        ];
-        let req = build_chat_request(&history);
-        assert_eq!(req.messages.len(), 3);
+    fn build_chat_request_registers_workspace_tools() {
+        let req = build_chat_request(&[], true);
+        assert_eq!(req.messages.len(), 1);
+        assert_eq!(req.tools.as_ref().map(Vec::len).unwrap_or(0), 5);
     }
 
     #[test]
-    fn workspace_tools_block_path_traversal_and_read_safely() {
+    fn workspace_tools_enforce_root_boundary_and_write_atomically() {
         let tmp = std::env::temp_dir().join("zd_ai_tools_test");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join("src")).unwrap();
-        fs::write(tmp.join("src/main.cpp"), "int answer = 42;\n").unwrap();
 
         assert!(workspace_tools::resolve_safe_path(&tmp, "../secret.txt").is_err());
+        assert!(workspace_tools::write_file_atomic_impl(&tmp, "../escape.txt", "no").is_err());
+        let w = workspace_tools::write_file_atomic_impl(&tmp, "src/main.cpp", "int answer = 42;\n");
+        assert!(w.is_ok());
+
         let files = workspace_tools::list_files_impl(&tmp, None, 20).unwrap();
         assert!(files.contains("src/main.cpp"));
         let content = workspace_tools::read_file_impl(&tmp, "src/main.cpp", 1024).unwrap();
@@ -391,7 +543,7 @@ mod tests {
         let hits = workspace_tools::search_text_impl(&tmp, "ANSWER", 10).unwrap();
         assert!(hits.contains("src/main.cpp:1:"));
         let help = try_handle_slash_command(&tmp, "/help").unwrap();
-        assert!(help.contains("/search"));
+        assert!(help.contains("write_file"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

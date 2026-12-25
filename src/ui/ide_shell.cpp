@@ -174,13 +174,43 @@ IdeShell::IdeShell(Workbench& workbench,
             }
             return;
         }
+        // Incoming server-to-client permission request from zd-ai (approval gate)
+        if (msg.value("method", std::string{}) == "session/request_permission" &&
+            msg.contains("id") && msg.contains("params") && msg["params"].is_object()) {
+            const auto& params = msg["params"];
+            AcpPermissionCard card;
+            card.rpcId = msg["id"];
+            if (params.contains("toolCall") && params["toolCall"].is_object()) {
+                card.title = params["toolCall"].value("title", std::string{"Tool action requires approval"});
+            } else {
+                card.title = "Tool action requires approval";
+            }
+            if (params.contains("options") && params["options"].is_array()) {
+                for (const auto& opt : params["options"]) {
+                    if (!opt.is_object()) continue;
+                    const std::string kind = opt.value("kind", std::string{});
+                    const std::string oid = opt.value("optionId", std::string{});
+                    if (kind == "allow_once" && !oid.empty()) card.allowOptionId = oid;
+                    else if (kind == "reject_once" && !oid.empty()) card.denyOptionId = oid;
+                }
+            }
+            std::lock_guard<std::mutex> lock(aiChatMutex_);
+            pendingAcpPermissions_.push_back(std::move(card));
+            return;
+        }
         if (msg.value("method", std::string{}) == "session/update" &&
             msg.contains("params") && msg["params"].is_object()) {
             const auto& params = msg["params"];
             if (params.contains("update") && params["update"].is_object()) {
                 const auto& upd = params["update"];
-                if (upd.value("sessionUpdate", std::string{}) == "agent_message_chunk" &&
-                    upd.contains("content") && upd["content"].is_object()) {
+                const std::string kind = upd.value("sessionUpdate", std::string{});
+                if (kind == "tool_call") {
+                    const std::string title = upd.value("title", std::string{"tool"});
+                    std::lock_guard<std::mutex> lock(aiChatMutex_);
+                    aiStreamingBubbleOpen_ = false;
+                    aiChatHistory_.push_back({false, "[TOOL] " + title});
+                } else if (kind == "agent_message_chunk" &&
+                           upd.contains("content") && upd["content"].is_object()) {
                     const std::string text = upd["content"].value("text", std::string{});
                     if (!text.empty()) {
                         std::lock_guard<std::mutex> lock(aiChatMutex_);
@@ -1178,11 +1208,11 @@ void IdeShell::renderTitleBar() {
             ImGui::EndPopup();
         }
 
-        // Quick action toolbar icons + compact target picker pill (centered-right before caption controls)
+        // Quick action toolbar icons + compact target picker pill (responsive clamp for 1280px & smaller)
         const float capBtnW = 44.0f;
         const float rightControlsStart = winW - (capBtnW * 3.0f) - 120.0f;
         const auto titleExes = executableTargets();
-        const float pillW = titleExes.empty() ? 0.0f : 150.0f;
+        const float pillW = titleExes.empty() ? 0.0f : std::clamp(winW - 860.0f, 108.0f, 156.0f);
         float tx = std::max(x + 16.0f, (winW - (180.0f + pillW)) * 0.5f);
         if (tx + 170.0f + pillW < rightControlsStart) {
             if (!titleExes.empty()) {
@@ -1902,15 +1932,58 @@ void IdeShell::renderSidebarAi() {
     }
     ImGui::Checkbox("Prefer Local (Ollama/llama.cpp)", &preferLocal_);
 
+    // Live ACP approval-gate cards (session/request_permission)
+    std::vector<AcpPermissionCard> permCards;
+    {
+        std::lock_guard<std::mutex> lock(aiChatMutex_);
+        permCards = pendingAcpPermissions_;
+    }
+    int resolvedPermIdx = -1;
+    for (std::size_t pi = 0; pi < permCards.size(); ++pi) {
+        const auto& card = permCards[pi];
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.24f, 0.30f, 1.0f));
+        ImGui::BeginChild(("##zd_perm_" + std::to_string(pi)).c_str(), ImVec2(0, 62.0f), true);
+        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.46f, 1.0f), "APPROVAL REQUIRED");
+        ImGui::TextWrapped("%s", card.title.c_str());
+        if (ImGui::SmallButton(("Allow Once##pa" + std::to_string(pi)).c_str())) {
+            acp_.sendNdjson({
+                {"jsonrpc", "2.0"},
+                {"id", card.rpcId},
+                {"result", {{"outcome", {{"outcome", "selected"}, {"optionId", card.allowOptionId}}}}},
+            });
+            resolvedPermIdx = static_cast<int>(pi);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton(("Deny##pd" + std::to_string(pi)).c_str())) {
+            acp_.sendNdjson({
+                {"jsonrpc", "2.0"},
+                {"id", card.rpcId},
+                {"result", {{"outcome", {{"outcome", "selected"}, {"optionId", card.denyOptionId}}}}},
+            });
+            resolvedPermIdx = static_cast<int>(pi);
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+    }
+    if (resolvedPermIdx >= 0) {
+        std::lock_guard<std::mutex> lock(aiChatMutex_);
+        if (static_cast<std::size_t>(resolvedPermIdx) < pendingAcpPermissions_.size()) {
+            pendingAcpPermissions_.erase(pendingAcpPermissions_.begin() + resolvedPermIdx);
+        }
+    }
+
     // Multi-turn chat transcript
     if (ImGui::BeginChild("##zd_ai_chat", ImVec2(0, 150.0f), true)) {
         for (const auto& entry : history) {
             if (entry.isUser) {
                 ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "YOU:");
+                ImGui::TextWrapped("%s", entry.text.c_str());
+            } else if (entry.text.rfind("[TOOL] ", 0) == 0) {
+                ImGui::TextColored(ImVec4(0.86f, 0.45f, 0.50f, 1.0f), "%s", entry.text.c_str());
             } else {
                 ImGui::TextColored(ImVec4(0.58f, 0.78f, 0.96f, 1.0f), "ZERO DEATHS AI:");
+                ImGui::TextWrapped("%s", entry.text.c_str());
             }
-            ImGui::TextWrapped("%s", entry.text.c_str());
             ImGui::Spacing();
         }
         if (history.empty()) {

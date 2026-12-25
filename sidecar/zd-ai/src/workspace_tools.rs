@@ -152,6 +152,45 @@ pub fn vcs_status_impl(root: &Path) -> Result<String, String> {
     }
 }
 
+pub fn write_file_atomic_impl(root: &Path, rel_path: &str, content: &str) -> Result<String, String> {
+    let rel = Path::new(rel_path);
+    if rel.is_absolute() {
+        return Err("Absolute paths are not allowed; pass a workspace-relative path.".into());
+    }
+    for comp in rel.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("Path traversal ('..') is not allowed.".into());
+        }
+    }
+    let file_name = rel
+        .file_name()
+        .ok_or_else(|| "Target path must include a filename.".to_string())?;
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {e}"))?;
+    let parent_rel = rel.parent().unwrap_or_else(|| Path::new(""));
+    let parent_abs = if parent_rel.as_os_str().is_empty() {
+        canon_root.clone()
+    } else {
+        let joined = root.join(parent_rel);
+        fs::create_dir_all(&joined).map_err(|e| format!("Failed creating directories: {e}"))?;
+        joined
+            .canonicalize()
+            .map_err(|e| format!("Invalid parent directory: {e}"))?
+    };
+    if !parent_abs.starts_with(&canon_root) {
+        return Err("Resolved path escapes workspace root.".into());
+    }
+    let target = parent_abs.join(file_name);
+    let tmp = parent_abs.join(format!("{}.zd-tmp", file_name.to_string_lossy()));
+    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("Failed writing temp file: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed renaming temp file: {e}"));
+    }
+    Ok(format!("Wrote {} bytes to {}", content.len(), rel_path))
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ListFilesArgs {
     #[schemars(description = "Optional workspace-relative subdirectory to list")]
@@ -179,6 +218,7 @@ pub struct SearchTextArgs {
 #[derive(Clone)]
 pub struct ZdWorkspaceTools {
     root: PathBuf,
+    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
 
