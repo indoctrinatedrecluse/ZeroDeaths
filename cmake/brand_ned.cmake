@@ -111,6 +111,11 @@ set(_zd_bp_draw_new "		// Zero Deaths breakpoint gutter dot + click-to-toggle
 			{
 				draw_list->AddCircleFilled(center, radius, IM_COL32(215, 52, 68, 255));
 			}
+			else if (bpState == 3)
+			{
+				draw_list->AddCircleFilled(center, radius, IM_COL32(215, 52, 68, 255));
+				draw_list->AddCircleFilled(center, radius * 0.42f, IM_COL32(248, 204, 86, 255));
+			}
 			else if (bpState == 2)
 			{
 				draw_list->AddCircle(center, radius, IM_COL32(195, 70, 82, 220), 12, 1.5f);
@@ -129,9 +134,11 @@ set(_zd_bp_draw_new "		// Zero Deaths breakpoint gutter dot + click-to-toggle
 			}
 			if (inRow && bpState > 0 && ImGui::IsWindowHovered())
 			{
-				ImGui::SetTooltip(bpState == 1
-					? \"Breakpoint (L-click remove, R-click condition)\"
-					: \"Disabled breakpoint (L-click remove, R-click edit)\");
+				ImGui::SetTooltip(bpState == 3
+					? \"Conditional breakpoint (L-click remove, R-click edit)\"
+					: (bpState == 1
+						? \"Breakpoint (L-click remove, R-click condition)\"
+						: \"Disabled breakpoint (L-click remove, R-click edit)\"));
 			}
 			// Paused debugger execution pointer (gold right-pointing arrow + subtle highlight)
 			if (zdIsExecutionLine(state->path, i + 1) != 0)

@@ -53,6 +53,7 @@ struct BenchmarkDelta {
 class QualityTools {
   public:
     static std::vector<SanitizerReport> parseSanitizerReports(const std::string& output);
+    static std::vector<TestCaseResult> parseCtestOutput(const std::string& output);
     static std::vector<TestCaseResult> parseGTestJson(const std::string& jsonText);
     static std::vector<BenchmarkResult> parseBenchmarkJson(const std::string& jsonText);
     static std::vector<BenchmarkDelta> compareBenchmarks(

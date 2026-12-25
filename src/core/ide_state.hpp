@@ -23,6 +23,8 @@ struct IdeWorkspaceState {
     std::string selectedTargetId;
     bool preferLocalAi = false;
     bool debugStopOnEntry = false;
+    bool formatOnSave = false;
+    bool showToasts = true;
     std::vector<zd::debug::Breakpoint> breakpoints;
     std::vector<std::string> watchExpressions;
     std::string modelRouterJson;

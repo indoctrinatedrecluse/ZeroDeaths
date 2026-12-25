@@ -174,6 +174,31 @@ std::vector<BenchmarkDelta> QualityTools::compareBenchmarks(
     return deltas;
 }
 
+std::vector<TestCaseResult> QualityTools::parseCtestOutput(const std::string& output) {
+    // Matches: "1/9 Test #1: zerodeaths_phase1_tests ..........   Passed    0.32 sec"
+    // or:      "2/9 Test #2: failing_test .....................***Failed    0.10 sec"
+    static const std::regex kLine(
+        R"(^\s*\d+/\d+\s+Test\s+#\d+:\s+(\S+)\s+\.+\s*(\*{0,3}[A-Za-z ]+?)\s+([0-9]+(?:\.[0-9]+)?)\s*sec\s*$)");
+    std::vector<TestCaseResult> out;
+    std::istringstream iss(output);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::smatch m;
+        if (std::regex_match(line, m, kLine)) {
+            TestCaseResult r;
+            r.suite = "CTest";
+            r.name = m[1].str();
+            const std::string status = m[2].str();
+            r.passed = (status.find("Passed") != std::string::npos);
+            r.timeSeconds = std::atof(m[3].str().c_str());
+            if (!r.passed) r.failureMessage = status;
+            out.push_back(std::move(r));
+        }
+    }
+    return out;
+}
+
 std::vector<std::string> QualityTools::buildTracyCaptureArgs(const std::filesystem::path& outputFile,
                                                              int port,
                                                              int seconds) {

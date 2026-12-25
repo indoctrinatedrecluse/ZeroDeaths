@@ -56,6 +56,10 @@ std::string IdeWorkspaceState::toJson(const IdeWorkspaceState& state) {
             {"preferLocal", state.preferLocalAi},
             {"modelRouterJson", state.modelRouterJson},
         }},
+        {"preferences", {
+            {"formatOnSave", state.formatOnSave},
+            {"showToasts", state.showToasts},
+        }},
     };
     return doc.dump(2);
 }
@@ -118,6 +122,11 @@ bool IdeWorkspaceState::fromJson(const std::string& jsonText, IdeWorkspaceState&
         const auto& a = doc["ai"];
         out.preferLocalAi = a.value("preferLocal", false);
         out.modelRouterJson = a.value("modelRouterJson", std::string{});
+    }
+    if (doc.contains("preferences") && doc["preferences"].is_object()) {
+        const auto& p = doc["preferences"];
+        out.formatOnSave = p.value("formatOnSave", false);
+        out.showToasts = p.value("showToasts", true);
     }
     return true;
 }

@@ -104,6 +104,16 @@ class WorkspaceManager {
     /// Reads file contents at HEAD (`git show HEAD:<path>` or `jj file show`).
     VcsCommandResult readHeadFile(const std::string& relativePath) const;
 
+    /// Commits staged/working changes (`jj describe -m` in jj/colocated repos,
+    /// `git add -A && git commit -m` in Git-only repos).
+    VcsCommandResult commitOrDescribe(const std::string& message);
+
+    /// Starts a new working-copy change (`jj new -m` when jj is active).
+    VcsCommandResult newChange(const std::string& message = {});
+
+    /// Discards local modifications to `relativePath` (`jj restore` or `git checkout --`).
+    VcsCommandResult discardFile(const std::string& relativePath);
+
     // Pure parsers (unit-tested directly without requiring jj on PATH)
     static std::vector<WorkspaceInfo> parseJjWorkspaces(const std::string& output,
                                                         const std::filesystem::path& repoRoot);

@@ -232,6 +232,7 @@ int main(int argc, char** argv) {
     plugins.registerCommand({"zd.debug.add_bp", "Debug: Toggle Breakpoint at Caret", "Debug", [&]() { shell.toggleBreakpointAtCaret(); return true; }});
     plugins.registerCommand({"zd.code.format", "Code: Format Active File (clang-format)", "Code", [&]() { shell.triggerFormatActiveFile(); return true; }});
     plugins.registerCommand({"zd.code.tidy", "Code: Lint Active File (clang-tidy)", "Code", [&]() { shell.triggerTidyActiveFile(); return true; }});
+    plugins.registerCommand({"zd.view.settings", "Preferences: Zero Deaths Settings", "View", [&]() { shell.toggleSettings(); return true; }});
     plugins.registerCommand({"zd.view.debug_console", "View: Debug Console & Watch", "Debug", [&]() { shell.openBottomTab(zd::ui::BottomTab::DebugConsole); return true; }});
     plugins.registerCommand({"zd.term.new", "Terminal: New Shell Session", "Terminal", [&]() { shell.launchNewShell(); return true; }});
     plugins.registerCommand({"zd.view.explorer", "View: Explorer", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Explorer); return true; }});

@@ -270,6 +270,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_workflow_tests tests/workflow_tests.cpp)
   target_link_libraries(zerodeaths_workflow_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_workflow_tests COMMAND zerodeaths_workflow_tests)
+
+  add_executable(zerodeaths_bundle_a_tests tests/bundle_a_tests.cpp)
+  target_link_libraries(zerodeaths_bundle_a_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_bundle_a_tests COMMAND zerodeaths_bundle_a_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

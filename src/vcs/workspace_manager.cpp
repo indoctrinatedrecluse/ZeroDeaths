@@ -386,6 +386,54 @@ VcsCommandResult WorkspaceManager::readHeadFile(const std::string& relativePath)
     return r;
 }
 
+VcsCommandResult WorkspaceManager::commitOrDescribe(const std::string& message) {
+    if (message.empty()) {
+        VcsCommandResult r;
+        r.stderrText = "Commit message cannot be empty";
+        return r;
+    }
+    if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
+        return runCommand(jjExe_, {"describe", "-m", message}, root_);
+    }
+    if (gitAvailable_ && repoKind_ == RepoKind::GitOnly) {
+        auto addRes = runCommand(gitExe_, {"add", "-A"}, root_);
+        if (!addRes.ok) return addRes;
+        return runCommand(gitExe_, {"commit", "-m", message}, root_);
+    }
+    VcsCommandResult r;
+    r.stderrText = "No VCS executable available";
+    return r;
+}
+
+VcsCommandResult WorkspaceManager::newChange(const std::string& message) {
+    if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
+        if (message.empty()) {
+            return runCommand(jjExe_, {"new"}, root_);
+        }
+        return runCommand(jjExe_, {"new", "-m", message}, root_);
+    }
+    VcsCommandResult r;
+    r.stderrText = "New change requires Jujutsu (jj)";
+    return r;
+}
+
+VcsCommandResult WorkspaceManager::discardFile(const std::string& relativePath) {
+    if (relativePath.empty()) {
+        VcsCommandResult r;
+        r.stderrText = "No file specified";
+        return r;
+    }
+    if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
+        return runCommand(jjExe_, {"restore", relativePath}, root_);
+    }
+    if (gitAvailable_) {
+        return runCommand(gitExe_, {"checkout", "--", relativePath}, root_);
+    }
+    VcsCommandResult r;
+    r.stderrText = "No VCS executable available";
+    return r;
+}
+
 std::vector<WorkspaceInfo> WorkspaceManager::parseJjWorkspaces(const std::string& output,
                                                                const std::filesystem::path& repoRoot) {
     std::vector<WorkspaceInfo> out;

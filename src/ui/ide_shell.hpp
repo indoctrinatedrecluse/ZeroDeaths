@@ -101,6 +101,7 @@ class IdeShell {
     void openBottomTab(BottomTab tab);
     void toggleSidebar() { sidebarOpen_ = !sidebarOpen_; }
     void toggleBottomDrawer() { bottomOpen_ = !bottomOpen_; }
+    void toggleSettings() { showSettings_ = !showSettings_; }
     void triggerBuild();
     void triggerBuildAndRun();
     void triggerConfigure();
@@ -145,6 +146,11 @@ class IdeShell {
     void renderAboutModal();
     void renderCommandPaletteModal();
     void renderBreakpointConditionModal();
+    void renderSettingsModal();
+    void renderToasts();
+
+    enum class ToastKind { Info, Success, Warning, Error };
+    void pushToast(const std::string& text, ToastKind kind = ToastKind::Info);
 
     // Sidebar view renderers
     void renderSidebarExplorer();
@@ -196,6 +202,17 @@ class IdeShell {
     // Modals
     bool showAbout_ = false;
     bool showCmdPalette_ = false;
+    bool showSettings_ = false;
+    bool formatOnSave_ = false;
+    bool showToasts_ = true;
+
+    struct ToastItem {
+        std::string text;
+        ToastKind kind = ToastKind::Info;
+        double createdAt = 0.0;
+        double duration = 4.0;
+    };
+    std::vector<ToastItem> toasts_;
 
     // Shared workspace / toolchain state
     std::filesystem::path workspaceRoot_;
@@ -210,8 +227,12 @@ class IdeShell {
     std::uint64_t lastHandledTidySid_ = 0;
     std::uint64_t lastFormatSid_ = 0;
     std::uint64_t lastHandledFormatSid_ = 0;
+    std::uint64_t lastTestSid_ = 0;
+    std::uint64_t lastHandledTestSid_ = 0;
     std::string pendingFormatFile_;
     std::vector<zd::lsp::TidyDiagnostic> tidyDiagnostics_;
+    std::vector<zd::quality::TestCaseResult> ctestResults_;
+    char commitMsgBuf_[512]{};
     bool showBpCondModal_ = false;
     std::string editBpFile_;
     int editBpLine_ = 1;

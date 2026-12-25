@@ -194,6 +194,8 @@ void IdeShell::saveState() const {
     }
     st.preferLocalAi = preferLocal_;
     st.debugStopOnEntry = debugStopOnEntry_;
+    st.formatOnSave = formatOnSave_;
+    st.showToasts = showToasts_;
     st.breakpoints = breakpoints_;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
@@ -240,6 +242,8 @@ void IdeShell::loadState() {
     }
     preferLocal_ = st.preferLocalAi;
     debugStopOnEntry_ = st.debugStopOnEntry;
+    formatOnSave_ = st.formatOnSave;
+    showToasts_ = st.showToasts;
     breakpoints_ = st.breakpoints;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
@@ -317,8 +321,10 @@ void IdeShell::pollBackgroundState() {
                     zd::lsp::ensureClangdConfig(workspaceRoot_, cdb->parent_path(), msg);
                 }
                 statusMessage_ = "Configure OK — targets & .clangd refreshed";
+                pushToast("CMake configure succeeded", ToastKind::Success);
             } else {
                 statusMessage_ = "Configure failed (exit " + std::to_string(snap.exitCode) + ")";
+                pushToast(statusMessage_, ToastKind::Error);
                 openBottomTab(BottomTab::Problems);
             }
             plugins_.emitHook({"onBuildComplete", "configure:" + std::to_string(snap.exitCode)});
@@ -332,6 +338,7 @@ void IdeShell::pollBackgroundState() {
             lastHandledBuildSid_ = bldSid;
             if (snap.exitCode == 0) {
                 statusMessage_ = "Build succeeded";
+                pushToast("Build succeeded", ToastKind::Success);
                 if (pendingRunAfterBuild_) {
                     pendingRunAfterBuild_ = false;
                     triggerRunSelectedTarget();
@@ -339,10 +346,43 @@ void IdeShell::pollBackgroundState() {
             } else {
                 pendingRunAfterBuild_ = false;
                 statusMessage_ = "Build failed (exit " + std::to_string(snap.exitCode) + ")";
+                pushToast(statusMessage_, ToastKind::Error);
                 openBottomTab(BottomTab::Problems);
             }
             refreshVcs();
             plugins_.emitHook({"onBuildComplete", "build:" + std::to_string(snap.exitCode)});
+        }
+    }
+
+    if (lastTestSid_ != 0 && lastTestSid_ != lastHandledTestSid_) {
+        const auto snap = sessions_.snapshot(lastTestSid_);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledTestSid_ = lastTestSid_;
+            std::string combined;
+            for (const auto& l : snap.lines) {
+                combined += l;
+                combined.push_back('\n');
+            }
+            ctestResults_ = zd::quality::QualityTools::parseCtestOutput(combined);
+            auto san = zd::quality::QualityTools::parseSanitizerReports(combined);
+            if (!san.empty()) {
+                sanitizerReports_ = std::move(san);
+            }
+            int passedCount = 0;
+            for (const auto& r : ctestResults_) {
+                if (r.passed) ++passedCount;
+            }
+            if (!ctestResults_.empty()) {
+                const bool allOk = (passedCount == static_cast<int>(ctestResults_.size()));
+                const std::string msg = "CTest: " + std::to_string(passedCount) + "/" +
+                                        std::to_string(ctestResults_.size()) + " passed";
+                statusMessage_ = msg;
+                pushToast(msg, allOk ? ToastKind::Success : ToastKind::Error);
+                openBottomTab(BottomTab::Tests);
+            } else {
+                pushToast(snap.exitCode == 0 ? "CTest finished (OK)" : "CTest failed",
+                          snap.exitCode == 0 ? ToastKind::Success : ToastKind::Error);
+            }
         }
     }
 
@@ -360,11 +400,13 @@ void IdeShell::pollBackgroundState() {
                     const auto res = preservation_.atomicSave(pendingFormatFile_, formatted, "clang-format");
                     if (res.ok) {
                         statusMessage_ = "Formatted " + std::filesystem::path(pendingFormatFile_).filename().string();
+                        pushToast(statusMessage_, ToastKind::Success);
                         if (workbench_.fileExplorer) {
                             workbench_.fileExplorer->loadFileContent(pendingFormatFile_);
                         }
                     } else {
                         statusMessage_ = "Format save failed: " + res.error;
+                        pushToast(statusMessage_, ToastKind::Error);
                     }
                 }
             } else {
@@ -385,6 +427,7 @@ void IdeShell::pollBackgroundState() {
             }
             tidyDiagnostics_ = zd::lsp::parseClangTidyOutput(combined);
             statusMessage_ = "clang-tidy: " + std::to_string(tidyDiagnostics_.size()) + " finding(s)";
+            pushToast(statusMessage_, tidyDiagnostics_.empty() ? ToastKind::Success : ToastKind::Warning);
             if (!tidyDiagnostics_.empty()) {
                 openBottomTab(BottomTab::Problems);
             }
@@ -466,6 +509,7 @@ void IdeShell::triggerTest() {
     }
     auto h = cmake_.test(req);
     selectedSessionId_ = h.sessionId;
+    lastTestSid_ = h.sessionId;
     statusMessage_ = h.valid() ? "Running CTest..." : "CTest failed to launch";
     openBottomTab(BottomTab::Terminal);
 }
@@ -540,7 +584,8 @@ int IdeShell::hasBreakpointAtLine(const std::string& path, int line1) const {
     const std::string key = normalizePathKey(path);
     for (const auto& bp : breakpoints_) {
         if (bp.line == line1 && normalizePathKey(bp.file) == key) {
-            return bp.enabled ? 1 : 2;
+            if (!bp.enabled) return 2;
+            return bp.condition.empty() ? 1 : 3;
         }
     }
     return 0;
@@ -919,6 +964,8 @@ void IdeShell::render() {
     renderAboutModal();
     renderCommandPaletteModal();
     renderBreakpointConditionModal();
+    renderSettingsModal();
+    renderToasts();
 }
 
 void IdeShell::renderTitleBar() {
@@ -1180,12 +1227,10 @@ void IdeShell::renderTitleBar() {
             }
         }
 
-        if (utilIcon("##tb_settings", "Editor Settings", [&](ImVec2 c, bool hov) {
+        if (utilIcon("##tb_settings", "Zero Deaths Settings", [&](ImVec2 c, bool hov) {
                 icons::drawSettingsGear(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
             })) {
-            if (auto* api = workbench_.activeApi()) {
-                workbench_.settings.toggleSettingsWindow(*api);
-            }
+            showSettings_ = !showSettings_;
         }
 
         // Native Win32 frameless window buttons (Minimize, Maximize/Restore, Close)
@@ -1441,6 +1486,36 @@ void IdeShell::renderSidebarVcs() {
     }
 
     ImGui::Separator();
+    ImGui::InputTextMultiline("##zd_commit_msg", commitMsgBuf_, sizeof(commitMsgBuf_), ImVec2(-1, 48));
+    const bool hasJj = (vcs_.repoKind() == zd::vcs::RepoKind::ColocatedJjGit ||
+                        vcs_.repoKind() == zd::vcs::RepoKind::JjOnly) && vcs_.isJjAvailable();
+    if (ImGui::Button(hasJj ? "Describe (jj)" : "Commit All") && commitMsgBuf_[0] != '\0') {
+        auto r = vcs_.commitOrDescribe(commitMsgBuf_);
+        if (r.ok) {
+            pushToast(hasJj ? "Change described" : "Committed changes", ToastKind::Success);
+            statusMessage_ = hasJj ? "jj describe OK" : "git commit OK";
+            commitMsgBuf_[0] = '\0';
+        } else {
+            pushToast(r.stderrText.empty() ? "VCS commit failed" : r.stderrText, ToastKind::Error);
+            statusMessage_ = r.stderrText;
+        }
+        refreshVcs();
+    }
+    if (hasJj) {
+        ImGui::SameLine();
+        if (ImGui::Button("New Change")) {
+            auto r = vcs_.newChange(commitMsgBuf_);
+            if (r.ok) {
+                pushToast("Started new jj change", ToastKind::Info);
+                commitMsgBuf_[0] = '\0';
+            } else {
+                pushToast(r.stderrText, ToastKind::Error);
+            }
+            refreshVcs();
+        }
+    }
+
+    ImGui::Separator();
     if (ImGui::CollapsingHeader("Changes & Review", ImGuiTreeNodeFlags_DefaultOpen)) {
         for (const auto& st : vcsStatus_) {
             ImVec4 col = st.conflicted ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f) : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
@@ -1448,6 +1523,21 @@ void IdeShell::renderSidebarVcs() {
             if (ImGui::SmallButton(("Diff##" + st.path).c_str())) openDiffForFile(st.path);
             ImGui::SameLine();
             if (ImGui::SmallButton(("Edit##" + st.path).c_str())) openFileAtLocation(vcs_.root() / st.path, 1, 1);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("Revert##" + st.path).c_str())) {
+                const auto full = vcs_.root() / st.path;
+                const std::string cur = readFileText(full);
+                if (!cur.empty()) {
+                    preservation_.atomicSave(full, cur, "pre-revert-backup");
+                }
+                auto rr = vcs_.discardFile(st.path);
+                if (rr.ok) {
+                    pushToast("Reverted " + st.path, ToastKind::Warning);
+                } else {
+                    pushToast(rr.stderrText.empty() ? "Revert failed" : rr.stderrText, ToastKind::Error);
+                }
+                refreshVcs();
+            }
         }
         if (vcsStatus_.empty()) ImGui::TextDisabled("Clean working copy.");
     }
@@ -1940,6 +2030,45 @@ void IdeShell::renderBottomDiff() {
         if (!activeDiffRelPath_.empty()) openDiffForFile(activeDiffRelPath_);
     }
     if (ImGui::BeginChild("##zd_diff_scroll", ImVec2(0, 0), true)) {
+        if (!activeConflicts_.empty() && !activeDiffRelPath_.empty()) {
+            ImGui::TextColored(ImVec4(0.95f, 0.32f, 0.35f, 1.0f),
+                               "MERGE CONFLICTS (%zu) — resolve atomically (WAL backed up)",
+                               activeConflicts_.size());
+            const auto fullPath = vcs_.root() / activeDiffRelPath_;
+            for (std::size_t ci = 0; ci < activeConflicts_.size(); ++ci) {
+                const auto& c = activeConflicts_[ci];
+                ImGui::PushID(static_cast<int>(ci));
+                ImGui::TextDisabled("Conflict #%zu (lines %d-%d: %s vs %s)",
+                                    ci + 1, c.startLine + 1, c.endLine,
+                                    c.oursLabel.c_str(), c.theirsLabel.c_str());
+                auto resolveBtn = [&](const char* label, zd::diff::ConflictResolution res) {
+                    if (ImGui::SmallButton(label)) {
+                        auto sr = zd::diff::DiffEngine::resolveConflictAtomic(fullPath, ci, res, preservation_);
+                        if (sr.ok) {
+                            pushToast(std::string("Resolved conflict #") + std::to_string(ci + 1), ToastKind::Success);
+                            openDiffForFile(activeDiffRelPath_);
+                            if (workbench_.fileExplorer) {
+                                workbench_.fileExplorer->loadFileContent(fullPath.string());
+                            }
+                            refreshVcs();
+                        } else {
+                            pushToast("Resolve failed: " + sr.error, ToastKind::Error);
+                        }
+                    }
+                };
+                resolveBtn("Accept Ours", zd::diff::ConflictResolution::Ours);
+                ImGui::SameLine();
+                resolveBtn("Accept Theirs", zd::diff::ConflictResolution::Theirs);
+                if (c.hasBase) {
+                    ImGui::SameLine();
+                    resolveBtn("Accept Base", zd::diff::ConflictResolution::Base);
+                }
+                ImGui::SameLine();
+                resolveBtn("Accept Both", zd::diff::ConflictResolution::Both);
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+        }
         if (diffMode_ == zd::diff::DiffMode::LineDiff) {
             for (const auto& h : activeHunks_) {
                 ImGui::TextColored(ImVec4(0.55f, 0.75f, 1.0f, 1.0f), "@@ -%d,%d +%d,%d @@",
@@ -1992,6 +2121,31 @@ void IdeShell::renderBottomTests() {
         ImGui::SameLine();
     }
     if (ImGui::SmallButton("Run CTest")) triggerTest();
+    if (!ctestResults_.empty()) {
+        int passCount = 0;
+        for (const auto& r : ctestResults_) {
+            if (r.passed) ++passCount;
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(passCount == static_cast<int>(ctestResults_.size())
+                               ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
+                               : ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
+                           "  %d / %zu passed", passCount, ctestResults_.size());
+        if (ImGui::BeginChild("##zd_ctest_tree", ImVec2(0, 92.0f), true)) {
+            for (const auto& r : ctestResults_) {
+                ImGui::TextColored(r.passed ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
+                                            : ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
+                                   "%s", r.passed ? "[PASS]" : "[FAIL]");
+                ImGui::SameLine();
+                ImGui::Text("%s  (%.2fs)", r.name.c_str(), r.timeSeconds);
+                if (!r.passed && !r.failureMessage.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", r.failureMessage.c_str());
+                }
+            }
+        }
+        ImGui::EndChild();
+    }
     ImGui::InputTextMultiline("##zd_san", sanitizerInputBuf_, sizeof(sanitizerInputBuf_), ImVec2(-1, 56));
     if (ImGui::SmallButton("Parse Sanitizer Log")) {
         sanitizerReports_ = zd::quality::QualityTools::parseSanitizerReports(sanitizerInputBuf_);
@@ -2076,6 +2230,16 @@ void IdeShell::renderBottomDebugConsole() {
                             }
                         } else {
                             ImGui::BulletText("%s = %s  [%s]", v.name.c_str(), v.value.c_str(), v.type.c_str());
+                            ImGui::SameLine();
+                            if (ImGui::SmallButton(("+W##lw_" + sc.name + "_" + v.name).c_str())) {
+                                {
+                                    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                                    watchExpressions_.push_back(v.name);
+                                    watchResults_.push_back({v.name, v.value, v.type, false});
+                                }
+                                saveState();
+                                pushToast("Added watch: " + v.name, ToastKind::Info);
+                            }
                         }
                     }
                 } else if (sc.variablesReference > 0 && dap_.isRunning()) {
@@ -2410,6 +2574,114 @@ void IdeShell::renderBreakpointConditionModal() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel")) showBpCondModal_ = false;
+    ImGui::End();
+}
+
+void IdeShell::pushToast(const std::string& text, ToastKind kind) {
+    if (!showToasts_ || text.empty()) return;
+    ToastItem t;
+    t.text = text;
+    t.kind = kind;
+    t.createdAt = ImGui::GetTime();
+    t.duration = (kind == ToastKind::Error) ? 6.0 : 4.0;
+    toasts_.push_back(std::move(t));
+    if (toasts_.size() > 5) {
+        toasts_.erase(toasts_.begin());
+    }
+}
+
+void IdeShell::renderToasts() {
+    if (!showToasts_ || toasts_.empty()) return;
+    const double now = ImGui::GetTime();
+    toasts_.erase(
+        std::remove_if(toasts_.begin(), toasts_.end(),
+                       [now](const ToastItem& t) { return (now - t.createdAt) >= t.duration; }),
+        toasts_.end());
+    if (toasts_.empty()) return;
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    float yOff = vp->Pos.y + vp->Size.y - kStatusBarH - 12.0f;
+    for (int i = static_cast<int>(toasts_.size()) - 1; i >= 0; --i) {
+        const auto& t = toasts_[static_cast<std::size_t>(i)];
+        const double age = now - t.createdAt;
+        const float alpha = (age > t.duration - 0.8)
+                                ? static_cast<float>((t.duration - age) / 0.8)
+                                : 1.0f;
+        ImVec4 accent(0.918f, 0.894f, 0.843f, alpha);
+        if (t.kind == ToastKind::Success) accent = ImVec4(0.37f, 0.85f, 0.51f, alpha);
+        else if (t.kind == ToastKind::Warning) accent = ImVec4(0.95f, 0.78f, 0.30f, alpha);
+        else if (t.kind == ToastKind::Error) accent = ImVec4(0.95f, 0.32f, 0.35f, alpha);
+
+        const float tw = std::clamp(ImGui::CalcTextSize(t.text.c_str()).x + 34.0f, 180.0f, 440.0f);
+        const float th = 30.0f;
+        yOff -= th;
+        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - tw - 14.0f, yOff));
+        ImGui::SetNextWindowSize(ImVec2(tw, th));
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.085f, 0.100f, 0.135f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_Border, accent);
+        const std::string winId = "##zd_toast_" + std::to_string(i);
+        if (ImGui::Begin(winId.c_str(), nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
+                         ImGuiWindowFlags_NoFocusOnAppearing)) {
+            ImGui::TextColored(accent, "●");
+            ImGui::SameLine();
+            ImGui::TextUnformatted(t.text.c_str());
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+        yOff -= 6.0f;
+    }
+}
+
+void IdeShell::renderSettingsModal() {
+    if (!showSettings_) return;
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Zero Deaths Settings", &showSettings_)) {
+        ImGui::End();
+        return;
+    }
+    bool changed = false;
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "GENERAL");
+    ImGui::Separator();
+    changed |= ImGui::Checkbox("Show Toast Notifications", &showToasts_);
+    changed |= ImGui::Checkbox("Format on Save (preference)", &formatOnSave_);
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "DEBUGGING (lldb-dap)");
+    ImGui::Separator();
+    changed |= ImGui::Checkbox("Stop on Entry", &debugStopOnEntry_);
+    ImGui::TextDisabled("Default Windows CodeView/PDB; python3.dll auto-discovered.");
+
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI PROVIDERS (ModelRouter)");
+    ImGui::Separator();
+    changed |= ImGui::Checkbox("Prefer Local AI (Ollama / llama.cpp)", &preferLocal_);
+    for (const auto& p : aiRouter_.providers()) {
+        ImGui::BulletText("%s (%s) — %s", p.displayName.c_str(),
+                          p.isLocal ? "local" : "cloud",
+                          p.defaultModel.c_str());
+        if (!p.apiKeyEnvVar.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("[%s]", p.apiKeyEnvVar.c_str());
+        }
+    }
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    if (ImGui::Button("Open Ned Editor Settings")) {
+        if (auto* api = workbench_.activeApi()) {
+            workbench_.settings.toggleSettingsWindow(*api);
+        }
+    }
+    if (changed) {
+        saveState();
+    }
     ImGui::End();
 }
 
