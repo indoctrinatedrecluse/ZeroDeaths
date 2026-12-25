@@ -18,6 +18,7 @@ Embedded / linked upstream components (ZD_ENABLE_TERMINAL=OFF):
 
 Companion AI sidecar (`sidecar/zd-ai/`, Apache-2.0):
 - agent-client-protocol (https://github.com/agentclientprotocol/rust-sdk) — Apache-2.0
+- rmcp (https://github.com/modelcontextprotocol/rust-sdk) — Apache-2.0
 - genai (https://github.com/jeremychone/rust-genai) — MIT OR Apache-2.0
 
 Optional external CLI tools (invoked out-of-process, never statically linked):

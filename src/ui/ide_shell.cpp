@@ -167,6 +167,7 @@ IdeShell::IdeShell(Workbench& workbench,
             } else if (id >= 3) {
                 std::lock_guard<std::mutex> lock(aiChatMutex_);
                 aiWaitingReply_ = false;
+                aiStreamingBubbleOpen_ = false;
                 if (msg.contains("error") && msg["error"].is_object()) {
                     aiChatHistory_.push_back({false, "[zd-ai error] " + msg["error"].value("message", std::string{"request failed"})});
                 }
@@ -183,7 +184,12 @@ IdeShell::IdeShell(Workbench& workbench,
                     const std::string text = upd["content"].value("text", std::string{});
                     if (!text.empty()) {
                         std::lock_guard<std::mutex> lock(aiChatMutex_);
-                        aiChatHistory_.push_back({false, text});
+                        if (aiStreamingBubbleOpen_ && !aiChatHistory_.empty() && !aiChatHistory_.back().isUser) {
+                            aiChatHistory_.back().text += text;
+                        } else {
+                            aiChatHistory_.push_back({false, text});
+                            aiStreamingBubbleOpen_ = true;
+                        }
                     }
                 }
             }
@@ -1978,6 +1984,7 @@ void IdeShell::renderSidebarAi() {
                 std::lock_guard<std::mutex> lock(aiChatMutex_);
                 aiChatHistory_.push_back({true, userText});
                 aiWaitingReply_ = true;
+                aiStreamingBubbleOpen_ = false;
             }
             acp_.sendNdjson({
                 {"jsonrpc", "2.0"},

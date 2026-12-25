@@ -4,9 +4,16 @@
 // Zero Deaths AI companion sidecar (Option 2):
 // Built directly on top of:
 //   - agent-client-protocol (Apache-2.0, official ACP Rust SDK)
+//   - rmcp (Apache-2.0, official Rust MCP SDK)
 //   - genai (MIT OR Apache-2.0, unified multi-provider LLM client)
 //
-// Strictly logs diagnostics to stderr; stdout carries ACP JSON-RPC only.
+// Modes:
+//   - default (no args): ACP v1 agent over stdio with token-by-token streaming
+//   - --mcp-stdio [root]: rmcp MCP server exposing read-only workspace tools
+//
+// Strictly logs diagnostics to stderr; stdout carries protocol JSON only.
+
+mod workspace_tools;
 
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
@@ -14,9 +21,12 @@ use agent_client_protocol::v1::schema::{
     SessionNotification, SessionUpdate, StopReason, TextContent,
 };
 use agent_client_protocol::{Agent, Result, Stdio};
-use genai::chat::{ChatMessage, ChatRequest};
+use futures::StreamExt;
+use genai::chat::{ChatMessage, ChatRequest, ChatStreamEvent};
 use genai::Client;
+use rmcp::ServiceExt;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
@@ -25,42 +35,65 @@ struct TurnMessage {
     text: String,
 }
 
+#[derive(Clone, Debug)]
+struct SessionState {
+    cwd: PathBuf,
+    history: Vec<TurnMessage>,
+}
+
 #[derive(Default)]
 struct SessionStore {
     next_id: u64,
-    sessions: HashMap<String, Vec<TurnMessage>>,
+    sessions: HashMap<String, SessionState>,
 }
 
 impl SessionStore {
-    fn create_session(&mut self) -> String {
+    fn create_session(&mut self, cwd: PathBuf) -> String {
         self.next_id += 1;
         let id = format!("zd-sess-{}", self.next_id);
-        self.sessions.insert(id.clone(), Vec::new());
+        self.sessions.insert(
+            id.clone(),
+            SessionState {
+                cwd,
+                history: Vec::new(),
+            },
+        );
         id
     }
 
     fn append_user(&mut self, session_id: &str, text: String) {
-        self.sessions
+        let entry = self
+            .sessions
             .entry(session_id.to_string())
-            .or_default()
-            .push(TurnMessage {
-                is_user: true,
-                text,
+            .or_insert_with(|| SessionState {
+                cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                history: Vec::new(),
             });
+        entry.history.push(TurnMessage {
+            is_user: true,
+            text,
+        });
     }
 
     fn append_assistant(&mut self, session_id: &str, text: String) {
-        self.sessions
-            .entry(session_id.to_string())
-            .or_default()
-            .push(TurnMessage {
+        if let Some(entry) = self.sessions.get_mut(session_id) {
+            entry.history.push(TurnMessage {
                 is_user: false,
                 text,
             });
+        }
     }
 
-    fn history(&self, session_id: &str) -> Vec<TurnMessage> {
-        self.sessions.get(session_id).cloned().unwrap_or_default()
+    fn snapshot(&self, session_id: &str) -> (PathBuf, Vec<TurnMessage>) {
+        self.sessions
+            .get(session_id)
+            .map(|s| (s.cwd.clone(), s.history.clone()))
+            .unwrap_or_else(|| {
+                (
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                    Vec::new(),
+                )
+            })
     }
 }
 
@@ -80,7 +113,6 @@ fn select_model() -> String {
     if std::env::var("OPENAI_API_KEY").is_ok_and(|v| !v.trim().is_empty()) {
         return "gpt-4o-mini".to_string();
     }
-    // Local default via Ollama (zero cloud account required)
     "qwen2.5-coder:7b".to_string()
 }
 
@@ -109,12 +141,71 @@ fn build_chat_request(history: &[TurnMessage]) -> ChatRequest {
     ChatRequest::new(messages)
 }
 
+/// Handles built-in workspace tool slash commands directly using `workspace_tools`.
+/// Returns `Some(output)` if handled locally without calling the LLM provider.
+fn try_handle_slash_command(cwd: &PathBuf, input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed == "/help" {
+        return Some(format!(
+            "Zero Deaths AI commands (model: {}):\n  /status          - Working-copy VCS status (jj/git)\n  /files [subdir]  - List workspace files\n  /read <path>     - Read a workspace-relative file\n  /search <query>  - Case-insensitive workspace search\n  /help            - Show this help\n\nMCP mode: zd-ai --mcp-stdio [workspace_root]",
+            select_model()
+        ));
+    }
+    if trimmed == "/status" {
+        return Some(
+            workspace_tools::vcs_status_impl(cwd).unwrap_or_else(|e| format!("[error] {e}")),
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("/files") {
+        let sub = rest.trim();
+        let arg = if sub.is_empty() { None } else { Some(sub) };
+        return Some(
+            workspace_tools::list_files_impl(cwd, arg, 80)
+                .unwrap_or_else(|e| format!("[error] {e}")),
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("/read ") {
+        return Some(
+            workspace_tools::read_file_impl(cwd, rest.trim(), 16_384)
+                .unwrap_or_else(|e| format!("[error] {e}")),
+        );
+    }
+    if let Some(rest) = trimmed.strip_prefix("/search ") {
+        return Some(
+            workspace_tools::search_text_impl(cwd, rest.trim(), 30)
+                .unwrap_or_else(|e| format!("[error] {e}")),
+        );
+    }
+    None
+}
+
+async fn run_mcp_stdio(root: PathBuf) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    eprintln!("[zd-ai] Starting rmcp MCP server (root: {})", root.display());
+    let server = workspace_tools::ZdWorkspaceTools::new(root);
+    let service = server.serve(rmcp::transport::stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--mcp-stdio") {
+        let root = args
+            .get(2)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        if let Err(err) = run_mcp_stdio(root).await {
+            eprintln!("[zd-ai] MCP server error: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let store = Arc::new(Mutex::new(SessionStore::default()));
     let client = Arc::new(Client::default());
     eprintln!(
-        "[zd-ai] Starting ACP v1 sidecar (default model: {})",
+        "[zd-ai] Starting ACP v1 sidecar (streaming enabled, default model: {})",
         select_model()
     );
 
@@ -143,7 +234,7 @@ async fn main() -> Result<()> {
                 let id = store_new
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .create_session();
+                    .create_session(req.cwd.clone());
                 eprintln!("[zd-ai] session/new id={id} cwd={:?}", req.cwd);
                 responder.respond(NewSessionResponse::new(SessionId::new(id)))
             },
@@ -153,35 +244,86 @@ async fn main() -> Result<()> {
             async move |req: PromptRequest, responder, connection| {
                 let session_id = req.session_id.0.to_string();
                 let user_text = extract_prompt_text(&req.prompt);
-                let history = {
+                let (cwd, history) = {
                     let mut guard = store_prompt.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.append_user(&session_id, user_text);
-                    guard.history(&session_id)
+                    guard.append_user(&session_id, user_text.clone());
+                    guard.snapshot(&session_id)
                 };
+
+                // Built-in workspace tool slash commands bypass the LLM call.
+                if let Some(tool_out) = try_handle_slash_command(&cwd, &user_text) {
+                    store_prompt
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .append_assistant(&session_id, tool_out.clone());
+                    let _ = connection.send_notification(SessionNotification::new(
+                        req.session_id,
+                        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+                            TextContent::new(tool_out),
+                        ))),
+                    ));
+                    return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                }
 
                 let model = select_model();
                 let chat_req = build_chat_request(&history);
-                let reply_text = match client_prompt.exec_chat(&model, chat_req, None).await {
-                    Ok(res) => res
-                        .content_text_as_str()
-                        .unwrap_or("(empty response)")
-                        .to_string(),
-                    Err(err) => format!(
-                        "[zd-ai error] model={model}: {err}\nSet ZD_AI_MODEL or API key env var (GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY), or run Ollama locally."
-                    ),
-                };
+                let mut accumulated = String::new();
+
+                match client_prompt.exec_chat_stream(&model, chat_req, None).await {
+                    Ok(stream_resp) => {
+                        let mut stream = stream_resp.stream;
+                        while let Some(item) = stream.next().await {
+                            match item {
+                                Ok(ChatStreamEvent::Chunk(chunk)) => {
+                                    if !chunk.content.is_empty() {
+                                        accumulated.push_str(&chunk.content);
+                                        let _ = connection.send_notification(
+                                            SessionNotification::new(
+                                                req.session_id.clone(),
+                                                SessionUpdate::AgentMessageChunk(
+                                                    ContentChunk::new(ContentBlock::Text(
+                                                        TextContent::new(chunk.content),
+                                                    )),
+                                                ),
+                                            ),
+                                        );
+                                    }
+                                }
+                                Ok(ChatStreamEvent::Start | ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::End(_)) => {}
+                                Err(err) => {
+                                    let msg = format!("\n[stream error] {err}");
+                                    accumulated.push_str(&msg);
+                                    let _ = connection.send_notification(
+                                        SessionNotification::new(
+                                            req.session_id.clone(),
+                                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                                ContentBlock::Text(TextContent::new(msg)),
+                                            )),
+                                        ),
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "[zd-ai error] model={model}: {err}\nSet ZD_AI_MODEL or API key env var (GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY), or run Ollama locally."
+                        );
+                        accumulated = msg.clone();
+                        let _ = connection.send_notification(SessionNotification::new(
+                            req.session_id,
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::Text(TextContent::new(msg)),
+                            )),
+                        ));
+                    }
+                }
 
                 store_prompt
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .append_assistant(&session_id, reply_text.clone());
-
-                let _ = connection.send_notification(SessionNotification::new(
-                    req.session_id,
-                    SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
-                        TextContent::new(reply_text),
-                    ))),
-                ));
+                    .append_assistant(&session_id, accumulated);
 
                 responder.respond(PromptResponse::new(StopReason::EndTurn))
             },
@@ -194,15 +336,16 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn session_store_tracks_multi_turn_history() {
         let mut store = SessionStore::default();
-        let id = store.create_session();
+        let id = store.create_session(PathBuf::from("."));
         assert_eq!(id, "zd-sess-1");
         store.append_user(&id, "Explain std::jthread".into());
         store.append_assistant(&id, "RAII thread that joins on destruction.".into());
-        let h = store.history(&id);
+        let (_, h) = store.snapshot(&id);
         assert_eq!(h.len(), 2);
         assert!(h[0].is_user);
         assert!(!h[1].is_user);
@@ -231,5 +374,25 @@ mod tests {
         ];
         let req = build_chat_request(&history);
         assert_eq!(req.messages.len(), 3);
+    }
+
+    #[test]
+    fn workspace_tools_block_path_traversal_and_read_safely() {
+        let tmp = std::env::temp_dir().join("zd_ai_tools_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("src")).unwrap();
+        fs::write(tmp.join("src/main.cpp"), "int answer = 42;\n").unwrap();
+
+        assert!(workspace_tools::resolve_safe_path(&tmp, "../secret.txt").is_err());
+        let files = workspace_tools::list_files_impl(&tmp, None, 20).unwrap();
+        assert!(files.contains("src/main.cpp"));
+        let content = workspace_tools::read_file_impl(&tmp, "src/main.cpp", 1024).unwrap();
+        assert!(content.contains("answer = 42"));
+        let hits = workspace_tools::search_text_impl(&tmp, "ANSWER", 10).unwrap();
+        assert!(hits.contains("src/main.cpp:1:"));
+        let help = try_handle_slash_command(&tmp, "/help").unwrap();
+        assert!(help.contains("/search"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -315,6 +315,7 @@ class IdeShell {
     std::string acpSessionId_;
     int nextAcpReqId_ = 3;
     bool aiWaitingReply_ = false;
+    bool aiStreamingBubbleOpen_ = false;
     std::string aiContextAttachment_;
     std::string aiContextLabel_;
     std::filesystem::path findZdAiSidecar() const;
