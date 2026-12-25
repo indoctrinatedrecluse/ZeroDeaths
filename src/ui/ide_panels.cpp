@@ -35,7 +35,8 @@ IdePanels::IdePanels(Workbench& workbench,
                      zd::intel::ScipIndex& scip,
                      zd::ai::ModelRouter& aiRouter,
                      zd::ai::McpRouter& mcp,
-                     zd::ai::AcpSessionManager& acp)
+                     zd::ai::AcpSessionManager& acp,
+                     zd::ext::PluginRegistry& plugins)
     : workbench_(workbench),
       sessions_(sessions),
       cmake_(cmakeProvider),
@@ -45,7 +46,8 @@ IdePanels::IdePanels(Workbench& workbench,
       vcsPanel_(vcs, preservation),
       astGrep_(astGrep),
       qualityPanel_(astGrep, scip, preservation, sessions),
-      aiPanel_(aiRouter, mcp, acp, vcs) {
+      aiPanel_(aiRouter, mcp, acp, vcs),
+      extrasPanel_(plugins) {
     vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
         setWorkspaceRoot(path);
     });
@@ -89,6 +91,7 @@ void IdePanels::setWorkspaceRoot(const std::filesystem::path& root) {
     preservation_.setHistoryRoot(root / ".zerodeaths" / "history");
     vcsPanel_.setWorkspaceRoot(root);
     qualityPanel_.setWorkspaceRoot(root);
+    extrasPanel_.setWorkspaceRoot(root);
     if (cmake_.discover(root)) {
         statusMessage_ = "Discovered CMake project at " + root.string();
         if (auto cdb = cmake_.compilationDatabase()) {
@@ -108,6 +111,7 @@ void IdePanels::render() {
     vcsPanel_.render();
     qualityPanel_.render();
     aiPanel_.render();
+    extrasPanel_.render();
 }
 
 void IdePanels::renderMenuBar() {
@@ -121,6 +125,7 @@ void IdePanels::renderMenuBar() {
         ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
         ImGui::MenuItem("Intelligence, Profiling & Tests", nullptr, &qualityPanel_.showPanel);
         ImGui::MenuItem("AI Agents (ACP / MCP)", nullptr, &aiPanel_.showPanel);
+        ImGui::MenuItem("Extensions, Docs & Extras", nullptr, &extrasPanel_.showPanel);
         ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
         ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
         ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);

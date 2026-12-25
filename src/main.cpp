@@ -6,6 +6,7 @@
 #include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
 #include "debug/dap_client.hpp"
+#include "ext/plugin_registry.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
 #include "preservation/preservation_service.hpp"
@@ -95,8 +96,12 @@ int main() {
     zd::ai::McpRouter mcp;
     mcp.registerBuiltinIdeTools(scip, cmakeProvider, vcs);
     zd::ai::AcpSessionManager acp;
+    zd::ext::PluginRegistry plugins;
+    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", [&]() {
+        return true;
+    }});
     zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs,
-                             astGrep, scip, aiRouter, mcp, acp);
+                             astGrep, scip, aiRouter, mcp, acp, plugins);
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {

@@ -109,8 +109,11 @@ add_library(zerodeaths_core STATIC
   src/ai/mcp_router.cpp
   src/ai/model_router.cpp
   src/build/cmake_project_provider.cpp
+  src/build/extra_providers.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
+  src/ext/plugin_registry.cpp
+  src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
   src/lsp/clangd_bridge.cpp
@@ -128,6 +131,7 @@ target_include_directories(zerodeaths_core PUBLIC
 add_executable(ZeroDeaths
   src/main.cpp
   src/ui/ai_agent_panel.cpp
+  src/ui/extras_panel.cpp
   src/ui/ide_panels.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/vcs_studio_panel.cpp
@@ -169,6 +173,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_phase4_tests tests/phase4_tests.cpp)
   target_link_libraries(zerodeaths_phase4_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_phase4_tests COMMAND zerodeaths_phase4_tests)
+
+  add_executable(zerodeaths_phase5_tests tests/phase5_tests.cpp)
+  target_link_libraries(zerodeaths_phase5_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_phase5_tests COMMAND zerodeaths_phase5_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

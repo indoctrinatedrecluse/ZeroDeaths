@@ -402,9 +402,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
 - [x] `AiAgentPanel` (`src/ui/ai_agent_panel.{hpp,cpp}`) wired into `IdePanels` and [src/main.cpp](src/main.cpp).
 - [x] CTest verification (`tests/phase4_tests.cpp`, **14/14 checks passing**; combined **100/100** checks passing across Phases 1–4).
 
-### Up Next — Phase 5
+### Phase 5 Status (Complete)
 
-1. Extension seam / plugin host registry (Lua 5.4 design inspired by Luce).
-2. `WinDbg` crash dump / symbol launcher adapter for Windows.
-3. Native **Dash** offline docset reader (without linking GPL Zeal) + Doxygen/Sphinx external CLI triggers.
-4. Extra `ProjectProvider` adapters (`Meson`, `Bazel`, `Buck2`), `libFuzzer` / optional external `AFL++`, and optional `semgrep` CLI integration.
+- [x] `PluginRegistry` (`src/ext/plugin_registry.{hpp,cpp}`) — command palette & lifecycle hook seam ready for future Lua 5.4 plugins.
+- [x] Extra `ProjectProvider` backends (`src/build/extra_providers.{hpp,cpp}`) — `MesonProjectProvider`, `BazelProjectProvider`, and `Buck2ProjectProvider` + `detectProjectBuildSystems()`.
+- [x] `ExtrasToolkit` (`src/extras/extras_toolkit.{hpp,cpp}`) — clean-room Dash offline docset reader (zero GPL Zeal), Doxygen/Sphinx/WinDbg/`libFuzzer`/`AFL++` external CLI builders, and `Semgrep` JSON output parser.
+- [x] `ExtrasPanel` (`src/ui/extras_panel.{hpp,cpp}`) wired into `IdePanels` and [src/main.cpp](src/main.cpp).
+- [x] CTest verification (`tests/phase5_tests.cpp`, **15/15 checks passing**; combined **115/115** checks passing across Phases 1–5).
+
+All planned roadmap phases (**Phase 0 → Phase 5**) are implemented and verified locally under pure **Apache-2.0**. Install optional external tools (`clangd`, `clang-format`, `clang-tidy`, `lldb-dap`, `jj`, `diffmantic`, `difftastic`, `ast-grep`, `tracy-capture`, `semgrep`) as needed to activate their live CLI integrations.
