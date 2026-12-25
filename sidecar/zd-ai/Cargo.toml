@@ -1,0 +1,15 @@
+# Copyright 2026 ZeroDeaths Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "zd-ai"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero Deaths AI companion sidecar built on agent-client-protocol (ACP) and genai SDKs"
+
+[dependencies]
+agent-client-protocol = { version = "5.10.0", features = ["stdio"] }
+genai = "=0.2.0-rc.2"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

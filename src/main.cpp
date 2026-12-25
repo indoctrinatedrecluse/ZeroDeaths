@@ -303,6 +303,7 @@ int main(int argc, char** argv) {
 
     shell.saveState();
     gActiveShell = nullptr;
+    acp.stopAgentProcess();
     dap.stopAdapter();
     workbench.cleanup();
     ImGui_ImplOpenGL3_Shutdown();

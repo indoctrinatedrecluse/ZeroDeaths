@@ -227,6 +227,26 @@ add_custom_command(TARGET ZeroDeaths POST_BUILD
   COMMENT "Staging Zero Deaths skull icons next to ZeroDeaths.exe"
 )
 
+# Optional staging of the Rust ACP/genai companion sidecar (sidecar/zd-ai) if already built
+if(WIN32)
+  set(_zd_ai_bin_name "zd-ai.exe")
+else()
+  set(_zd_ai_bin_name "zd-ai")
+endif()
+set(_zd_ai_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_ai_bin_name}")
+set(_zd_ai_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_ai_bin_name}")
+if(EXISTS "${_zd_ai_sidecar_rel}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
+    COMMENT "Staging zd-ai (release) sidecar next to ZeroDeaths.exe"
+  )
+elseif(EXISTS "${_zd_ai_sidecar_dbg}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
+    COMMENT "Staging zd-ai (debug) sidecar next to ZeroDeaths.exe"
+  )
+endif()
+
 target_link_libraries(ZeroDeaths PRIVATE
   zerodeaths_core
   ned_embed

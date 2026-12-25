@@ -16,6 +16,10 @@ Embedded / linked upstream components (ZD_ENABLE_TERMINAL=OFF):
 - nlohmann/json (https://github.com/nlohmann/json) — MIT License
 - stb_image.h (https://github.com/nothings/stb) — Public Domain / MIT License
 
+Companion AI sidecar (`sidecar/zd-ai/`, Apache-2.0):
+- agent-client-protocol (https://github.com/agentclientprotocol/rust-sdk) — Apache-2.0
+- genai (https://github.com/jeremychone/rust-genai) — MIT OR Apache-2.0
+
 Optional external CLI tools (invoked out-of-process, never statically linked):
 - LLVM (clangd, clang-format, clang-tidy, lldb-dap, libFuzzer) — Apache-2.0 WITH LLVM-exception
 - CMake — BSD-3-Clause

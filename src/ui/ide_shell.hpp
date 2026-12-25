@@ -298,13 +298,28 @@ class IdeShell {
     // AI / ACP / MCP state
     bool preferLocal_ = false;
     char newAgentName_[128] = "agent-worker";
-    char promptBuf_[1024]{};
+    char promptBuf_[2048]{};
     char mcpToolName_[128] = "zerodeaths.cmake.targets";
     char mcpArgsBuf_[512] = "{}";
     std::optional<std::future<zd::ai::HttpResponse>> pendingHttp_;
     zd::ai::ProviderKind pendingHttpKind_ = zd::ai::ProviderKind::OpenAiCompatible;
     std::string lastHttpOutput_;
     std::string lastMcpOutput_;
+
+    struct ChatEntry {
+        bool isUser = false;
+        std::string text;
+    };
+    mutable std::mutex aiChatMutex_;
+    std::vector<ChatEntry> aiChatHistory_;
+    std::string acpSessionId_;
+    int nextAcpReqId_ = 3;
+    bool aiWaitingReply_ = false;
+    std::string aiContextAttachment_;
+    std::string aiContextLabel_;
+    std::filesystem::path findZdAiSidecar() const;
+    void startZdAiSidecar();
+    void stopZdAiSidecar();
 
     // Extras / Command palette state
     std::vector<std::string> detectedBuildSystems_;

@@ -396,6 +396,7 @@ git submodule update --init --recursive --depth 1
   - **CI & Manual Release Gate:** `.github/workflows/ci.yml` runs Windows x64 build + CTest on push/PR; `.github/workflows/release-package.yml` is strictly `workflow_dispatch` with `confirm_publish: false` by default.
   - **POSIX Backends:** `DapClient` and `DiffEngine` now include guarded `#else` POSIX `fork`/`execvp`/pipe implementations alongside the Windows backends.
   - **Lua 5.4 Plugin Host Seam:** `src/ext/lua_plugin_host.{hpp,cpp}` behind `-DZD_ENABLE_LUA=OFF` (discovers `*.lua` scripts cleanly when disabled; exposes `zd.log`, `zd.register_command`, and `zd.on` when enabled).
+- **AI Companion Sidecar (`sidecar/zd-ai/`, Option 2):** Built directly on top of the official **`agent-client-protocol` (`5.10.0`, Apache-2.0)** and **`genai` (`0.2.0-rc.2`, MIT OR Apache-2.0)** Rust SDKs. Owns multi-turn session history and multi-provider routing (Gemini / Anthropic / OpenAI / local Ollama via `ZD_AI_MODEL` and provider API-key env vars), speaking pure ACP v1 NDJSON over stdio with `stderr` strictly separated. Build with `cargo build --manifest-path sidecar/zd-ai/Cargo.toml` and verify with `.\scripts\verify-live-acp.ps1`.
 
 ### Phase 1 Status (Complete)
 

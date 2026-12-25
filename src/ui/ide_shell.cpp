@@ -145,6 +145,50 @@ IdeShell::IdeShell(Workbench& workbench,
             statusMessage_ = "Debug session ended";
         }
     });
+
+    acp_.setMessageCallback([this](const nlohmann::json& msg) {
+        if (msg.contains("id") && msg["id"].is_number_integer()) {
+            const int id = msg["id"].get<int>();
+            if (id == 1 && msg.contains("result")) {
+                // Initialize succeeded -> create tracked multi-turn session
+                acp_.sendNdjson({
+                    {"jsonrpc", "2.0"},
+                    {"id", 2},
+                    {"method", "session/new"},
+                    {"params", {
+                        {"cwd", workspaceRoot_.empty() ? std::string(".") : workspaceRoot_.string()},
+                        {"mcpServers", nlohmann::json::array()},
+                    }},
+                });
+            } else if (id == 2 && msg.contains("result") && msg["result"].is_object()) {
+                std::lock_guard<std::mutex> lock(aiChatMutex_);
+                acpSessionId_ = msg["result"].value("sessionId", std::string{});
+                aiChatHistory_.push_back({false, "[zd-ai] Connected (ACP v1 session " + acpSessionId_ + ")"});
+            } else if (id >= 3) {
+                std::lock_guard<std::mutex> lock(aiChatMutex_);
+                aiWaitingReply_ = false;
+                if (msg.contains("error") && msg["error"].is_object()) {
+                    aiChatHistory_.push_back({false, "[zd-ai error] " + msg["error"].value("message", std::string{"request failed"})});
+                }
+            }
+            return;
+        }
+        if (msg.value("method", std::string{}) == "session/update" &&
+            msg.contains("params") && msg["params"].is_object()) {
+            const auto& params = msg["params"];
+            if (params.contains("update") && params["update"].is_object()) {
+                const auto& upd = params["update"];
+                if (upd.value("sessionUpdate", std::string{}) == "agent_message_chunk" &&
+                    upd.contains("content") && upd["content"].is_object()) {
+                    const std::string text = upd["content"].value("text", std::string{});
+                    if (!text.empty()) {
+                        std::lock_guard<std::mutex> lock(aiChatMutex_);
+                        aiChatHistory_.push_back({false, text});
+                    }
+                }
+            }
+        }
+    });
 }
 
 void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
@@ -303,8 +347,12 @@ void IdeShell::pollBackgroundState() {
                                  : ("AI request failed: " + resp.error);
         if (resp.ok && !resp.body.empty()) {
             lastHttpOutput_ = zd::ai::AiHttpClient::extractResponseText(pendingHttpKind_, resp.body);
+            std::lock_guard<std::mutex> lock(aiChatMutex_);
+            aiChatHistory_.push_back({false, lastHttpOutput_});
         } else {
             lastHttpOutput_ = resp.body.empty() ? resp.error : resp.body;
+            std::lock_guard<std::mutex> lock(aiChatMutex_);
+            aiChatHistory_.push_back({false, "[AI error] " + lastHttpOutput_});
         }
     }
 
@@ -1765,19 +1813,190 @@ void IdeShell::renderSidebarDebug() {
     }
 }
 
+std::filesystem::path IdeShell::findZdAiSidecar() const {
+#ifdef _WIN32
+    const char* name = "zd-ai.exe";
+#else
+    const char* name = "zd-ai";
+#endif
+    const std::vector<std::filesystem::path> candidates = {
+        std::filesystem::current_path() / "build" / "win-x64-debug" / name,
+        std::filesystem::current_path() / "build" / "win-x64-release" / name,
+        workspaceRoot_ / "sidecar" / "zd-ai" / "target" / "release" / name,
+        workspaceRoot_ / "sidecar" / "zd-ai" / "target" / "debug" / name,
+        std::filesystem::current_path() / "sidecar" / "zd-ai" / "target" / "release" / name,
+        std::filesystem::current_path() / "sidecar" / "zd-ai" / "target" / "debug" / name,
+        std::filesystem::current_path() / name,
+    };
+    std::error_code ec;
+    for (const auto& p : candidates) {
+        if (!p.empty() && std::filesystem::is_regular_file(p, ec)) {
+            return p;
+        }
+    }
+    return {};
+}
+
+void IdeShell::startZdAiSidecar() {
+    const auto exe = findZdAiSidecar();
+    if (exe.empty()) {
+        pushToast("zd-ai sidecar not found — run cargo build --manifest-path sidecar/zd-ai/Cargo.toml",
+                  ToastKind::Warning);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(aiChatMutex_);
+        acpSessionId_.clear();
+        aiWaitingReply_ = false;
+    }
+    if (!acp_.launchAgentProcess(exe.string(), {}, workspaceRoot_)) {
+        pushToast("Failed to launch zd-ai: " + acp_.lastAgentError(), ToastKind::Error);
+        return;
+    }
+    acp_.sendNdjson({
+        {"jsonrpc", "2.0"},
+        {"id", 1},
+        {"method", "initialize"},
+        {"params", {{"protocolVersion", 1}, {"clientCapabilities", nlohmann::json::object()}}},
+    });
+    pushToast("Starting zd-ai ACP sidecar...", ToastKind::Info);
+}
+
+void IdeShell::stopZdAiSidecar() {
+    acp_.stopAgentProcess();
+    std::lock_guard<std::mutex> lock(aiChatMutex_);
+    acpSessionId_.clear();
+    aiWaitingReply_ = false;
+    pushToast("Stopped zd-ai sidecar", ToastKind::Info);
+}
+
 void IdeShell::renderSidebarAi() {
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI AGENTS (ACP / MCP)");
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI SIDECAR (zd-ai / ACP)");
     ImGui::Separator();
+
+    const bool running = acp_.isAgentRunning();
+    std::string sessId;
+    bool waiting = false;
+    std::vector<ChatEntry> history;
+    {
+        std::lock_guard<std::mutex> lock(aiChatMutex_);
+        sessId = acpSessionId_;
+        waiting = aiWaitingReply_;
+        history = aiChatHistory_;
+    }
+
+    if (running) {
+        ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "● zd-ai online");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Stop")) stopZdAiSidecar();
+    } else {
+        ImGui::TextColored(ImVec4(0.65f, 0.65f, 0.65f, 1.0f), "○ zd-ai offline");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Start zd-ai")) startZdAiSidecar();
+    }
     ImGui::Checkbox("Prefer Local (Ollama/llama.cpp)", &preferLocal_);
-    ImGui::InputTextMultiline("##ai_prompt", promptBuf_, sizeof(promptBuf_), ImVec2(-1, 68));
-    if (pendingHttp_.has_value()) {
-        ImGui::TextDisabled("Waiting for async response...");
+
+    // Multi-turn chat transcript
+    if (ImGui::BeginChild("##zd_ai_chat", ImVec2(0, 150.0f), true)) {
+        for (const auto& entry : history) {
+            if (entry.isUser) {
+                ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "YOU:");
+            } else {
+                ImGui::TextColored(ImVec4(0.58f, 0.78f, 0.96f, 1.0f), "ZERO DEATHS AI:");
+            }
+            ImGui::TextWrapped("%s", entry.text.c_str());
+            ImGui::Spacing();
+        }
+        if (history.empty()) {
+            ImGui::TextDisabled("Start zd-ai for multi-turn ACP chat (powered by agent-client-protocol + genai).");
+        }
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+    }
+    ImGui::EndChild();
+
+    // One-click context pills
+    if (ImGui::SmallButton("+ File")) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            std::string content = readFileText(api->path());
+            if (content.size() > 6000) content.resize(6000);
+            aiContextAttachment_ = "\n\n[Active file: " + api->path() + "]\n```\n" + content + "\n```";
+            aiContextLabel_ = std::filesystem::path(api->path()).filename().string();
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ Problems")) {
+        const auto probs = collectAllProblems();
+        std::string ctx = "\n\n[Diagnostics (" + std::to_string(probs.size()) + ")]\n";
+        for (std::size_t i = 0; i < std::min<std::size_t>(probs.size(), 25); ++i) {
+            const auto& d = probs[i];
+            ctx += "- [" + d.origin + "][" + d.severity + "] " + d.file + ":" +
+                   std::to_string(d.line) + " " + d.message + "\n";
+        }
+        aiContextAttachment_ = std::move(ctx);
+        aiContextLabel_ = std::to_string(probs.size()) + " problem(s)";
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ Diff")) {
+        if (!activeDiffRelPath_.empty()) {
+            std::string ctx = "\n\n[Diff: " + activeDiffRelPath_ + "]\n";
+            for (const auto& h : activeHunks_) {
+                for (const auto& l : h.lines) {
+                    const char prefix = (l.kind == zd::diff::DiffLineKind::Added) ? '+'
+                                      : (l.kind == zd::diff::DiffLineKind::Removed) ? '-' : ' ';
+                    ctx += prefix;
+                    ctx += l.text + "\n";
+                }
+            }
+            if (ctx.size() > 6000) ctx.resize(6000);
+            aiContextAttachment_ = std::move(ctx);
+            aiContextLabel_ = "diff:" + activeDiffRelPath_;
+        }
+    }
+    if (!aiContextLabel_.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("[%s]", aiContextLabel_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("x##clr_ctx")) {
+            aiContextAttachment_.clear();
+            aiContextLabel_.clear();
+        }
+    }
+
+    ImGui::InputTextMultiline("##ai_prompt", promptBuf_, sizeof(promptBuf_), ImVec2(-1, 64));
+    if (waiting || pendingHttp_.has_value()) {
+        ImGui::TextDisabled("Waiting for response...");
     } else if (ImGui::Button("Send Prompt") && promptBuf_[0] != '\0') {
-        if (auto d = aiRouter_.selectForTask(zd::ai::TaskKind::ExplainOrCommit, preferLocal_)) {
+        const std::string userText = promptBuf_;
+        const std::string fullPrompt = userText + aiContextAttachment_;
+        promptBuf_[0] = '\0';
+        aiContextAttachment_.clear();
+        aiContextLabel_.clear();
+
+        if (running && !sessId.empty()) {
+            const int reqId = nextAcpReqId_++;
+            {
+                std::lock_guard<std::mutex> lock(aiChatMutex_);
+                aiChatHistory_.push_back({true, userText});
+                aiWaitingReply_ = true;
+            }
+            acp_.sendNdjson({
+                {"jsonrpc", "2.0"},
+                {"id", reqId},
+                {"method", "session/prompt"},
+                {"params", {
+                    {"sessionId", sessId},
+                    {"prompt", nlohmann::json::array({{{"type", "text"}, {"text", fullPrompt}}})},
+                }},
+            });
+        } else if (auto d = aiRouter_.selectForTask(zd::ai::TaskKind::ExplainOrCommit, preferLocal_)) {
             for (const auto& p : aiRouter_.providers()) {
                 if (p.id == d->providerId) {
+                    {
+                        std::lock_guard<std::mutex> lock(aiChatMutex_);
+                        aiChatHistory_.push_back({true, userText});
+                    }
                     pendingHttpKind_ = p.kind;
-                    pendingHttp_ = zd::ai::AiHttpClient::sendPromptAsync(p, d->model, promptBuf_);
+                    pendingHttp_ = zd::ai::AiHttpClient::sendPromptAsync(p, d->model, fullPrompt);
                     statusMessage_ = "Dispatched to " + p.displayName;
                     break;
                 }
@@ -1785,7 +2004,7 @@ void IdeShell::renderSidebarAi() {
         }
     }
     if (!lastHttpOutput_.empty()) {
-        ImGui::BeginChild("##zd_ai_resp", ImVec2(0, 96), true);
+        ImGui::BeginChild("##zd_ai_resp", ImVec2(0, 72), true);
         ImGui::TextWrapped("%s", lastHttpOutput_.c_str());
         ImGui::EndChild();
     }

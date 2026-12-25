@@ -121,7 +121,8 @@ bool AcpSessionManager::launchAgentProcess(const std::string& executable,
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = inRead;
     si.hStdOutput = outWrite;
-    si.hStdError = outWrite;
+    // Keep stderr strictly separate from stdout so ACP NDJSON framing stays pristine.
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
 
     PROCESS_INFORMATION pi{};
     std::wstring cmd = buildCmdLine(executable, args);

@@ -10,6 +10,21 @@ install(TARGETS ZeroDeaths
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+if(WIN32)
+  set(_zd_pkg_ai_name "zd-ai.exe")
+else()
+  set(_zd_pkg_ai_name "zd-ai")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}")
+  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}"
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}")
+  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}"
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif()
+
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/"
   DESTINATION "${CMAKE_INSTALL_BINDIR}/resources/icons"
 )
