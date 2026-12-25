@@ -197,6 +197,13 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
         si.StartupInfo.hStdInput = inRead;
         si.StartupInfo.hStdOutput = outWrite;
         si.StartupInfo.hStdError = outWrite;
+    } else {
+        // Explicitly clear inherited std handles so ConPTY always owns child I/O
+        // even when the host itself was started with redirected stdout/stderr pipes.
+        si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = nullptr;
+        si.StartupInfo.hStdOutput = nullptr;
+        si.StartupInfo.hStdError = nullptr;
     }
 
     PROCESS_INFORMATION pi{};
@@ -205,10 +212,9 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
                            ? std::wstring{}
                            : session->spec.workingDirectory.wstring();
 
-    DWORD flags = CREATE_NO_WINDOW;
-    if (hpc) {
-        flags |= EXTENDED_STARTUPINFO_PRESENT;
-    }
+    // Do NOT combine CREATE_NO_WINDOW with PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE —
+    // ConPTY is already headless and CREATE_NO_WINDOW breaks console I/O attachment.
+    DWORD flags = hpc ? EXTENDED_STARTUPINFO_PRESENT : CREATE_NO_WINDOW;
 
     const BOOL created = CreateProcessW(nullptr,
                                         cmdLine.data(),
@@ -250,25 +256,59 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
     }
 
     char buffer[4096];
-    DWORD bytesRead = 0;
-    while (ReadFile(outRead, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
-        std::vector<std::string> completed;
-        {
-            std::lock_guard<std::mutex> lock(session->mutex);
-            session->screen.feed(buffer, bytesRead);
-            session->appendChunkLocked(buffer, bytesRead, completed);
-        }
-        if (session->onLine) {
-            for (const auto& line : completed) {
-                session->onLine(session->id, line);
+    auto drainAvailable = [&]() -> bool {
+        bool readAny = false;
+        while (true) {
+            DWORD avail = 0;
+            if (!PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr)) {
+                return readAny;
             }
+            if (avail == 0) {
+                return readAny;
+            }
+            const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buffer)));
+            DWORD bytesRead = 0;
+            if (!ReadFile(outRead, buffer, toRead, &bytesRead, nullptr) || bytesRead == 0) {
+                return readAny;
+            }
+            readAny = true;
+            std::vector<std::string> completed;
+            {
+                std::lock_guard<std::mutex> lock(session->mutex);
+                session->screen.feed(buffer, bytesRead);
+                session->appendChunkLocked(buffer, bytesRead, completed);
+            }
+            if (session->onLine) {
+                for (const auto& line : completed) {
+                    session->onLine(session->id, line);
+                }
+            }
+        }
+    };
+
+    // Poll with PeekNamedPipe + WaitForSingleObject so ConPTY sessions detect child exit
+    // immediately instead of deadlocking inside ReadFile(outRead) waiting for EOF.
+    while (true) {
+        const bool hadData = drainAvailable();
+        const DWORD waitRes = WaitForSingleObject(pi.hProcess, hadData ? 0 : 15);
+        if (waitRes == WAIT_OBJECT_0) {
+            // Drain any final output flushed right as the child exited
+            for (int extra = 0; extra < 4; ++extra) {
+                if (!drainAvailable()) {
+                    Sleep(5);
+                }
+            }
+            break;
+        }
+        if (waitRes == WAIT_FAILED) {
+            break;
         }
     }
 
-    WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD exitCode = 0;
     GetExitCodeProcess(pi.hProcess, &exitCode);
 
+    HPCON hpcToClose = nullptr;
     std::vector<std::string> trailing;
     {
         std::lock_guard<std::mutex> lock(session->mutex);
@@ -281,16 +321,12 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
             }
         }
         if (session->pseudoConsole) {
-            ClosePseudoConsole(static_cast<HPCON>(session->pseudoConsole));
+            hpcToClose = static_cast<HPCON>(session->pseudoConsole);
             session->pseudoConsole = nullptr;
         }
         if (session->stdinWrite) {
             CloseHandle(static_cast<HANDLE>(session->stdinWrite));
             session->stdinWrite = nullptr;
-        }
-        if (session->stdoutRead) {
-            CloseHandle(static_cast<HANDLE>(session->stdoutRead));
-            session->stdoutRead = nullptr;
         }
         if (session->threadHandle) {
             CloseHandle(static_cast<HANDLE>(session->threadHandle));
@@ -302,6 +338,18 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
         }
         session->exitCode = static_cast<int>(exitCode);
         session->state = SessionState::Exited;
+    }
+
+    // Close ConPTY outside session->mutex, keeping outRead open until ClosePseudoConsole returns.
+    if (hpcToClose) {
+        ClosePseudoConsole(hpcToClose);
+    }
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (session->stdoutRead) {
+            CloseHandle(static_cast<HANDLE>(session->stdoutRead));
+            session->stdoutRead = nullptr;
+        }
     }
 
     if (session->onLine) {

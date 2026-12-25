@@ -56,7 +56,7 @@ struct TermKeyEvent {
     bool ctrl = false;
     bool shift = false;
     bool alt = false;
-    bool appCursorKeys = false; // DECCKM (?1h)
+    bool appCursorKeys = false;  // DECCKM (?1h)
 };
 
 /// Pure C++20 VT100/xterm terminal screen buffer with alternate-screen support
@@ -73,6 +73,7 @@ class TerminalScreen {
         bool cursorVisible = true;
         bool altScreen = false;
         bool appCursorKeys = false;
+        bool win32InputMode = false;
         std::vector<TerminalCell> cells; // size == cols * rows
         std::vector<std::string> scrollback;
     };
@@ -85,6 +86,7 @@ class TerminalScreen {
 
     bool isAltScreen() const { return altScreen_; }
     bool isAppCursorKeys() const { return appCursorKeys_; }
+    bool isWin32InputMode() const { return win32InputMode_; }
     int cols() const { return cols_; }
     int rows() const { return rows_; }
 
@@ -143,6 +145,7 @@ class TerminalScreen {
     bool altScreen_ = false;
     bool cursorVisible_ = true;
     bool appCursorKeys_ = false;
+    bool win32InputMode_ = false;
     bool wrapPending_ = false;
 
     TerminalCell curStyle_;

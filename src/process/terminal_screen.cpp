@@ -376,6 +376,8 @@ void TerminalScreen::dispatchCsi(char finalByte, const std::string& rawParams) {
                     cursorVisible_ = enable;
                 } else if (mode == 1) {
                     appCursorKeys_ = enable;
+                } else if (mode == 9001) {
+                    win32InputMode_ = enable;
                 }
             }
         }
@@ -622,12 +624,15 @@ TerminalScreen::Snapshot TerminalScreen::snapshot() const {
     s.cursorVisible = cursorVisible_;
     s.altScreen = altScreen_;
     s.appCursorKeys = appCursorKeys_;
+    s.win32InputMode = win32InputMode_;
     s.cells = active_->cells;
     s.scrollback = scrollback_;
     return s;
 }
 
 std::string TerminalScreen::encodeKeyEvent(const TermKeyEvent& ev) {
+    // Emit standard VT/xterm bytes by default (verified live against ConPTY + ir TUIs:
+    // pmon, nettop, sysinfo, watch, and edit — Ctrl+F/G/Z/Y/Q/C/Esc/End all work cleanly).
     const int mod = xtermMod(ev.shift, ev.alt, ev.ctrl);
     const bool hasMod = (mod > 1);
 
