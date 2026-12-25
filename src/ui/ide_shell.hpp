@@ -112,6 +112,7 @@ class IdeShell {
     void toggleBreakpointAtCaret();
     int hasBreakpointAtLine(const std::string& path, int line1) const;
     void toggleBreakpointAtLine(const std::string& path, int line1);
+    bool isExecutionLine(const std::string& path, int line1) const;
     void syncAllBreakpoints();
     void launchNewShell();
     void refreshVcs();
@@ -226,6 +227,15 @@ class IdeShell {
     std::vector<zd::debug::ScopeInfo> debugScopes_;
     std::unordered_map<std::int64_t, std::vector<zd::debug::VariableInfo>> debugVariables_;
     std::vector<zd::debug::WatchEntry> watchResults_;
+    struct PendingJump {
+        bool active = false;
+        std::string file;
+        int line = 1;
+        int column = 1;
+    };
+    PendingJump pendingDebugJump_;
+    std::string pausedFile_;
+    int pausedLine_ = 0;
 
     // VCS / Diff state
     std::vector<zd::vcs::WorkspaceInfo> workspaces_;

@@ -101,6 +101,10 @@ void zdToggleBreakpointAtLine(const std::string& path, int line1) {
     }
 }
 
+int zdIsExecutionLine(const std::string& path, int line1) {
+    return (gActiveShell && gActiveShell->isExecutionLine(path, line1)) ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     const std::filesystem::path exeDir =
         (argc > 0 && argv[0]) ? std::filesystem::path(argv[0]).parent_path()

@@ -128,9 +128,14 @@ IdeShell::IdeShell(Workbench& workbench,
         } else if (eventName == "continued") {
             std::lock_guard<std::mutex> lock(dapEventsMutex_);
             debugPaused_ = false;
+            pausedFile_.clear();
+            pausedLine_ = 0;
         } else if (eventName == "terminated" || eventName == "exited") {
             std::lock_guard<std::mutex> lock(dapEventsMutex_);
             debugPaused_ = false;
+            pausedFile_.clear();
+            pausedLine_ = 0;
+            pendingDebugJump_.active = false;
             debugThreads_.clear();
             debugFrames_.clear();
             debugScopes_.clear();
@@ -270,6 +275,19 @@ void IdeShell::refreshVcs() {
 }
 
 void IdeShell::pollBackgroundState() {
+    // Process thread-safe jump request from DAP stopped event on the main UI thread
+    PendingJump jump;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        if (pendingDebugJump_.active) {
+            jump = pendingDebugJump_;
+            pendingDebugJump_.active = false;
+        }
+    }
+    if (jump.active && !jump.file.empty() && jump.line > 0) {
+        openFileAtLocation(jump.file, jump.line, jump.column);
+    }
+
     // Poll async HTTP response without blocking the frame
     if (pendingHttp_.has_value() &&
         pendingHttp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -509,6 +527,13 @@ void IdeShell::toggleBreakpointAtLine(const std::string& path, int line1) {
                      ":" + std::to_string(line1);
 }
 
+bool IdeShell::isExecutionLine(const std::string& path, int line1) const {
+    if (path.empty() || line1 <= 0) return false;
+    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+    if (!debugPaused_ || pausedLine_ != line1 || pausedFile_.empty()) return false;
+    return normalizePathKey(path) == normalizePathKey(pausedFile_);
+}
+
 void IdeShell::toggleBreakpointAtCaret() {
     auto* api = workbench_.activeApi();
     if (!api || !api->hasPath()) {
@@ -553,6 +578,13 @@ void IdeShell::refreshDebugStoppedState(std::int64_t threadId) {
                 std::int64_t topFrameId = 0;
                 if (!frames.empty()) {
                     topFrameId = frames.front().id;
+                    if (!frames.front().sourcePath.empty() && frames.front().line > 0) {
+                        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                        pausedFile_ = frames.front().sourcePath;
+                        pausedLine_ = frames.front().line;
+                        pendingDebugJump_ = {true, frames.front().sourcePath,
+                                             frames.front().line, std::max(1, frames.front().column)};
+                    }
                 }
                 {
                     std::lock_guard<std::mutex> lock(dapEventsMutex_);
@@ -664,6 +696,9 @@ void IdeShell::triggerStopDebugging() {
     }
     std::lock_guard<std::mutex> lock(dapEventsMutex_);
     debugPaused_ = false;
+    pausedFile_.clear();
+    pausedLine_ = 0;
+    pendingDebugJump_.active = false;
     debugThreads_.clear();
     debugFrames_.clear();
     debugScopes_.clear();
@@ -924,11 +959,40 @@ void IdeShell::renderTitleBar() {
             ImGui::EndPopup();
         }
 
-        // Quick action toolbar icons (centered-right before caption controls)
+        // Quick action toolbar icons + compact target picker pill (centered-right before caption controls)
         const float capBtnW = 44.0f;
         const float rightControlsStart = winW - (capBtnW * 3.0f) - 120.0f;
-        float tx = std::max(x + 16.0f, (winW - 180.0f) * 0.5f);
-        if (tx + 170.0f < rightControlsStart) {
+        const auto titleExes = executableTargets();
+        const float pillW = titleExes.empty() ? 0.0f : 150.0f;
+        float tx = std::max(x + 16.0f, (winW - (180.0f + pillW)) * 0.5f);
+        if (tx + 170.0f + pillW < rightControlsStart) {
+            if (!titleExes.empty()) {
+                const int curExe = std::clamp(activeExecutableTargetIndex(), 0, static_cast<int>(titleExes.size()) - 1);
+                ImGui::SetCursorPos(ImVec2(tx, 6.0f));
+                ImGui::SetNextItemWidth(pillW - 8.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+                if (ImGui::BeginCombo("##zd_tb_target", titleExes[curExe].name.c_str())) {
+                    const auto all = cmake_.targets();
+                    for (const auto& exe : titleExes) {
+                        if (ImGui::Selectable(exe.name.c_str(), exe.id == titleExes[curExe].id)) {
+                            for (int i = 0; i < static_cast<int>(all.size()); ++i) {
+                                if (all[i].id == exe.id) {
+                                    selectedTargetIndex_ = i;
+                                    saveState();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                const ImVec2 ca = ImGui::GetItemRectMin();
+                const ImVec2 cb = ImGui::GetItemRectMax();
+                markClient(ca, cb);
+                ImGui::PopStyleVar();
+                tx += pillW;
+            }
+
             auto tbIcon = [&](const char* id, const char* tip, auto drawFn) {
                 ImGui::SetCursorPos(ImVec2(tx, 5.0f));
                 const bool clicked = ImGui::InvisibleButton(id, ImVec2(28.0f, h - 10.0f));
@@ -1461,6 +1525,10 @@ void IdeShell::renderSidebarDebug() {
                 {
                     std::lock_guard<std::mutex> lock(dapEventsMutex_);
                     activeFrameId_ = f.id;
+                    if (!f.sourcePath.empty() && f.line > 0) {
+                        pausedFile_ = f.sourcePath;
+                        pausedLine_ = f.line;
+                    }
                 }
                 if (!f.sourcePath.empty() && f.line > 0) {
                     openFileAtLocation(f.sourcePath, f.line, f.column);

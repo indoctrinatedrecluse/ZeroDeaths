@@ -3,7 +3,9 @@
 
 #include "debug/dap_client.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <sstream>
 
 #ifdef _WIN32
@@ -41,6 +43,77 @@ std::wstring buildCmdLine(const std::string& exe, const std::vector<std::string>
         out += quote(a);
     }
     return out;
+}
+
+// LLVM's Windows liblldb.dll delay-loads python3.dll. If python3.dll isn't
+// already on PATH, locate an installed Python runtime dir and prepend it to
+// the child adapter's environment block so launching ZeroDeaths.exe directly
+// (without a wrapper script) still debugs reliably.
+std::wstring findPythonDllDir() {
+    wchar_t foundBuf[MAX_PATH]{};
+    if (SearchPathW(nullptr, L"python3.dll", nullptr, MAX_PATH, foundBuf, nullptr) > 0) {
+        return {};
+    }
+
+    std::vector<std::filesystem::path> roots;
+    if (const wchar_t* localAppData = _wgetenv(L"LOCALAPPDATA")) {
+        roots.push_back(std::filesystem::path(localAppData) / L"Python");
+        roots.push_back(std::filesystem::path(localAppData) / L"Programs" / L"Python");
+    }
+    if (const wchar_t* progFiles = _wgetenv(L"ProgramFiles")) {
+        roots.push_back(std::filesystem::path(progFiles));
+    }
+
+    std::vector<std::filesystem::path> candidates;
+    std::error_code ec;
+    for (const auto& root : roots) {
+        if (!std::filesystem::exists(root, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+            if (!entry.is_directory(ec)) continue;
+            const auto name = entry.path().filename().wstring();
+            if (name.rfind(L"pythoncore-", 0) == 0 || name.rfind(L"Python", 0) == 0) {
+                if (std::filesystem::exists(entry.path() / L"python3.dll", ec)) {
+                    candidates.push_back(entry.path());
+                }
+            }
+        }
+    }
+    if (candidates.empty()) {
+        return {};
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                  return a.filename().wstring() > b.filename().wstring();
+              });
+    return candidates.front().wstring();
+}
+
+std::vector<wchar_t> buildChildEnvWithPrependedPath(const std::wstring& extraDir) {
+    if (extraDir.empty()) return {};
+    LPWCH rawEnv = GetEnvironmentStringsW();
+    if (!rawEnv) return {};
+
+    std::vector<wchar_t> block;
+    bool updatedPath = false;
+    const wchar_t* p = rawEnv;
+    while (*p != L'\0') {
+        std::wstring entry(p);
+        p += entry.size() + 1;
+        if (!updatedPath && entry.size() >= 5 && _wcsnicmp(entry.c_str(), L"PATH=", 5) == 0) {
+            entry = L"PATH=" + extraDir + L";" + entry.substr(5);
+            updatedPath = true;
+        }
+        block.insert(block.end(), entry.begin(), entry.end());
+        block.push_back(L'\0');
+    }
+    if (!updatedPath) {
+        const std::wstring pathEntry = L"PATH=" + extraDir;
+        block.insert(block.end(), pathEntry.begin(), pathEntry.end());
+        block.push_back(L'\0');
+    }
+    block.push_back(L'\0');
+    FreeEnvironmentStringsW(rawEnv);
+    return block;
 }
 #endif
 
@@ -275,14 +348,17 @@ bool DapClient::launchAdapter(const std::string& adapterExecutable,
     PROCESS_INFORMATION pi{};
     std::wstring cmdLine = buildCmdLine(adapterExecutable, args);
     std::wstring cwd = workingDirectory.empty() ? std::wstring{} : workingDirectory.wstring();
+    const std::wstring pyDir = findPythonDllDir();
+    std::vector<wchar_t> envBlock = buildChildEnvWithPrependedPath(pyDir);
+    const DWORD flags = CREATE_NO_WINDOW | (envBlock.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT);
 
     const BOOL ok = CreateProcessW(nullptr,
                                    cmdLine.data(),
                                    nullptr,
                                    nullptr,
                                    TRUE,
-                                   CREATE_NO_WINDOW,
-                                   nullptr,
+                                   flags,
+                                   envBlock.empty() ? nullptr : envBlock.data(),
                                    cwd.empty() ? nullptr : cwd.c_str(),
                                    &si,
                                    &pi);

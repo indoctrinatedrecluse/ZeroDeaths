@@ -366,10 +366,30 @@ Before pinning dependencies in Phase 0:
 
 ```powershell
 git submodule update --init --recursive --depth 1
-.\scripts\build.ps1 -Run          # Build Debug and launch Zero Deaths
-.\scripts\build.ps1 -Test -Run    # Build, run all 6 CTest suites, and launch
+.\scripts\build.ps1 -Run               # Build Debug and launch Zero Deaths
+.\scripts\build.ps1 -Test -Run         # Build, run all 8 CTest suites, and launch
 .\scripts\build.ps1 -Config release -Run
+.\scripts\verify-live-tools.ps1        # Smoke-check all 13 external tool checks
+.\scripts\verify-live-dap.ps1          # Live end-to-end lldb-dap session (CodeView/PDB)
 ```
+
+### Daily-Driver Shortcuts & Features
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+P` | Open Command Palette |
+| ``Ctrl+` `` | Toggle Bottom Drawer / Terminal |
+| `Ctrl+Shift+B` | Build (CMake + Ninja) |
+| `F5` | Start Debugging (with breakpoints) or Continue when paused |
+| `Ctrl+F5` | Run Selected Target (no debugger) |
+| `Shift+F5` | Stop Debugging |
+| `F9` | Toggle Breakpoint at Caret (or click the editor gutter) |
+| `F10` / `F11` / `Shift+F11` | Step Over / Step Into / Step Out |
+
+- **Gutter Breakpoints & Execution Arrow:** Crimson dots (enabled), hollow rings (disabled), click-to-toggle, and a gold execution pointer arrow with auto-jump on DAP `stopped` events (implemented via build-time enhanced `gutter_view.cpp`; `third_party/ned` stays unmodified).
+- **Title Bar Target Picker:** Compact target dropdown beside quick Configure / Build / Run / Test / Debug icons with full Win32 frameless Min/Max/Close & Aero Snap.
+- **Persistent Workspace State:** `.zerodeaths/state.json` stores layout/splitter sizes, active tabs, preset, target ID, breakpoints, watch expressions, AI preference, and `ModelRouter` config.
+- **Windows `lldb-dap` Note:** LLVM's `liblldb.dll` delay-loads `python3.dll`. `DapClient::launchAdapter` automatically locates `%LOCALAPPDATA%\Python\pythoncore-*` (or `%ProgramFiles%\Python*`) and prepends it to the child adapter's `PATH` if `python3.dll` isn't already on `PATH`. Default Windows CodeView/PDB (`clang++ -g`) debugs cleanly with zero linker warnings.
 
 ### Phase 1 Status (Complete)
 

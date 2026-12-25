@@ -76,6 +76,7 @@ string(REPLACE "#include \"../" "#include \"${NED_ROOT}/editor/" _gv "${_gv}")
 
 set(_zd_bp_decl "extern int zdIsBreakpointAtLine(const std::string &path, int line1);
 extern void zdToggleBreakpointAtLine(const std::string &path, int line1);
+extern int zdIsExecutionLine(const std::string &path, int line1);
 static constexpr float kZdBpColWidth = 14.0f;
 
 void GutterView::renderLineNumbers() const")
@@ -120,6 +121,21 @@ set(_zd_bp_draw_new "		// Zero Deaths breakpoint gutter dot + click-to-toggle
 			if (inRow && ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
 			{
 				zdToggleBreakpointAtLine(state->path, i + 1);
+			}
+			// Paused debugger execution pointer (gold right-pointing arrow + subtle highlight)
+			if (zdIsExecutionLine(state->path, i + 1) != 0)
+			{
+				const float ay = center.y;
+				const float ax = lineNumbersPos.x + 1.0f;
+				draw_list->AddTriangleFilled(
+					ImVec2(ax, ay - 5.0f),
+					ImVec2(ax + 8.5f, ay),
+					ImVec2(ax, ay + 5.0f),
+					IM_COL32(248, 204, 86, 255));
+				draw_list->AddRectFilled(
+					ImVec2(lineNumbersPos.x, yPos),
+					ImVec2(lineNumbersPos.x + lineNumberWidth, yPos + layout->lineHeight),
+					IM_COL32(248, 204, 86, 28));
 			}
 		}
 
