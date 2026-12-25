@@ -369,6 +369,11 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
         discoveredWasmPlugins_.insert(discoveredWasmPlugins_.end(), extraWasm.begin(), extraWasm.end());
     }
+    discoveredLuaPlugins_ = zd::ext::LuaPluginHost::discoverScripts(root / "plugins");
+    {
+        auto extraLua = zd::ext::LuaPluginHost::discoverScripts(root / ".zerodeaths" / "plugins");
+        discoveredLuaPlugins_.insert(discoveredLuaPlugins_.end(), extraLua.begin(), extraLua.end());
+    }
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     {
@@ -4785,7 +4790,39 @@ void IdeShell::renderSidebarExtensions() {
                        "%s", lastPlan_.rawSummary.c_str());
 
     if (ImGui::CollapsingHeader("Extensions", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##zd_ext_filter", "Filter extensions...", extFilterBuf_, sizeof(extFilterBuf_));
+        static const char* kKinds[] = {"All", "UI", "Tool", "Anlz", "Core"};
+        for (int ki = 0; ki < 5; ++ki) {
+            if (ki > 0) wrapBeforeButton(kKinds[ki]);
+            const bool active = (extKindFilter_ == ki);
+            if (active) ImGui::PushStyleColor(ImGuiCol_Button, palette::crimsonVec(0.85f));
+            if (ImGui::SmallButton(kKinds[ki])) extKindFilter_ = ki;
+            if (active) ImGui::PopStyleColor();
+        }
+        std::string efLow = extFilterBuf_;
+        std::transform(efLow.begin(), efLow.end(), efLow.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        if (beginHiddenScroll("##zd_ext_scroll", ImVec2(0, 270.0f), true)) {
         for (const auto& m : extManager_.manifests()) {
+            if (extKindFilter_ == 1 && m.kind != zd::extensions::ExtensionKind::IdeFeature) continue;
+            if (extKindFilter_ == 2 &&
+                m.kind != zd::extensions::ExtensionKind::ToolIntegration &&
+                m.kind != zd::extensions::ExtensionKind::BuildProvider) continue;
+            if (extKindFilter_ == 3 && m.kind != zd::extensions::ExtensionKind::Analyzer) continue;
+            if (extKindFilter_ == 4 &&
+                m.kind != zd::extensions::ExtensionKind::CompilerToolchain &&
+                m.kind != zd::extensions::ExtensionKind::Sdk &&
+                m.kind != zd::extensions::ExtensionKind::LanguageService &&
+                m.kind != zd::extensions::ExtensionKind::Debugger &&
+                m.kind != zd::extensions::ExtensionKind::AiProvider) continue;
+            if (!efLow.empty()) {
+                std::string hay = m.displayName + " " + m.id;
+                std::transform(hay.begin(), hay.end(), hay.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (hay.find(efLow) == std::string::npos) continue;
+            }
             bool en = (m.state == zd::extensions::LifecycleState::Enabled);
             if (ImGui::Checkbox((m.displayName + "##ex_" + m.id).c_str(), &en)) {
                 extManager_.setEnabled(m.id, en);
@@ -4794,114 +4831,122 @@ void IdeShell::renderSidebarExtensions() {
             ImGui::SameLine();
             ImGui::TextDisabled("[%s]", zd::extensions::extensionKindLabel(m.kind));
             if (m.id == zd::extensions::SnippetManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_sn");
                 if (ImGui::SmallButton("Open##ext_open_sn")) showSnippetsModal_ = true;
             } else if (m.id == zd::extensions::TaskRunner::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_tk");
                 if (ImGui::SmallButton("Open##ext_open_tk")) showTasksModal_ = true;
             } else if (m.id == zd::extensions::BookmarkManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_bm");
                 if (ImGui::SmallButton("Open##ext_open_bm")) showBookmarksModal_ = true;
             } else if (m.id == zd::extensions::TodoScanner::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_td");
                 if (ImGui::SmallButton("Open##ext_open_td")) {
                     showTodosModal_ = true;
                     if (todoItems_.empty() && !pendingTodoScan_.has_value()) startAsyncTodoScan();
                 }
             } else if (m.id == zd::extensions::ThemeStudio::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_th");
                 if (ImGui::SmallButton("Open##ext_open_th")) showThemesModal_ = true;
             } else if (m.id == zd::extensions::KeybindManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_kb");
                 if (ImGui::SmallButton("Open##ext_open_kb")) showKeybindsModal_ = true;
             } else if (m.id == zd::extensions::IncludeManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_in");
                 if (ImGui::SmallButton("Open##ext_open_in")) {
                     showIncludesModal_ = true;
                     if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
                 }
             } else if (m.id == zd::extensions::EnvProfileManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_ev");
                 if (ImGui::SmallButton("Open##ext_open_ev")) showEnvModal_ = true;
             } else if (m.id == zd::extensions::LicenseChecker::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_lc");
                 if (ImGui::SmallButton("Open##ext_open_lc")) {
                     showLicenseModal_ = true;
                     if (licenseReport_.filesScanned == 0 && !pendingLicenseScan_.has_value()) startAsyncLicenseScan();
                 }
             } else if (m.id == zd::extensions::HexViewer::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_hx");
                 if (ImGui::SmallButton("Open##ext_open_hx")) showHexModal_ = true;
             } else if (m.id == zd::extensions::ScratchpadManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_sp");
                 if (ImGui::SmallButton("Open##ext_open_sp")) showScratchpadModal_ = true;
             } else if (m.id == zd::extensions::BreadcrumbsExtension::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_bc");
                 if (ImGui::SmallButton("Open##ext_open_bc")) showBreadcrumbsModal_ = true;
             } else if (m.id == zd::extensions::RegexLab::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_rx");
                 if (ImGui::SmallButton("Open##ext_open_rx")) showRegexLabModal_ = true;
             } else if (m.id == zd::extensions::LayoutPresetManager::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_ly");
                 if (ImGui::SmallButton("Open##ext_open_ly")) showLayoutsModal_ = true;
             } else if (m.id == zd::extensions::FileTimeline::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_tl");
                 if (ImGui::SmallButton("Open##ext_open_tl")) {
                     showTimelineModal_ = true;
                     startAsyncTimelineLoad();
                 }
             } else if (m.id == zd::extensions::PackageBridge::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_pk");
                 if (ImGui::SmallButton("Open##ext_open_pk")) {
                     pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
                     showPkgModal_ = true;
                 }
             } else if (m.id == zd::extensions::TestFrameworkAdapter::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_ta");
                 if (ImGui::SmallButton("Open##ext_open_ta")) {
                     showTestAdaptersModal_ = true;
                     if (discoveredTests_.empty() && !pendingTestDiscovery_.has_value()) startAsyncTestDiscovery();
                 }
             } else if (m.id == zd::extensions::CompilerExplorerBridge::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_ce");
                 if (ImGui::SmallButton("Open##ext_open_ce")) showExplorerModal_ = true;
             } else if (m.id == zd::extensions::CrashDumpAnalyzer::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_cd");
                 if (ImGui::SmallButton("Open##ext_open_cd")) showCrashDumpModal_ = true;
             } else if (m.id == zd::extensions::DocGenerator::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_dg");
                 if (ImGui::SmallButton("Open##ext_open_dg")) showDocGenModal_ = true;
             } else if (m.id == zd::extensions::TelemetryStrip::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_tm");
                 if (ImGui::SmallButton("Open##ext_open_tm")) showTelemetryModal_ = true;
             } else if (m.id == zd::extensions::BinarySizeAnalyzer::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_bl");
                 if (ImGui::SmallButton("Open##ext_open_bl")) showBloatModal_ = true;
             } else if (m.id == zd::extensions::FormatStudio::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_fs");
                 if (ImGui::SmallButton("Open##ext_open_fs")) showFormatStudioModal_ = true;
             } else if (m.id == zd::extensions::CMakeGraphInspector::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_cg");
                 if (ImGui::SmallButton("Open##ext_open_cg")) {
                     cmakeGraphReport_ = cmakeGraph_.inspectFile(workspaceRoot_ / "CMakeLists.txt", opCoordinator_, &pulse_);
                     showCMakeGraphModal_ = true;
                 }
             } else if (m.id == zd::extensions::ClipboardRing::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_cr");
                 if (ImGui::SmallButton("Open##ext_open_cr")) showClipboardRingModal_ = true;
             } else if (m.id == zd::extensions::ProjectHealthAudit::kExtensionId && en) {
-                ImGui::SameLine();
+                wrapBeforeButton("Open##ext_open_ha");
                 if (ImGui::SmallButton("Open##ext_open_ha")) showHealthAuditModal_ = true;
             }
         }
+        }
+        endHiddenScroll();
         ImGui::Separator();
-        ImGui::TextDisabled("WASM (Extism): %s  |  %zu discovered",
-                            zd::extensions::WasmExtensionHost::isExtismEnabled() ? "enabled" : "off (-DZD_ENABLE_EXTISM=ON)",
+        ImGui::TextDisabled("WASM (Extism): %s  |  %zu found",
+                            zd::extensions::WasmExtensionHost::isExtismEnabled() ? "on" : "off",
                             discoveredWasmPlugins_.size());
         for (const auto& wp : discoveredWasmPlugins_) {
             ImGui::BulletText("%s (%s, %zu B)", wp.id.c_str(),
-                              wp.validWasmHeader ? "valid wasm" : "bad header",
+                              wp.validWasmHeader ? "valid wasm" : "bad hdr",
                               wp.sizeBytes);
+        }
+        ImGui::TextDisabled("Lua 5.4: %s  |  %zu found",
+                            zd::ext::LuaPluginHost::isLuaEnabled() ? "on" : "off",
+                            discoveredLuaPlugins_.size());
+        for (const auto& lp : discoveredLuaPlugins_) {
+            ImGui::BulletText("%s.lua", lp.id.c_str());
         }
     }
 
@@ -4930,14 +4975,29 @@ void IdeShell::renderSidebarExtensions() {
         }
     }
 
-    // Visual Conflict Graph (blueprint grid, corner filigree, curved Bezier edges, pulsing halos)
+    // Visual Conflict Graph (blueprint grid, corner filigree, curved Bezier edges, compact filter for 30+ nodes)
     if (!lastPlan_.nodes.empty() && ImGui::CollapsingHeader("Conflict Graph", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const ImVec2 canvasSize(std::max(180.0f, ImGui::GetContentRegionAvail().x), 196.0f);
+        ImGui::Checkbox("Active Deps/Conflicts Only", &graphCompactMode_);
+        std::vector<const zd::extensions::GraphNode*> drawNodes;
+        std::unordered_map<std::string, bool> connected;
+        for (const auto& e : lastPlan_.edges) {
+            connected[e.from] = true;
+            connected[e.to] = true;
+        }
+        for (const auto& nd : lastPlan_.nodes) {
+            if (!graphCompactMode_ || nd.hasConflict || connected[nd.id] || nd.kind == "compiler" || nd.kind == "sdk") {
+                drawNodes.push_back(&nd);
+            }
+        }
+        if (drawNodes.empty()) {
+            for (const auto& nd : lastPlan_.nodes) drawNodes.push_back(&nd);
+        }
+
+        const ImVec2 canvasSize(std::max(180.0f, ImGui::GetContentRegionAvail().x), 240.0f);
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const ImVec2 canvasEnd(origin.x + canvasSize.x, origin.y + canvasSize.y);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled(origin, canvasEnd, palette::kAbyss, 6.0f);
-        // Subtle blueprint grid
         for (float gx = 18.0f; gx < canvasSize.x; gx += 18.0f) {
             dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, canvasEnd.y), IM_COL32(255, 255, 255, 8));
         }
@@ -4950,14 +5010,14 @@ void IdeShell::renderSidebarExtensions() {
                            lastPlan_.valid ? IM_COL32(86, 214, 138, 120) : IM_COL32(240, 74, 92, 160), 10.0f, 1.2f);
 
         std::unordered_map<std::string, ImVec2> pos;
-        const std::size_t n = lastPlan_.nodes.size();
+        const std::size_t n = drawNodes.size();
         const float cx = origin.x + canvasSize.x * 0.5f;
         const float cy = origin.y + canvasSize.y * 0.5f;
-        const float rx = canvasSize.x * 0.35f;
-        const float ry = canvasSize.y * 0.33f;
+        const float rx = canvasSize.x * 0.36f;
+        const float ry = canvasSize.y * 0.36f;
         for (std::size_t i = 0; i < n; ++i) {
             const float ang = -1.570796f + (6.2831853f * static_cast<float>(i)) / static_cast<float>(std::max<std::size_t>(1, n));
-            pos[lastPlan_.nodes[i].id] = ImVec2(cx + std::cos(ang) * rx, cy + std::sin(ang) * ry);
+            pos[drawNodes[i]->id] = ImVec2(cx + std::cos(ang) * rx, cy + std::sin(ang) * ry);
         }
         for (const auto& e : lastPlan_.edges) {
             auto itA = pos.find(e.from);
@@ -4973,7 +5033,10 @@ void IdeShell::renderSidebarExtensions() {
             }
             dl->AddBezierQuadratic(a, mid, b, ec, e.conflict ? 2.1f : 1.15f);
         }
-        for (const auto& nd : lastPlan_.nodes) {
+        const bool crowded = (n > 18);
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        for (const auto* ndp : drawNodes) {
+            const auto& nd = *ndp;
             const ImVec2 p = pos[nd.id];
             ImU32 rim = palette::kIceBlue;
             if (nd.kind == "compiler") rim = palette::kGold;
@@ -4984,20 +5047,22 @@ void IdeShell::renderSidebarExtensions() {
             if (nd.hasConflict) {
                 drawStatusDot(dl, p, 7.5f, palette::kCrimsonHot, true);
             }
-            dl->AddCircleFilled(p, 7.0f, nd.hasConflict ? palette::kCrimsonDeep : palette::kRaised, 16);
-            dl->AddCircle(p, 7.0f, rim, 16, nd.hasConflict ? 2.0f : 1.4f);
+            dl->AddCircleFilled(p, crowded ? 5.5f : 7.0f, nd.hasConflict ? palette::kCrimsonDeep : palette::kRaised, 16);
+            dl->AddCircle(p, crowded ? 5.5f : 7.0f, rim, 16, nd.hasConflict ? 2.0f : 1.4f);
 
-            std::string shortLbl = nd.id;
-            const auto dot = shortLbl.rfind('.');
-            if (dot != std::string::npos) shortLbl = shortLbl.substr(dot + 1);
-            if (shortLbl.size() > 11) shortLbl.resize(11);
-            const ImVec2 ts = ImGui::CalcTextSize(shortLbl.c_str());
-            dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y + 9.0f), nd.hasConflict ? palette::kIvory : palette::kBone, shortLbl.c_str());
-
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
             const float dx = mouse.x - p.x;
             const float dy = mouse.y - p.y;
-            if ((dx * dx + dy * dy) <= 121.0f && ImGui::IsWindowHovered()) {
+            const bool hov = ((dx * dx + dy * dy) <= 121.0f) && ImGui::IsWindowHovered();
+            if (!crowded || nd.hasConflict || hov) {
+                std::string shortLbl = nd.id;
+                const auto dot = shortLbl.rfind('.');
+                if (dot != std::string::npos) shortLbl = shortLbl.substr(dot + 1);
+                if (shortLbl.size() > 10) shortLbl.resize(10);
+                const ImVec2 ts = ImGui::CalcTextSize(shortLbl.c_str());
+                dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y + (crowded ? 7.0f : 9.0f)),
+                            (nd.hasConflict || hov) ? palette::kIvory : palette::kBone, shortLbl.c_str());
+            }
+            if (hov) {
                 int edgeCount = 0;
                 for (const auto& e : lastPlan_.edges) {
                     if (e.from == nd.id || e.to == nd.id) ++edgeCount;
@@ -5008,7 +5073,7 @@ void IdeShell::renderSidebarExtensions() {
             }
         }
         ImGui::Dummy(canvasSize);
-        ImGui::TextDisabled("Legend:  Ext (blue)  •  Compiler (gold)  •  SDK (cyan)  •  Conflict (crimson)");
+        ImGui::TextDisabled("Showing %zu/%zu nodes  •  Hover node for details", n, lastPlan_.nodes.size());
     }
 }
 

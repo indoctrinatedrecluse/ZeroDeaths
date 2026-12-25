@@ -12,6 +12,7 @@
 #include "debug/dap_client.hpp"
 #include "diff/diff_engine.hpp"
 #include "events/event_hub.hpp"
+#include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
@@ -360,6 +361,10 @@ class IdeShell {
     zd::extensions::ClipboardRing clipboardRing_;
     zd::extensions::ProjectHealthAudit healthAudit_;
     zd::extensions::WasmExtensionHost wasmHost_;
+    char extFilterBuf_[128]{};
+    int extKindFilter_ = 0; // 0=All, 1=Feature/UI, 2=Tool/Build, 3=Analyzer, 4=Core/SDK
+    bool graphCompactMode_ = true;
+    std::vector<zd::ext::LuaScriptManifest> discoveredLuaPlugins_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
     bool showBookmarksModal_ = false;

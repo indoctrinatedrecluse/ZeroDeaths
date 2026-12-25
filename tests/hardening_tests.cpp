@@ -53,13 +53,18 @@ void testConcurrentDiagnosticsAndMcp() {
     }
 
     std::size_t reads = 0;
+    std::atomic<bool> readerStarted{false};
     std::thread reader([&]() {
-        while (!done.load()) {
+        readerStarted = true;
+        do {
             auto snap = cmake.diagnostics();
             (void)snap.size();
             ++reads;
-        }
+        } while (!done.load());
     });
+    while (!readerStarted.load()) {
+        std::this_thread::yield();
+    }
 
     for (auto& t : threads) {
         t.join();

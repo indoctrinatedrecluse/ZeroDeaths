@@ -122,6 +122,10 @@ This file tracks milestone progress, pinned component versions, verification det
   - **CMake Target & Link Inspector** (`zd.build.graph`, `src/extensions/cmake_graph.{hpp,cpp}`, `extensions/zd.cmake_graph/manifest.json`): parses `CMakeLists.txt` targets, link edges, and subdirectories (`deferred: true` on `zd.build.cmake`).
   - **Clipboard Ring & Paste History** (`zd.ui.clipboard_ring`, `src/extensions/clipboard_ring.{hpp,cpp}`, `extensions/zd.clipboard_ring/manifest.json`): deduplicated 30-slot clipboard history with pinning and search.
   - **Project Health & Audit Dashboard** (`zd.ui.health_audit`, `src/extensions/project_health.{hpp,cpp}`, `extensions/zd.health_audit/manifest.json`): aggregates Foundry/Resolve, Pulse, build, toolchain, TODO, include guard, and SPDX signals into a 0–100 A–F score.
+- **Sample External Plugins & Extensions Panel Polish:**
+  - Added valid WebAssembly v1 sample plugin [`plugins/hello_zd.wasm`](plugins/hello_zd.wasm) (custom `zd.meta` section) and Lua 5.4 sample plugin [`plugins/hello_zd.lua`](plugins/hello_zd.lua) ([`plugins/README.md`](plugins/README.md)), discovered automatically alongside the built-in extensions.
+  - Upgraded the Foundry & Resolve sidebar with live text & kind filters (`All` / `UI` / `Tool` / `Anlz` / `Core`), hidden-scroll extension list, wrapping `Open` buttons, Lua plugin status, and a compact `Active Deps/Conflicts Only` Conflict Graph mode with crowd-aware labels.
+  - Live `zd-resolve.exe` (`petgraph` + `resolvo`) verified directly against all 26 on-disk `extensions/*/manifest.json` files (`plan-26`, `valid: true`, 0 conflicts, 0 cycles).
 
 ---
 
