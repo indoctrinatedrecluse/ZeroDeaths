@@ -70,4 +70,17 @@ void renderKeycapChip(const char* text, bool sameLineAfter = false);
 /// Renders a dark translucent backdrop dim behind floating modals.
 void drawModalBackdrop(float alpha = 0.52f);
 
+/// Places the next widget on the same line only if `nextItemWidth` fits within
+/// `ImGui::GetContentRegionAvail().x`; otherwise wraps cleanly to the next line.
+void wrapSameLine(float nextItemWidth, float spacing = -1.0f);
+
+/// Convenience wrapper for text buttons/pills that auto-wraps neatly inside narrow panes.
+void wrapBeforeButton(const char* label, float spacing = -1.0f);
+
+/// Opens a scrollable child region with zero visible scrollbar width (mouse-wheel still scrolls).
+bool beginHiddenScroll(const char* id, ImVec2 size = ImVec2(0.0f, 0.0f), bool border = false, ImGuiWindowFlags flags = 0);
+
+/// Closes a region opened by `beginHiddenScroll`.
+void endHiddenScroll();
+
 } // namespace zd::ui

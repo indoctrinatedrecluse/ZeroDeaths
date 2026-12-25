@@ -141,24 +141,27 @@ void drawStatusDot(ImDrawList* dl, ImVec2 center, float radius, ImU32 col, bool 
 
 void drawBadgePill(ImDrawList* dl, ImVec2 center, const char* text, ImU32 bgCol, ImU32 fgCol) {
     const ImVec2 ts = ImGui::CalcTextSize(text);
-    const float pw = std::max(14.0f, ts.x + 7.0f);
-    const float ph = 13.0f;
+    const float pw = std::max(ts.y + 2.0f, ts.x + 8.0f);
+    const float ph = ts.y + 2.0f;
     const ImVec2 a(center.x - pw * 0.5f, center.y - ph * 0.5f);
     const ImVec2 b(center.x + pw * 0.5f, center.y + ph * 0.5f);
     dl->AddRectFilled(a, b, bgCol, ph * 0.5f);
-    dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f - 0.5f), fgCol, text);
+    dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), fgCol, text);
 }
 
 void drawPanelHeader(const char* title, const char* rightHint, ImU32 accent) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 sp = ImGui::GetCursorScreenPos();
     const float availW = ImGui::GetContentRegionAvail().x;
-    drawStatusDot(dl, ImVec2(sp.x + 5.0f, sp.y + 8.5f), 2.8f, accent, false);
+    const float lh = ImGui::GetTextLineHeight();
+    drawStatusDot(dl, ImVec2(sp.x + 5.0f, sp.y + lh * 0.5f), 2.8f, accent, false);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f);
     ImGui::TextColored(palette::ivoryVec(), "%s", title);
     if (rightHint && rightHint[0] != '\0') {
         const float rw = ImGui::CalcTextSize(rightHint).x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, availW - rw));
+        if (ImGui::GetContentRegionAvail().x > rw + 10.0f) {
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, availW - rw));
+        }
         ImGui::TextDisabled("%s", rightHint);
     }
     const ImVec2 endSp = ImGui::GetCursorScreenPos();
@@ -186,6 +189,35 @@ void drawModalBackdrop(float alpha) {
     const auto a = static_cast<ImU32>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
     bg->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
                       IM_COL32(4, 6, 10, a));
+}
+
+void wrapSameLine(float nextItemWidth, float spacing) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float sp = (spacing < 0.0f) ? st.ItemSpacing.x : spacing;
+    const float rightLimit = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    const float lastEnd = ImGui::GetItemRectMax().x;
+    if (lastEnd + sp + nextItemWidth <= rightLimit) {
+        ImGui::SameLine(0.0f, sp);
+    }
+}
+
+void wrapBeforeButton(const char* label, float spacing) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const char* hash = label;
+    while (*hash && !(hash[0] == '#' && hash[1] == '#')) ++hash;
+    const ImVec2 ts = ImGui::CalcTextSize(label, hash);
+    const float bw = ts.x + st.FramePadding.x * 2.0f + 4.0f;
+    wrapSameLine(bw, spacing);
+}
+
+bool beginHiddenScroll(const char* id, ImVec2 size, bool border, ImGuiWindowFlags flags) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 0.0f);
+    return ImGui::BeginChild(id, size, border ? ImGuiChildFlags_Borders : ImGuiChildFlags_None, flags);
+}
+
+void endHiddenScroll() {
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
 }
 
 } // namespace zd::ui

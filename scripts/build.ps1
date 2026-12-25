@@ -66,7 +66,11 @@ if (Test-Path $pyRoot) {
 }
 $env:PATH = (@($pyCoreDir, $llvmBin, $localBin, $machinePath, $userPath) | Where-Object { $_ }) -join ";"
 
-$configureArgs = "cmake --preset $preset -DZD_ENABLE_TERMINAL=OFF"
+$configureArgs = "cmake --preset $preset -DZD_ENABLE_TERMINAL=OFF" +
+                 " -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON" +
+                 " -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON" +
+                 " -DCMAKE_DISABLE_FIND_PACKAGE_PCRE=ON" +
+                 " -DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=ON"
 $vcpkgInstalled = Join-Path $buildDir "vcpkg_installed"
 if (Test-Path $vcpkgInstalled) {
     $configureArgs += " -DVCPKG_MANIFEST_INSTALL=OFF"

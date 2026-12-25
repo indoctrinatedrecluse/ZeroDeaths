@@ -210,14 +210,20 @@ class IdeShell {
     zd::ai::AcpSessionManager& acp_;
     zd::ext::PluginRegistry& plugins_;
 
-    // Layout state
-    static constexpr float kTitleBarH = 38.0f;
-    static constexpr float kRailW = 48.0f;
-    static constexpr float kStatusBarH = 26.0f;
+    // Layout state (pane resizes strictly capped to ±30% of original defaults)
+    static constexpr float kTitleBarH = 44.0f;
+    static constexpr float kRailW = 50.0f;
+    static constexpr float kStatusBarH = 30.0f;
+    static constexpr float kDefaultSidebarW = 285.0f;
+    static constexpr float kMinSidebarW = kDefaultSidebarW * 0.70f;
+    static constexpr float kMaxSidebarW = kDefaultSidebarW * 1.30f;
+    static constexpr float kDefaultBottomH = 215.0f;
+    static constexpr float kMinBottomH = kDefaultBottomH * 0.70f;
+    static constexpr float kMaxBottomH = kDefaultBottomH * 1.30f;
     bool sidebarOpen_ = true;
-    bool bottomOpen_ = true;
-    float sidebarW_ = 285.0f;
-    float bottomH_ = 215.0f;
+    bool bottomOpen_ = false;
+    float sidebarW_ = kDefaultSidebarW;
+    float bottomH_ = kDefaultBottomH;
     SidebarView activeSidebar_ = SidebarView::Explorer;
     BottomTab activeBottom_ = BottomTab::Terminal;
     ShellRect centerRect_{};

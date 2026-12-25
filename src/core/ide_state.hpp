@@ -14,7 +14,7 @@ namespace zd::core {
 /// Persistent per-workspace IDE state saved under `<workspace>/.zerodeaths/state.json`.
 struct IdeWorkspaceState {
     bool sidebarOpen = true;
-    bool bottomOpen = true;
+    bool bottomOpen = false;
     float sidebarWidth = 285.0f;
     float bottomHeight = 215.0f;
     int activeSidebar = 0;

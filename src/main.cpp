@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
     }
 
     zd::ui::applyZeroDeathsTheme();
+    io.FontGlobalScale = 1.20f;
 
     zd::ui::WelcomeScreen welcome;
     if (const auto logoPath = findIconFile(exeDir, "zerodeaths.png"); !logoPath.empty()) {
