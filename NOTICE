@@ -23,6 +23,7 @@ Companion AI sidecar (`sidecar/zd-ai/`, Apache-2.0):
 
 Conflict resolution sidecar (`sidecar/zd-resolve/`, Apache-2.0):
 - petgraph (https://github.com/petgraph/petgraph) — MIT OR Apache-2.0
+- resolvo (https://github.com/prefix-dev/resolvo) — BSD-3-Clause
 
 Optional external CLI tools (invoked out-of-process, never statically linked):
 - LLVM (clangd, clang-format, clang-tidy, lldb-dap, libFuzzer) — Apache-2.0 WITH LLVM-exception

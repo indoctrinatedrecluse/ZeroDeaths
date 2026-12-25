@@ -172,6 +172,8 @@ public:
 | [`agentclientprotocol/rust-sdk`](https://github.com/agentclientprotocol/rust-sdk) | Apache-2.0 | Embedded in `zd-ai` sidecar |
 | [`modelcontextprotocol/rust-sdk`](https://github.com/modelcontextprotocol/rust-sdk) | Apache-2.0 | Embedded in `zd-ai` sidecar |
 | [`jeremychone/rust-genai`](https://github.com/jeremychone/rust-genai) | MIT / Apache-2.0 | Embedded in `zd-ai` sidecar |
+| [`petgraph-rs/petgraph`](https://github.com/petgraph/petgraph) | MIT / Apache-2.0 | Embedded in `zd-resolve` sidecar |
+| [`prefix-dev/resolvo`](https://github.com/prefix-dev/resolvo) | BSD-3-Clause | Embedded in `zd-resolve` sidecar |
 | [`llvm/llvm-project`](https://github.com/llvm/llvm-project) (`clangd`, Clang Tools, `lldb-dap`, `libFuzzer`) | Apache-2.0 WITH LLVM-exception | External toolchain binaries |
 | [`ninja-build/ninja`](https://github.com/ninja-build/ninja) | Apache-2.0 | External build runner |
 | [`jj-vcs/jj`](https://github.com/jj-vcs/jj) | Apache-2.0 | Out-of-process VCS sidecar |
@@ -258,7 +260,9 @@ ZeroDeaths/
 │   ├── ui/             # Frameless skull-and-bones IdeShell, icons, theme, welcome & panels
 │   ├── vcs/            # Colocated Jujutsu (jj) + Git workspace manager
 │   └── main.cpp        # Host entrypoint, Ned embedding, gutter callbacks & command registration
-├── sidecar/zd-ai/      # Rust AI sidecar (agent-client-protocol, rmcp, genai)
+├── sidecar/
+│   ├── zd-ai/          # Rust AI sidecar (agent-client-protocol, rmcp, genai)
+│   └── zd-resolve/     # Rust conflict resolution sidecar (petgraph, resolvo)
 ├── cmake/              # Zero-patch Ned branding & CPack packaging rules
 ├── resources/          # Skull icon set (.ico/.png/.svg) & Windows VERSIONINFO template
 ├── scripts/            # Build, packaging & live verification scripts

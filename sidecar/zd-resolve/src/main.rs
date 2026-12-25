@@ -9,6 +9,8 @@
 // Reads a ResolverRequest JSON object from stdin and writes an immutable
 // ResolutionPlan JSON object to stdout (diagnostics strictly to stderr).
 
+mod sat_solver;
+
 use petgraph::algo::{tarjan_scc, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
 use serde::{Deserialize, Serialize};
@@ -465,6 +467,27 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
         }
     }
 
+    // 6. Run real CDCL SAT solver via `resolvo` for combined version satisfiability
+    if let Err(explanation) = sat_solver::check_satisfiability(req) {
+        let compact = explanation
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        conflicts.push(ConflictItem {
+            kind: "sat_conflict".into(),
+            severity: "warning".into(),
+            summary: format!("SAT solver explanation: {compact}"),
+            involved_ids: vec![],
+            suggested_actions: vec![
+                "Isolate conflicting SDK/compiler versions into separate profiles".into(),
+                "Relax incompatible extension version constraints".into(),
+            ],
+        });
+    }
+
     let mut nodes: Vec<GraphNode> = node_kinds
         .into_iter()
         .map(|(id, kind)| GraphNode {
@@ -644,5 +667,41 @@ mod tests {
         let plan = solve(&req);
         assert!(plan.valid);
         assert!(plan.conflicts.is_empty());
+    }
+
+    #[test]
+    fn resolvo_catches_incompatible_sdk_version_range() {
+        let req = ResolverRequest {
+            extensions: vec![
+                ExtInput {
+                    id: "ext.modern".into(),
+                    requires_sdks: vec![ReqItem {
+                        id: "Windows SDK".into(),
+                        constraint: ">= 10.0.26100".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ExtInput {
+                    id: "ext.legacy".into(),
+                    requires_sdks: vec![ReqItem {
+                        id: "Windows SDK".into(),
+                        constraint: "<= 10.0.22621".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            toolchains: vec![ToolchainInput {
+                id: "msvc-19.52".into(),
+                family: "msvc".into(),
+                version: "19.52.37025".into(),
+                sdk_name: "Windows SDK".into(),
+                sdk_version: "10.0.26100.0".into(),
+                complete: true,
+            }],
+        };
+        let err = sat_solver::check_satisfiability(&req);
+        assert!(err.is_err(), "expected resolvo SAT solver to report SDK conflict");
     }
 }

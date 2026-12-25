@@ -79,6 +79,11 @@ This file tracks milestone progress, pinned component versions, verification det
 - **Unified Diagnostics**: Bottom `Problems` tab and status bar `E:/W:` counts merge `[build]`, `[clangd]`, and `[tidy]` diagnostics with click-to-jump.
 - **VCS & Quality UI**: Commit / `jj describe` / `New Change` / Revert (with pre-revert WAL backup), interactive 3-way merge buttons (`Accept Ours / Theirs / Base / Both`), structured CTest pass/fail explorer with auto-parsed sanitizer output, `clang-format` (atomic save + reload), `clang-tidy`, `ast-grep` atomic rewrite, and AST Diff summary bar.
 
+- **Pulse, Foundry & Resolve (`sidecar/zd-resolve/`):**
+  - **Pulse** (`src/events/event_hub.{hpp,cpp}`): unified event envelope, dedup w/ severity escalation, causal root-cause grouping, explicit actions (`inspect_extensions`, `inspect_toolchain`, `retry_configure`), and persistent `.zerodeaths/events.jsonl` journal.
+  - **Foundry** (`src/toolchains/inventory.{hpp,cpp}`, `src/extensions/extension_manager.{hpp,cpp}`): capability-based MSVC/Clang/GCC/Windows SDK/`vcpkg`/`conan` inventory and manifest-driven extension lifecycle.
+  - **Resolve** (`sidecar/zd-resolve/`, `src/resolver/operation_coordinator.{hpp,cpp}`): Rust sidecar combining `petgraph` `0.8.3` (Tarjan SCC cycle detection & DAG activation ordering) with `resolvo` `0.13.3` (CDCL SAT solver for version compatibility explanations), target/file ownership collision analysis, interactive ImGui visual conflict graph w/ tooltips, and native bounded resource leases.
+
 ---
 
 ## Release Packaging, CI & Cross-Platform Readiness

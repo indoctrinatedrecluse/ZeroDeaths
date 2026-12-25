@@ -3230,6 +3230,19 @@ void IdeShell::renderSidebarExtensions() {
             if (dot != std::string::npos) shortLbl = shortLbl.substr(dot + 1);
             if (shortLbl.size() > 10) shortLbl.resize(10);
             dl->AddText(ImVec2(p.x - 18.0f, p.y + 8.0f), kBone, shortLbl.c_str());
+
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const float dx = mouse.x - p.x;
+            const float dy = mouse.y - p.y;
+            if ((dx * dx + dy * dy) <= 100.0f && ImGui::IsWindowHovered()) {
+                int edgeCount = 0;
+                for (const auto& e : lastPlan_.edges) {
+                    if (e.from == nd.id || e.to == nd.id) ++edgeCount;
+                }
+                ImGui::SetTooltip("%s\nKind: %s\nStatus: %s\nEdges: %d",
+                                  nd.id.c_str(), nd.kind.c_str(),
+                                  nd.hasConflict ? "CONFLICT" : "ok", edgeCount);
+            }
         }
         ImGui::Dummy(canvasSize);
     }
@@ -3260,9 +3273,8 @@ void IdeShell::renderBottomNotifications() {
         if (list.empty()) {
             ImGui::TextDisabled("No notifications recorded.");
         }
-        for (int i = static_cast<int>(list.size()) - 1; i >= 0; --i) {
-            const auto& ev = list[static_cast<std::size_t>(i)];
-            if (pulseCategoryFilter_ >= 0 && static_cast<int>(ev.category) != pulseCategoryFilter_) continue;
+        auto drawEventRow = [&](const zd::events::PulseEvent& ev, bool indented) {
+            if (indented) ImGui::Indent(18.0f);
             ImVec4 col(0.918f, 0.894f, 0.843f, 1.0f);
             if (ev.severity == zd::events::EventSeverity::Success) col = ImVec4(0.37f, 0.85f, 0.51f, 1.0f);
             else if (ev.severity == zd::events::EventSeverity::Warning) col = ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
@@ -3282,11 +3294,43 @@ void IdeShell::renderBottomNotifications() {
                     openFileAtLocation(ev.resourceFile, std::max(1, ev.resourceLine), 1);
                 }
             }
+            for (const auto& act : ev.actions) {
+                ImGui::SameLine();
+                if (act == "inspect_extensions" && ImGui::SmallButton(("Resolve##pa_ext_" + ev.id).c_str())) {
+                    selectSidebar(SidebarView::Extensions);
+                } else if (act == "retry_configure" && ImGui::SmallButton(("Retry Cfg##pa_cfg_" + ev.id).c_str())) {
+                    triggerConfigure();
+                } else if (act == "inspect_toolchain" && ImGui::SmallButton(("Toolchains##pa_tc_" + ev.id).c_str())) {
+                    selectSidebar(SidebarView::Extensions);
+                }
+            }
             if (!ev.acknowledged) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton(("Ack##pa_" + ev.id).c_str())) {
                     pulse_.acknowledge(ev.id);
                 }
+            }
+            if (indented) ImGui::Unindent(18.0f);
+        };
+
+        for (int i = static_cast<int>(list.size()) - 1; i >= 0; --i) {
+            const auto& ev = list[static_cast<std::size_t>(i)];
+            if (!ev.parentEventId.empty()) continue; // rendered under root cause
+            if (pulseCategoryFilter_ >= 0 && static_cast<int>(ev.category) != pulseCategoryFilter_) continue;
+
+            const auto children = pulse_.consequencesOf(ev.id);
+            if (!children.empty()) {
+                const std::string hdr = ev.title + " (" + std::to_string(children.size()) +
+                                        " consequence(s))##inc_" + ev.id;
+                if (ImGui::TreeNodeEx(hdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                    drawEventRow(ev, false);
+                    for (const auto& ch : children) {
+                        drawEventRow(ch, true);
+                    }
+                    ImGui::TreePop();
+                }
+            } else {
+                drawEventRow(ev, false);
             }
         }
     }
