@@ -3,11 +3,43 @@
 
 #include "ai/acp_session.hpp"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace zd::ai {
 
 namespace {
 
 using json = nlohmann::json;
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string& input) {
+    if (input.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), out.data(), needed);
+    return out;
+}
+
+std::wstring buildCmdLine(const std::string& exe, const std::vector<std::string>& args) {
+    auto quote = [](const std::string& s) {
+        std::wstring w = utf8ToWide(s);
+        if (!w.empty() && w.find_first_of(L" \t\"") == std::wstring::npos) return w;
+        return L"\"" + w + L"\"";
+    };
+    std::wstring out = quote(exe);
+    for (const auto& a : args) {
+        out.push_back(L' ');
+        out += quote(a);
+    }
+    return out;
+}
+#endif
 
 } // namespace
 
@@ -56,6 +88,139 @@ bool AcpSessionManager::resolveApproval(std::uint64_t approvalId, bool approve) 
     return false;
 }
 
+void AcpSessionManager::setMessageCallback(MessageCallback cb) {
+    std::lock_guard<std::mutex> lock(transportMutex_);
+    onMessage_ = std::move(cb);
+}
+
+bool AcpSessionManager::launchAgentProcess(const std::string& executable,
+                                           const std::vector<std::string>& args,
+                                           const std::filesystem::path& workingDirectory) {
+    stopAgentProcess();
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE outRead = nullptr, outWrite = nullptr;
+    HANDLE inRead = nullptr, inWrite = nullptr;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&inRead, &inWrite, &sa, 0)) {
+        if (outRead) CloseHandle(outRead);
+        if (outWrite) CloseHandle(outWrite);
+        if (inRead) CloseHandle(inRead);
+        if (inWrite) CloseHandle(inWrite);
+        lastAgentError_ = "Failed to create stdio pipes for ACP agent";
+        return false;
+    }
+
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = inRead;
+    si.hStdOutput = outWrite;
+    si.hStdError = outWrite;
+
+    PROCESS_INFORMATION pi{};
+    std::wstring cmd = buildCmdLine(executable, args);
+    std::wstring cwd = workingDirectory.empty() ? std::wstring{} : workingDirectory.wstring();
+
+    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                                   nullptr, cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
+    CloseHandle(outWrite);
+    CloseHandle(inRead);
+
+    if (!ok) {
+        const DWORD err = GetLastError();
+        CloseHandle(outRead);
+        CloseHandle(inWrite);
+        lastAgentError_ = "Failed to launch ACP agent '" + executable + "' (error " + std::to_string(err) + ")";
+        return false;
+    }
+
+    processHandle_ = pi.hProcess;
+    threadHandle_ = pi.hThread;
+    stdinWrite_ = inWrite;
+    stdoutRead_ = outRead;
+    agentRunning_ = true;
+    lastAgentError_.clear();
+    readerThread_ = std::thread([this]() { agentReaderLoop(); });
+    return true;
+#else
+    (void)executable;
+    (void)args;
+    (void)workingDirectory;
+    lastAgentError_ = "POSIX ACP stdio transport pending Linux/macOS pass";
+    return false;
+#endif
+}
+
+bool AcpSessionManager::sendNdjson(const json& payload) {
+    if (!agentRunning_.load()) {
+        return false;
+    }
+    const std::string line = encodeNdjsonMessage(payload);
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(transportMutex_);
+    if (!stdinWrite_) {
+        return false;
+    }
+    DWORD written = 0;
+    return WriteFile(static_cast<HANDLE>(stdinWrite_), line.data(),
+                     static_cast<DWORD>(line.size()), &written, nullptr) != FALSE;
+#else
+    (void)line;
+    return false;
+#endif
+}
+
+void AcpSessionManager::agentReaderLoop() {
+#ifdef _WIN32
+    std::string buf;
+    char chunk[4096];
+    DWORD n = 0;
+    while (agentRunning_.load() && stdoutRead_ &&
+           ReadFile(static_cast<HANDLE>(stdoutRead_), chunk, sizeof(chunk), &n, nullptr) && n > 0) {
+        buf.append(chunk, n);
+        auto msgs = decodeNdjsonStream(buf);
+        MessageCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(transportMutex_);
+            cb = onMessage_;
+        }
+        if (cb) {
+            for (const auto& m : msgs) {
+                cb(m);
+            }
+        }
+    }
+    agentRunning_ = false;
+#endif
+}
+
+void AcpSessionManager::stopAgentProcess() {
+    agentRunning_.store(false);
+#ifdef _WIN32
+    if (processHandle_) {
+        TerminateProcess(static_cast<HANDLE>(processHandle_), 0);
+    }
+    if (readerThread_.joinable()) {
+        readerThread_.join();
+    }
+    std::lock_guard<std::mutex> lock(transportMutex_);
+    if (stdinWrite_) { CloseHandle(static_cast<HANDLE>(stdinWrite_)); stdinWrite_ = nullptr; }
+    if (stdoutRead_) { CloseHandle(static_cast<HANDLE>(stdoutRead_)); stdoutRead_ = nullptr; }
+    if (threadHandle_) { CloseHandle(static_cast<HANDLE>(threadHandle_)); threadHandle_ = nullptr; }
+    if (processHandle_) { CloseHandle(static_cast<HANDLE>(processHandle_)); processHandle_ = nullptr; }
+#else
+    if (readerThread_.joinable()) {
+        readerThread_.join();
+    }
+#endif
+}
+
 std::string AcpSessionManager::encodeNdjsonMessage(const json& payload) {
     return payload.dump() + "\n";
 }
@@ -91,7 +256,7 @@ json AcpSessionManager::buildInitializeRequest(int id) {
         {"method", "initialize"},
         {"params", {
             {"protocolVersion", 1},
-            {"clientInfo", {{"name", "ZeroDeaths"}, {"version", "0.1.0"}}},
+            {"clientInfo", {{"name", "Zero Deaths"}, {"version", "0.1.0"}}},
             {"clientCapabilities", {{"fs", {{"readTextFile", true}, {"writeTextFile", false}}}}},
         }},
     };

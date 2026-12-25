@@ -68,7 +68,11 @@ void QualityIntelPanel::renderAstGrepTab() {
     ImGui::Separator();
     for (std::size_t i = 0; i < astMatches_.size(); ++i) {
         const auto& m = astMatches_[i];
-        ImGui::BulletText("%s:%d:%d  %s", m.file.c_str(), m.line, m.column, m.text.c_str());
+        if (ImGui::Selectable((m.file + ":" + std::to_string(m.line) + ":" +
+                               std::to_string(m.column) + "  " + m.text + "##agm" +
+                               std::to_string(i)).c_str())) {
+            if (onOpenLocation_) onOpenLocation_(m.file, m.line, m.column);
+        }
         if (replaceBuf_[0] != '\0') {
             ImGui::SameLine();
             if (ImGui::SmallButton(("Apply##ag" + std::to_string(i)).c_str())) {
@@ -88,8 +92,18 @@ void QualityIntelPanel::renderScipTab() {
     for (const auto& s : syms) {
         if (ImGui::TreeNode(s.symbol.c_str(), "%s [%s] (%s:%d)",
                             s.displayName.c_str(), s.kind.c_str(), s.file.c_str(), s.line)) {
+            if (!s.file.empty() && ImGui::SmallButton(("Open Definition##" + s.symbol).c_str())) {
+                if (onOpenLocation_) onOpenLocation_(s.file, s.line, s.column);
+            }
             const auto refs = scip_.referencesTo(s.symbol);
             ImGui::Text("References: %zu", refs.size());
+            for (std::size_t ri = 0; ri < refs.size(); ++ri) {
+                const auto& ref = refs[ri];
+                if (ImGui::Selectable(("  " + ref.file + ":" + std::to_string(ref.line) +
+                                       "##ref" + s.symbol + std::to_string(ri)).c_str())) {
+                    if (onOpenLocation_) onOpenLocation_(ref.file, ref.line, ref.column);
+                }
+            }
             const auto deps = scip_.dependenciesOf(s.symbol);
             for (const auto& d : deps) {
                 ImGui::BulletText("-> %s (%s)", d.targetSymbol.c_str(), d.kind.c_str());
@@ -148,9 +162,14 @@ void QualityIntelPanel::renderSanitizersProfilerTab() {
     for (const auto& rep : sanitizerReports_) {
         ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "[%s] %s",
                            rep.sanitizer.c_str(), rep.summary.c_str());
-        for (const auto& f : rep.frames) {
-            ImGui::BulletText("#%d %s  %s:%d:%d",
-                              f.index, f.function.c_str(), f.file.c_str(), f.line, f.column);
+        for (std::size_t fi = 0; fi < rep.frames.size(); ++fi) {
+            const auto& f = rep.frames[fi];
+            const std::string label = "#" + std::to_string(f.index) + " " + f.function +
+                                      "  " + f.file + ":" + std::to_string(f.line) +
+                                      ":" + std::to_string(f.column) + "##sf" + std::to_string(fi);
+            if (ImGui::Selectable(label.c_str())) {
+                if (onOpenLocation_) onOpenLocation_(f.file, f.line, f.column);
+            }
         }
     }
 }

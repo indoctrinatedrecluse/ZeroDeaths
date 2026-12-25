@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ai/acp_session.hpp"
+#include "ai/http_client.hpp"
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
@@ -100,12 +101,35 @@ void testAcpSessionsAndApprovals() {
           "ACP NDJSON framing encodes/decodes both requests");
 }
 
+void testHttpRequestBuilder() {
+    zd::ai::ProviderConfig oa{"ollama", "Ollama", zd::ai::ProviderKind::Ollama,
+                              "http://127.0.0.1:11434/v1", "", "qwen2.5-coder:7b", true, true};
+    std::string url, body;
+    std::vector<std::string> headers;
+    check(zd::ai::AiHttpClient::buildCompletionRequest(oa, "", "hi", url, headers, body),
+          "builds OpenAI/Ollama HTTP request");
+    check(url == "http://127.0.0.1:11434/v1/chat/completions", "OpenAI/Ollama URL matches");
+
+    zd::ai::ProviderConfig gm{"gemini", "Gemini", zd::ai::ProviderKind::Gemini,
+                              "https://generativelanguage.googleapis.com", "GEMINI_API_KEY", "gemini-2.5-pro", false, true};
+    check(zd::ai::AiHttpClient::buildCompletionRequest(gm, "", "hi", url, headers, body),
+          "builds Gemini HTTP request");
+    check(url.find(":generateContent") != std::string::npos, "Gemini URL matches");
+
+    zd::ai::ProviderConfig an{"anthropic", "Anthropic", zd::ai::ProviderKind::AnthropicCompatible,
+                              "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet", false, true};
+    check(zd::ai::AiHttpClient::buildCompletionRequest(an, "", "hi", url, headers, body),
+          "builds Anthropic HTTP request");
+    check(url == "https://api.anthropic.com/v1/messages", "Anthropic URL matches");
+}
+
 } // namespace
 
 int main() {
     std::cout << "-> testModelRouter" << std::endl; testModelRouter();
     std::cout << "-> testMcpRouter" << std::endl; testMcpRouter();
     std::cout << "-> testAcpSessionsAndApprovals" << std::endl; testAcpSessionsAndApprovals();
+    std::cout << "-> testHttpRequestBuilder" << std::endl; testHttpRequestBuilder();
 
     if (gFailures > 0) {
         std::cerr << "\nPhase 4 tests failed: " << gFailures << std::endl;

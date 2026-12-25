@@ -125,6 +125,7 @@ target_include_directories(ned_embed PUBLIC
 # ZeroDeaths core services (no ImGui/OpenGL dependency — unit-testable via CTest)
 add_library(zerodeaths_core STATIC
   src/ai/acp_session.cpp
+  src/ai/http_client.cpp
   src/ai/mcp_router.cpp
   src/ai/model_router.cpp
   src/build/cmake_project_provider.cpp
@@ -145,6 +146,13 @@ target_include_directories(zerodeaths_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${NED_ROOT}/lib" # json.hpp (nlohmann/json, MIT)
 )
+find_package(CURL REQUIRED)
+target_link_libraries(zerodeaths_core PUBLIC
+  CURL::libcurl
+)
+if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "static")
+  target_compile_definitions(zerodeaths_core PUBLIC CURL_STATICLIB)
+endif()
 
 # Windows application icon (custom skull emblem) + VERSIONINFO
 set(ZD_WINDOWS_RESOURCES)

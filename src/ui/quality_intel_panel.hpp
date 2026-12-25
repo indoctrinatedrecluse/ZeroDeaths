@@ -10,6 +10,7 @@
 #include "quality/quality_tools.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,8 @@ namespace zd::ui {
 /// (`SCIP`), test/benchmark dashboards, and sanitizer/Tracy profiler workflows.
 class QualityIntelPanel {
   public:
+    using OpenLocationCallback = std::function<void(const std::filesystem::path& file, int line1, int col1)>;
+
     QualityIntelPanel(zd::intel::AstGrepClient& astGrep,
                       zd::intel::ScipIndex& scip,
                       zd::preservation::PreservationService& preservation,
@@ -26,6 +29,7 @@ class QualityIntelPanel {
 
     void setWorkspaceRoot(const std::filesystem::path& root) { workspaceRoot_ = root; }
     void setTracyCaptureExe(std::filesystem::path exe) { tracyCaptureExe_ = std::move(exe); }
+    void setOnOpenLocation(OpenLocationCallback cb) { onOpenLocation_ = std::move(cb); }
     void render();
 
     bool showPanel = false;
@@ -40,6 +44,7 @@ class QualityIntelPanel {
     zd::intel::ScipIndex& scip_;
     zd::preservation::PreservationService& preservation_;
     zd::process::SessionManager& sessions_;
+    OpenLocationCallback onOpenLocation_;
 
     std::filesystem::path workspaceRoot_;
     std::filesystem::path tracyCaptureExe_;

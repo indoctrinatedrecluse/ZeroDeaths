@@ -5,9 +5,14 @@
 
 #include "json.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace zd::ai {
@@ -52,6 +57,17 @@ class AcpSessionManager {
     bool resolveApproval(std::uint64_t approvalId, bool approve);
     const std::vector<ApprovalRequest>& approvals() const { return approvals_; }
 
+    /// Real async stdio subprocess transport for external ACP-compatible agents.
+    using MessageCallback = std::function<void(const nlohmann::json& message)>;
+    void setMessageCallback(MessageCallback cb);
+    bool launchAgentProcess(const std::string& executable,
+                            const std::vector<std::string>& args,
+                            const std::filesystem::path& workingDirectory);
+    bool sendNdjson(const nlohmann::json& payload);
+    void stopAgentProcess();
+    bool isAgentRunning() const { return agentRunning_.load(); }
+    const std::string& lastAgentError() const { return lastAgentError_; }
+
     static std::string encodeNdjsonMessage(const nlohmann::json& payload);
     static std::vector<nlohmann::json> decodeNdjsonStream(std::string& buffer);
 
@@ -61,10 +77,24 @@ class AcpSessionManager {
                                              const std::string& promptText);
 
   private:
+    void agentReaderLoop();
+
     std::uint64_t nextSessionNum_ = 1;
     std::uint64_t nextApprovalId_ = 1;
     std::vector<AgentSessionInfo> sessions_;
     std::vector<ApprovalRequest> approvals_;
+
+    std::atomic<bool> agentRunning_{false};
+    std::string lastAgentError_;
+    mutable std::mutex transportMutex_;
+    MessageCallback onMessage_;
+#ifdef _WIN32
+    void* processHandle_ = nullptr;
+    void* threadHandle_ = nullptr;
+    void* stdinWrite_ = nullptr;
+    void* stdoutRead_ = nullptr;
+#endif
+    std::thread readerThread_;
 };
 
 const char* approvalStateLabel(ApprovalState state);

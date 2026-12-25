@@ -4,10 +4,13 @@
 #pragma once
 
 #include "ai/acp_session.hpp"
+#include "ai/http_client.hpp"
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
 #include "vcs/workspace_manager.hpp"
 
+#include <future>
+#include <optional>
 #include <string>
 
 namespace zd::ui {
@@ -39,8 +42,11 @@ class AiAgentPanel {
 
     bool preferLocal_ = false;
     char newAgentName_[128] = "agent-worker";
+    char promptBuf_[1024]{};
     char mcpToolName_[128] = "zerodeaths.cmake.targets";
     char mcpArgsBuf_[512] = "{}";
+    std::optional<std::future<zd::ai::HttpResponse>> pendingHttp_;
+    std::string lastHttpOutput_;
     std::string lastMcpOutput_;
     std::string statusMsg_;
 };

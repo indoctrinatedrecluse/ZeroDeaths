@@ -1,9 +1,32 @@
-ZeroDeaths
+Zero Deaths C/C++ IDE
 Copyright 2026 ZeroDeaths Contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes or interoperates with third-party open-source software.
-See THIRD_PARTY_NOTICES.md for the full attribution and license compliance matrix.
+Full license matrix: THIRD_PARTY_NOTICES.md
+Verbatim embedded/linked license texts: THIRD_PARTY_LICENSES.md
 
-Primary embedded/core dependency:
+Embedded / linked upstream components (ZD_ENABLE_TERMINAL=OFF):
 - Ned (https://github.com/nealmick/ned) — MIT License
 - Dear ImGui (https://github.com/ocornut/imgui) — MIT License
+- Tree-sitter + grammars (https://github.com/tree-sitter/tree-sitter) — MIT License
+- libgit2 (https://github.com/libgit2/libgit2) — GPL-2.0 with Linking Exception
+- lsp-framework (https://github.com/leon-bckl/lsp-framework) — MIT License
+- nativefiledialog (https://github.com/mlabbe/nativefiledialog) — Zlib License
+- nlohmann/json (https://github.com/nlohmann/json) — MIT License
+- stb_image.h (https://github.com/nothings/stb) — Public Domain / MIT License
+
+Optional external CLI tools (invoked out-of-process, never statically linked):
+- LLVM (clangd, clang-format, clang-tidy, lldb-dap, libFuzzer) — Apache-2.0 WITH LLVM-exception
+- CMake — BSD-3-Clause
+- Ninja — Apache-2.0
+- Jujutsu (jj) — Apache-2.0
+- diffmantic — MIT License
+- difftastic — MIT License
+- ast-grep — MIT License
+- Tracy Profiler — BSD-3-Clause
+- Semgrep CE — LGPL-2.1 (external CLI only)
+- Doxygen — GPL-2.0 (external CLI only)
+- Sphinx — BSD-2-Clause
+- ccache — GPL-3.0+ (external CLI only; sccache is Apache-2.0)
+- AFL++ — AGPL-3.0-or-later / Apache-2.0 (external Linux/WSL CLI only)

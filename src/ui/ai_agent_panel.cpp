@@ -5,6 +5,8 @@
 
 #include <imgui.h>
 
+#include <chrono>
+
 namespace zd::ui {
 
 AiAgentPanel::AiAgentPanel(zd::ai::ModelRouter& router,
@@ -74,6 +76,37 @@ void AiAgentPanel::renderProvidersTab() {
                         d->providerId.c_str(),
                         d->model.c_str());
         }
+    }
+
+    // Poll async HTTP response without blocking the ImGui frame
+    if (pendingHttp_.has_value() &&
+        pendingHttp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto resp = pendingHttp_->get();
+        pendingHttp_.reset();
+        statusMsg_ = resp.ok ? ("HTTP " + std::to_string(resp.statusCode) + " OK")
+                             : ("Request failed: " + resp.error);
+        lastHttpOutput_ = resp.body.empty() ? resp.error : resp.body;
+    }
+
+    ImGui::Separator();
+    ImGui::InputTextMultiline("Prompt (async via libcurl)", promptBuf_, sizeof(promptBuf_), ImVec2(-1, 64));
+    if (pendingHttp_.has_value()) {
+        ImGui::TextDisabled("Waiting for async response...");
+    } else if (ImGui::Button("Send Prompt") && promptBuf_[0] != '\0') {
+        if (auto decision = router_.selectForTask(zd::ai::TaskKind::ExplainOrCommit, preferLocal_)) {
+            for (const auto& p : router_.providers()) {
+                if (p.id == decision->providerId) {
+                    pendingHttp_ = zd::ai::AiHttpClient::sendPromptAsync(p, decision->model, promptBuf_);
+                    statusMsg_ = "Dispatched async request to " + p.displayName;
+                    break;
+                }
+            }
+        }
+    }
+    if (!lastHttpOutput_.empty()) {
+        ImGui::BeginChild("zd_http_out", ImVec2(0, 96), true);
+        ImGui::TextUnformatted(lastHttpOutput_.c_str());
+        ImGui::EndChild();
     }
 }
 

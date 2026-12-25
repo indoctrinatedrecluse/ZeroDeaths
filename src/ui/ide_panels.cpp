@@ -7,6 +7,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <cstring>
 
 namespace zd::ui {
@@ -50,6 +51,24 @@ IdePanels::IdePanels(Workbench& workbench,
       extrasPanel_(plugins) {
     vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
         setWorkspaceRoot(path);
+    });
+    qualityPanel_.setOnOpenLocation([this](const std::filesystem::path& file, int line1, int col1) {
+        if (!workbench_.fileExplorer) {
+            return;
+        }
+        std::filesystem::path resolved = file;
+        if (resolved.is_relative() && !workspaceRoot_.empty()) {
+            resolved = (workspaceRoot_ / resolved).lexically_normal();
+        }
+        const int row0 = std::max(0, line1 - 1);
+        const int col0 = std::max(0, col1 - 1);
+        workbench_.fileExplorer->loadFileContent(resolved.string(), [this, row0, col0]() {
+            if (auto* api = workbench_.activeApi()) {
+                api->requestCursorCenter(row0, col0);
+                api->requestFocus();
+            }
+        });
+        statusMessage_ = "Opened " + resolved.filename().string() + ":" + std::to_string(line1);
     });
     refreshToolchain();
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -364,18 +383,32 @@ void IdePanels::renderDiagnosticsPanel() {
     }
 
     const auto& diags = cmake_.diagnostics();
-    ImGui::Text("Build Diagnostics (%zu)", diags.size());
-    for (const auto& d : diags) {
+    ImGui::Text("Build Diagnostics (%zu) — click to jump in editor", diags.size());
+    for (std::size_t i = 0; i < diags.size(); ++i) {
+        const auto& d = diags[i];
         ImVec4 col = (d.severity == "error") ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
                    : (d.severity == "warning") ? ImVec4(0.95f, 0.80f, 0.30f, 1.0f)
                                                : ImVec4(0.75f, 0.85f, 1.0f, 1.0f);
-        ImGui::TextColored(col, "[%s] %s:%d:%d %s %s",
-                           d.severity.c_str(),
-                           d.file.c_str(),
-                           d.line,
-                           d.column,
-                           d.code.c_str(),
-                           d.message.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+        const std::string label = "[" + d.severity + "] " + d.file + ":" +
+                                  std::to_string(d.line) + ":" + std::to_string(d.column) +
+                                  " " + d.code + " " + d.message + "##diag" + std::to_string(i);
+        if (ImGui::Selectable(label.c_str()) && workbench_.fileExplorer) {
+            std::filesystem::path resolved = d.file;
+            if (resolved.is_relative() && !workspaceRoot_.empty()) {
+                resolved = (workspaceRoot_ / resolved).lexically_normal();
+            }
+            const int row0 = std::max(0, d.line - 1);
+            const int col0 = std::max(0, d.column - 1);
+            workbench_.fileExplorer->loadFileContent(resolved.string(), [this, row0, col0]() {
+                if (auto* api = workbench_.activeApi()) {
+                    api->requestCursorCenter(row0, col0);
+                    api->requestFocus();
+                }
+            });
+            statusMessage_ = "Jumped to " + resolved.filename().string() + ":" + std::to_string(d.line);
+        }
+        ImGui::PopStyleColor();
     }
 
     ImGui::Separator();
