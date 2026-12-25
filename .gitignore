@@ -1,0 +1,26 @@
+# Build outputs
+/build/
+/out/
+/CMakeBuild/
+vcpkg_installed/
+CMakeUserPresets.json
+
+# Compiler / IDE artifacts
+*.obj
+*.o
+*.pdb
+*.ilk
+*.idb
+*.exe
+*.dll
+*.lib
+*.exp
+compile_commands.json
+.cache/
+.vs/
+.vscode/
+
+# Jujutsu / local backups
+/.jj/
+*.zd-bak
+*.zd-tmp

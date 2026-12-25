@@ -1,0 +1,9 @@
+ZeroDeaths
+Copyright 2026 ZeroDeaths Contributors
+
+This product includes or interoperates with third-party open-source software.
+See THIRD_PARTY_NOTICES.md for the full attribution and license compliance matrix.
+
+Primary embedded/core dependency:
+- Ned (https://github.com/nealmick/ned) — MIT License
+- Dear ImGui (https://github.com/ocornut/imgui) — MIT License

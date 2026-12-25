@@ -1,0 +1,164 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(ZeroDeaths
+  VERSION 0.1.0
+  DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
+  LANGUAGES C CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# ZeroDeaths feature toggles
+option(ZD_ENABLE_TERMINAL "Enable Ned embedded terminal (BUSL-1.1; OFF for pure Apache-2.0)" OFF)
+option(ZD_ENABLE_GIT      "Enable libgit2 integration via Ned" ON)
+option(ZD_ENABLE_LSP      "Enable LSP client (clangd) via Ned" ON)
+option(ZD_ENABLE_SHADERS  "Enable Ned CRT/postprocess shaders" OFF)
+
+# Mirror toggles onto Ned before add_subdirectory
+set(NED_ENABLE_TERMINAL ${ZD_ENABLE_TERMINAL} CACHE BOOL "" FORCE)
+set(NED_ENABLE_GIT      ${ZD_ENABLE_GIT}      CACHE BOOL "" FORCE)
+set(NED_ENABLE_LSP      ${ZD_ENABLE_LSP}      CACHE BOOL "" FORCE)
+set(NED_ENABLE_SHADERS  ${ZD_ENABLE_SHADERS}  CACHE BOOL "" FORCE)
+set(NED_BUILD_TESTS     OFF                   CACHE BOOL "" FORCE)
+
+set(NED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ned")
+if(NOT EXISTS "${NED_ROOT}/CMakeLists.txt")
+  message(FATAL_ERROR
+    "Ned submodule not found at ${NED_ROOT}. Run:\n"
+    "  git submodule update --init --recursive --depth 1")
+endif()
+
+# Platform definitions matching Ned's expectations
+if(APPLE)
+  add_compile_definitions(PLATFORM_MACOS)
+elseif(WIN32)
+  add_compile_definitions(
+    PLATFORM_WINDOWS
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    _WIN32_WINNT=0x0601
+  )
+  if(MSVC)
+    if(VCPKG_TARGET_TRIPLET MATCHES "static")
+      set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "" FORCE)
+    endif()
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS UTF_CPP_CPLUSPLUS=202002L)
+    add_compile_options(/Zc:__cplusplus /utf-8 /MP)
+  endif()
+elseif(UNIX)
+  add_compile_definitions(PLATFORM_LINUX _GNU_SOURCE _DEFAULT_SOURCE)
+endif()
+
+# Pull Ned as an embedded subdirectory (no forks or patches to upstream Ned)
+add_subdirectory("${NED_ROOT}" "${CMAKE_BINARY_DIR}/third_party/ned")
+
+# Upstream Ned's CMakeLists.txt calls add_compile_options(/std:c++20) unconditionally
+# on MSVC, which breaks C11 targets (error D8016: '/std:c11' and '/std:c++20').
+# Scope /std:c++20 strictly to C++ without modifying the submodule.
+if(MSVC)
+  function(_zd_scope_cxx20_flag dir)
+    get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_t IN LISTS _targets)
+      get_target_property(_opts "${_t}" COMPILE_OPTIONS)
+      if(_opts)
+        list(TRANSFORM _opts REPLACE "^/std:c\\+\\+20$" "$<$<COMPILE_LANGUAGE:CXX>:/std:c++20>")
+        set_target_properties("${_t}" PROPERTIES COMPILE_OPTIONS "${_opts}")
+      endif()
+    endforeach()
+    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_sd IN LISTS _subdirs)
+      _zd_scope_cxx20_flag("${_sd}")
+    endforeach()
+  endfunction()
+  _zd_scope_cxx20_flag("${NED_ROOT}")
+endif()
+
+# Reuse Ned's pinned docking-branch ImGui checkout so both share one ABI
+set(ZD_IMGUI_DIR "${NED_ROOT}/lib/imgui")
+if(NOT EXISTS "${ZD_IMGUI_DIR}/imgui.h")
+  message(FATAL_ERROR
+    "Dear ImGui submodule not found at ${ZD_IMGUI_DIR}. Run:\n"
+    "  git -C third_party/ned submodule update --init --recursive --depth 1")
+endif()
+
+# Ned's embedded mode expects ${CMAKE_SOURCE_DIR}/imgui; attach the exact
+# pinned Ned ImGui include dirs to Ned's targets without duplicating sources.
+if(TARGET imgui_terminal_widget)
+  target_include_directories(imgui_terminal_widget PRIVATE
+    "${ZD_IMGUI_DIR}"
+    "${ZD_IMGUI_DIR}/backends"
+  )
+endif()
+target_include_directories(ned_util PUBLIC
+  "${ZD_IMGUI_DIR}"
+  "${ZD_IMGUI_DIR}/backends"
+)
+target_include_directories(ned_embed PUBLIC
+  "${ZD_IMGUI_DIR}"
+  "${ZD_IMGUI_DIR}/backends"
+)
+
+# Host executable
+add_executable(ZeroDeaths
+  src/main.cpp
+  "${ZD_IMGUI_DIR}/imgui.cpp"
+  "${ZD_IMGUI_DIR}/imgui_draw.cpp"
+  "${ZD_IMGUI_DIR}/imgui_tables.cpp"
+  "${ZD_IMGUI_DIR}/imgui_widgets.cpp"
+  "${ZD_IMGUI_DIR}/backends/imgui_impl_glfw.cpp"
+  "${ZD_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp"
+  "${ZD_IMGUI_DIR}/misc/freetype/imgui_freetype.cpp"
+)
+
+target_include_directories(ZeroDeaths PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${ZD_IMGUI_DIR}"
+  "${ZD_IMGUI_DIR}/backends"
+)
+
+target_link_libraries(ZeroDeaths PRIVATE
+  ned_embed
+)
+
+target_compile_definitions(ZeroDeaths PRIVATE
+  IMGUI_USER_CONFIG="ned_imgui_config.h"
+)
+
+if(WIN32)
+  target_link_libraries(ZeroDeaths PRIVATE
+    winhttp
+    secur32
+    crypt32
+    rpcrt4
+    ws2_32
+    advapi32
+    shell32
+    ole32
+    oleaut32
+    user32
+    comdlg32
+    gdi32
+    imm32
+    winmm
+    iphlpapi
+    normaliz
+    bcrypt
+  )
+  # Stage vcpkg fontconfig data next to ZeroDeaths.exe when terminal is enabled
+  if(ZD_ENABLE_TERMINAL AND VCPKG_TARGET_TRIPLET)
+    set(_zd_fc "${CMAKE_BINARY_DIR}/vcpkg_installed/${VCPKG_TARGET_TRIPLET}/etc/fonts")
+    if(EXISTS "${_zd_fc}")
+      add_custom_command(TARGET ZeroDeaths POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+          "${_zd_fc}"
+          "$<TARGET_FILE_DIR:ZeroDeaths>/fontconfig"
+        COMMENT "Staging fontconfig data next to ZeroDeaths.exe"
+      )
+    endif()
+  endif()
+endif()
