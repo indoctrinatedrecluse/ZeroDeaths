@@ -1,0 +1,487 @@
+// Copyright 2026 ZeroDeaths Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#include "process/session_manager.hpp"
+
+#include <algorithm>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#undef WINVER
+#define WINVER 0x0A00
+#undef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A000006
+#include <windows.h>
+#endif
+
+namespace zd::process {
+
+namespace {
+
+#ifdef _WIN32
+std::wstring utf8ToWide(const std::string& input) {
+    if (input.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring out(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), out.data(), needed);
+    return out;
+}
+
+std::wstring quoteWindowsArg(const std::string& arg) {
+    std::wstring w = utf8ToWide(arg);
+    if (w.empty()) {
+        return L"\"\"";
+    }
+    const bool needsQuotes = w.find_first_of(L" \t\"") != std::wstring::npos;
+    if (!needsQuotes) {
+        return w;
+    }
+    std::wstring out;
+    out.push_back(L'"');
+    std::size_t backslashes = 0;
+    for (wchar_t ch : w) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            backslashes = 0;
+            out.push_back(ch);
+        }
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+std::wstring buildCommandLine(const std::string& executable, const std::vector<std::string>& args) {
+    std::wstring cmd = quoteWindowsArg(executable);
+    for (const auto& a : args) {
+        cmd.push_back(L' ');
+        cmd += quoteWindowsArg(a);
+    }
+    return cmd;
+}
+
+bool fileExists(const char* path) {
+    std::error_code ec;
+    return std::filesystem::exists(path, ec);
+}
+#endif
+
+} // namespace
+
+void SessionManager::Session::appendChunkLocked(const char* data,
+                                                std::size_t size,
+                                                std::vector<std::string>& completedLines) {
+    for (std::size_t i = 0; i < size; ++i) {
+        const char ch = data[i];
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch == '\n') {
+            scrollback.push_back(partialLine);
+            completedLines.push_back(partialLine);
+            partialLine.clear();
+            while (scrollback.size() > spec.maxScrollbackLines) {
+                scrollback.pop_front();
+            }
+        } else {
+            partialLine.push_back(ch);
+        }
+    }
+}
+
+SessionManager::SessionManager() = default;
+
+SessionManager::~SessionManager() {
+    std::vector<std::shared_ptr<Session>> all;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [id, sess] : sessions_) {
+            all.push_back(sess);
+        }
+    }
+    for (auto& sess : all) {
+        terminate(sess->id);
+        if (sess->readerThread.joinable()) {
+            sess->readerThread.join();
+        }
+    }
+}
+
+std::uint64_t SessionManager::start(const SessionLaunchSpec& spec, LineCallback onLine) {
+    auto session = std::make_shared<Session>();
+    session->spec = spec;
+    session->onLine = std::move(onLine);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        session->id = nextId_++;
+        sessions_[session->id] = session;
+    }
+
+    session->readerThread = std::thread([this, session]() { runSession(session); });
+    return session->id;
+}
+
+void SessionManager::runSession(std::shared_ptr<Session> session) {
+#ifdef _WIN32
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE outRead = nullptr;
+    HANDLE outWrite = nullptr;
+    HANDLE inRead = nullptr;
+    HANDLE inWrite = nullptr;
+
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&inRead, &inWrite, &sa, 0)) {
+        if (outRead) CloseHandle(outRead);
+        if (outWrite) CloseHandle(outWrite);
+        if (inRead) CloseHandle(inRead);
+        if (inWrite) CloseHandle(inWrite);
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->state = SessionState::FailedToStart;
+        session->errorMessage = "Failed to create process pipes";
+        return;
+    }
+
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    HPCON hpc = nullptr;
+
+    std::vector<BYTE> attrBuffer;
+    if (session->spec.usePseudoConsole) {
+        COORD size{static_cast<SHORT>(session->spec.cols), static_cast<SHORT>(session->spec.rows)};
+        HRESULT hr = CreatePseudoConsole(size, inRead, outWrite, 0, &hpc);
+        if (SUCCEEDED(hr) && hpc) {
+            SIZE_T attrSize = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+            attrBuffer.resize(attrSize);
+            si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuffer.data());
+            if (InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attrSize)) {
+                UpdateProcThreadAttribute(si.lpAttributeList,
+                                          0,
+                                          PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                          hpc,
+                                          sizeof(hpc),
+                                          nullptr,
+                                          nullptr);
+            } else {
+                ClosePseudoConsole(hpc);
+                hpc = nullptr;
+                si.lpAttributeList = nullptr;
+            }
+        }
+    }
+
+    if (!hpc) {
+        si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = inRead;
+        si.StartupInfo.hStdOutput = outWrite;
+        si.StartupInfo.hStdError = outWrite;
+    }
+
+    PROCESS_INFORMATION pi{};
+    std::wstring cmdLine = buildCommandLine(session->spec.executable, session->spec.args);
+    std::wstring cwd = session->spec.workingDirectory.empty()
+                           ? std::wstring{}
+                           : session->spec.workingDirectory.wstring();
+
+    DWORD flags = CREATE_NO_WINDOW;
+    if (hpc) {
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+    }
+
+    const BOOL created = CreateProcessW(nullptr,
+                                        cmdLine.data(),
+                                        nullptr,
+                                        nullptr,
+                                        hpc ? FALSE : TRUE,
+                                        flags,
+                                        nullptr,
+                                        cwd.empty() ? nullptr : cwd.c_str(),
+                                        &si.StartupInfo,
+                                        &pi);
+
+    if (si.lpAttributeList) {
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+    }
+    CloseHandle(outWrite);
+    CloseHandle(inRead);
+
+    if (!created) {
+        const DWORD err = GetLastError();
+        if (hpc) ClosePseudoConsole(hpc);
+        CloseHandle(outRead);
+        CloseHandle(inWrite);
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->state = SessionState::FailedToStart;
+        session->errorMessage = "CreateProcessW failed with error " + std::to_string(err);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->processHandle = pi.hProcess;
+        session->threadHandle = pi.hThread;
+        session->stdinWrite = inWrite;
+        session->stdoutRead = outRead;
+        session->pseudoConsole = hpc;
+        session->pid = static_cast<std::uint32_t>(pi.dwProcessId);
+        session->state = SessionState::Running;
+    }
+
+    char buffer[4096];
+    DWORD bytesRead = 0;
+    while (ReadFile(outRead, buffer, sizeof(buffer), &bytesRead, nullptr) && bytesRead > 0) {
+        std::vector<std::string> completed;
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            session->appendChunkLocked(buffer, bytesRead, completed);
+        }
+        if (session->onLine) {
+            for (const auto& line : completed) {
+                session->onLine(session->id, line);
+            }
+        }
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+
+    std::vector<std::string> trailing;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (!session->partialLine.empty()) {
+            session->scrollback.push_back(session->partialLine);
+            trailing.push_back(session->partialLine);
+            session->partialLine.clear();
+            while (session->scrollback.size() > session->spec.maxScrollbackLines) {
+                session->scrollback.pop_front();
+            }
+        }
+        if (session->pseudoConsole) {
+            ClosePseudoConsole(static_cast<HPCON>(session->pseudoConsole));
+            session->pseudoConsole = nullptr;
+        }
+        if (session->stdinWrite) {
+            CloseHandle(static_cast<HANDLE>(session->stdinWrite));
+            session->stdinWrite = nullptr;
+        }
+        if (session->stdoutRead) {
+            CloseHandle(static_cast<HANDLE>(session->stdoutRead));
+            session->stdoutRead = nullptr;
+        }
+        if (session->threadHandle) {
+            CloseHandle(static_cast<HANDLE>(session->threadHandle));
+            session->threadHandle = nullptr;
+        }
+        if (session->processHandle) {
+            CloseHandle(static_cast<HANDLE>(session->processHandle));
+            session->processHandle = nullptr;
+        }
+        session->exitCode = static_cast<int>(exitCode);
+        session->state = SessionState::Exited;
+    }
+
+    if (session->onLine) {
+        for (const auto& line : trailing) {
+            session->onLine(session->id, line);
+        }
+    }
+#else
+    std::lock_guard<std::mutex> lock(session->mutex);
+    session->state = SessionState::FailedToStart;
+    session->errorMessage = "POSIX PTY backend pending Phase 1 Linux/macOS pass";
+#endif
+}
+
+bool SessionManager::writeInput(std::uint64_t sessionId, const std::string& data) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return false;
+        }
+        session = it->second;
+    }
+
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (!session->stdinWrite || session->state != SessionState::Running) {
+        return false;
+    }
+    DWORD written = 0;
+    return WriteFile(static_cast<HANDLE>(session->stdinWrite),
+                     data.data(),
+                     static_cast<DWORD>(data.size()),
+                     &written,
+                     nullptr) != FALSE;
+#else
+    (void)data;
+    return false;
+#endif
+}
+
+bool SessionManager::terminate(std::uint64_t sessionId) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return false;
+        }
+        session = it->second;
+    }
+
+    session->stopRequested = true;
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->processHandle && session->state == SessionState::Running) {
+        return TerminateProcess(static_cast<HANDLE>(session->processHandle), 1) != FALSE;
+    }
+    return false;
+#else
+    return false;
+#endif
+}
+
+bool SessionManager::waitForExit(std::uint64_t sessionId, std::chrono::milliseconds timeout) {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return false;
+        }
+        session = it->second;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            if (session->state == SessionState::Exited || session->state == SessionState::FailedToStart) {
+                return true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+void SessionManager::setPanelAttached(std::uint64_t sessionId, bool attached) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sessions_.find(sessionId);
+    if (it != sessions_.end()) {
+        std::lock_guard<std::mutex> sLock(it->second->mutex);
+        it->second->attachedToPanel = attached;
+    }
+}
+
+void SessionManager::removeExited(std::uint64_t sessionId) {
+    std::shared_ptr<Session> toJoin;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return;
+        }
+        std::lock_guard<std::mutex> sLock(it->second->mutex);
+        if (it->second->state == SessionState::Exited || it->second->state == SessionState::FailedToStart) {
+            toJoin = it->second;
+            sessions_.erase(it);
+        }
+    }
+    if (toJoin && toJoin->readerThread.joinable()) {
+        toJoin->readerThread.join();
+    }
+}
+
+SessionSnapshot SessionManager::snapshot(std::uint64_t sessionId) const {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) {
+            return {};
+        }
+        session = it->second;
+    }
+
+    std::lock_guard<std::mutex> sLock(session->mutex);
+    SessionSnapshot snap;
+    snap.id = session->id;
+    snap.label = session->spec.label;
+    snap.kind = session->spec.kind;
+    snap.state = session->state;
+    snap.exitCode = session->exitCode;
+    snap.pid = session->pid;
+    snap.errorMessage = session->errorMessage;
+    snap.attachedToPanel = session->attachedToPanel;
+    snap.lines.assign(session->scrollback.begin(), session->scrollback.end());
+    if (!session->partialLine.empty()) {
+        snap.lines.push_back(session->partialLine);
+    }
+    return snap;
+}
+
+std::vector<SessionSnapshot> SessionManager::listSnapshots() const {
+    std::vector<std::uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ids.reserve(sessions_.size());
+        for (const auto& [id, sess] : sessions_) {
+            ids.push_back(id);
+        }
+    }
+    std::sort(ids.begin(), ids.end());
+    std::vector<SessionSnapshot> out;
+    out.reserve(ids.size());
+    for (std::uint64_t id : ids) {
+        out.push_back(snapshot(id));
+    }
+    return out;
+}
+
+std::vector<ShellProfile> SessionManager::discoverShellProfiles() {
+    std::vector<ShellProfile> profiles;
+#ifdef _WIN32
+    profiles.push_back({"PowerShell", "powershell.exe", {"-NoLogo"}});
+    profiles.push_back({"CMD", "cmd.exe", {}});
+    if (fileExists("C:\\Program Files\\PowerShell\\7\\pwsh.exe")) {
+        profiles.push_back({"PowerShell 7", "C:\\Program Files\\PowerShell\\7\\pwsh.exe", {"-NoLogo"}});
+    }
+    if (fileExists("C:\\Program Files\\Git\\bin\\bash.exe")) {
+        profiles.push_back({"Git Bash", "C:\\Program Files\\Git\\bin\\bash.exe", {"--login", "-i"}});
+    }
+    if (fileExists("C:\\Windows\\System32\\wsl.exe")) {
+        profiles.push_back({"WSL", "C:\\Windows\\System32\\wsl.exe", {}});
+    }
+#else
+    profiles.push_back({"Shell", "/bin/sh", {}});
+#endif
+    return profiles;
+}
+
+} // namespace zd::process

@@ -369,8 +369,18 @@ git submodule update --init --recursive --depth 1
 powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
 ```
 
-### Up Next — Phase 1
+### Phase 1 Status (Complete)
 
-1. Implement `CMakeProjectProvider` behind `zd::core::ProjectProvider` (Presets + File API + Ninja + `compile_commands.json`).
-2. Wire `compile_commands.json` into Ned's `clangd` LSP client and add diagnostics/code-actions panels.
-3. Add `lldb-dap` debugging, persistent ConPTY sessions, and CoW rope crash-recovery WAL + atomic saves.
+- [x] Implemented `zerodeaths_core` (pure Apache-2.0, zero ImGui/OpenGL deps) + CTest suite (`tests/phase1_tests.cpp`, **35/35 checks passing**).
+- [x] `CMakeProjectProvider` (`src/build/cmake_project_provider.{hpp,cpp}`) — `CMakePresets.json` parser with inheritance & macro expansion + sanitizer detection, CMake File API v1 query writer & reply loader (`codemodel-v2`, targets, artifacts, sources), `compile_commands.json` sync, and MSVC/Clang/GCC/linker diagnostic parser.
+- [x] `PreservationService` (`src/preservation/preservation_service.{hpp,cpp}`) — transactional atomic saves (`write-temp -> fsync -> shadow backup -> atomic rename`), append-only WAL local history snapshots, restore, and pruning.
+- [x] `SessionManager` (`src/process/session_manager.{hpp,cpp}`) — native Apache-2.0 persistent process/terminal session manager (Windows ConPTY + async redirected pipes, shell profile discovery, lifetime decoupled from UI panels).
+- [x] `DapClient` (`src/debug/dap_client.{hpp,cpp}`) — `Content-Length` framed stdio DAP client targeting `lldb-dap`.
+- [x] `clangd_bridge` (`src/lsp/clangd_bridge.{hpp,cpp}`) — toolchain discovery (`cmake`, `ninja`, `ctest`, `clangd`, `clang-format`, `clang-tidy`, `lldb-dap`, `jj`, `git`) and `.clangd` generation.
+- [x] Dockable ImGui panels (`src/ui/ide_panels.{hpp,cpp}`) wired alongside Ned's `Workbench` in [src/main.cpp](src/main.cpp).
+
+### Up Next — Phase 2
+
+1. Colocated Jujutsu (`jj`) + `libgit2` Workspace Manager (parallel isolated workspaces, operation log & undo timeline).
+2. Side-by-side / inline ImGui diff viewer with 3-way merge conflict resolution.
+3. Optional `diffmantic` JSON AST diff & `difftastic` toggleable diff engines + pre-commit review queue.

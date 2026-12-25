@@ -1,0 +1,355 @@
+// Copyright 2026 ZeroDeaths Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+#include "ui/ide_panels.hpp"
+
+#include "workbench.h"
+
+#include <imgui.h>
+
+#include <cstring>
+
+namespace zd::ui {
+
+namespace {
+
+const char* stateLabel(zd::process::SessionState s) {
+    switch (s) {
+    case zd::process::SessionState::Starting: return "starting";
+    case zd::process::SessionState::Running: return "running";
+    case zd::process::SessionState::Exited: return "exited";
+    case zd::process::SessionState::FailedToStart: return "failed";
+    }
+    return "unknown";
+}
+
+} // namespace
+
+IdePanels::IdePanels(Workbench& workbench,
+                     zd::process::SessionManager& sessions,
+                     zd::build::CMakeProjectProvider& cmakeProvider,
+                     zd::preservation::PreservationService& preservation,
+                     zd::debug::DapClient& dap)
+    : workbench_(workbench),
+      sessions_(sessions),
+      cmake_(cmakeProvider),
+      preservation_(preservation),
+      dap_(dap) {
+    refreshToolchain();
+    dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
+        std::string line = "[DAP event] " + eventName;
+        if (body.contains("reason") && body["reason"].is_string()) {
+            line += " (" + body["reason"].get<std::string>() + ")";
+        }
+        dapEvents_.push_back(std::move(line));
+        if (dapEvents_.size() > 200) {
+            dapEvents_.erase(dapEvents_.begin());
+        }
+    });
+}
+
+void IdePanels::refreshToolchain() {
+    toolchain_ = zd::lsp::discoverToolchain();
+    const std::string cmakeExe = toolchain_.cmake.found ? toolchain_.cmake.path.string() : "cmake";
+    const std::string ctestExe = toolchain_.ctest.found ? toolchain_.ctest.path.string() : "ctest";
+    cmake_.setToolExecutables(cmakeExe, ctestExe);
+}
+
+void IdePanels::setWorkspaceRoot(const std::filesystem::path& root) {
+    workspaceRoot_ = root;
+    preservation_.setHistoryRoot(root / ".zerodeaths" / "history");
+    if (cmake_.discover(root)) {
+        statusMessage_ = "Discovered CMake project at " + root.string();
+        if (auto cdb = cmake_.compilationDatabase()) {
+            std::string msg;
+            zd::lsp::ensureClangdConfig(root, cdb->parent_path(), msg);
+        }
+    }
+}
+
+void IdePanels::render() {
+    renderMenuBar();
+    if (showBuild) renderBuildPanel();
+    if (showSessions) renderSessionsPanel();
+    if (showDiagnostics) renderDiagnosticsPanel();
+    if (showDebug) renderDebugPanel();
+    if (showToolchain) renderToolchainPanel();
+}
+
+void IdePanels::renderMenuBar() {
+    if (!ImGui::BeginMainMenuBar()) {
+        return;
+    }
+    if (ImGui::BeginMenu("ZeroDeaths")) {
+        ImGui::MenuItem("Build & Targets", nullptr, &showBuild);
+        ImGui::MenuItem("Sessions / Output", nullptr, &showSessions);
+        ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
+        ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
+        ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Rescan Project & Toolchain")) {
+            refreshToolchain();
+            if (!workspaceRoot_.empty()) {
+                setWorkspaceRoot(workspaceRoot_);
+            }
+        }
+        ImGui::EndMenu();
+    }
+    if (!statusMessage_.empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("%s", statusMessage_.c_str());
+    }
+    ImGui::EndMainMenuBar();
+}
+
+void IdePanels::renderBuildPanel() {
+    if (!ImGui::Begin("Build & Targets", &showBuild)) {
+        ImGui::End();
+        return;
+    }
+
+    const auto& presets = cmake_.presets();
+    if (!presets.empty()) {
+        if (selectedPresetIndex_ >= static_cast<int>(presets.size())) {
+            selectedPresetIndex_ = 0;
+        }
+        const char* preview = presets[selectedPresetIndex_].displayName.c_str();
+        if (ImGui::BeginCombo("Preset", preview)) {
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+                const bool selected = (i == selectedPresetIndex_);
+                if (ImGui::Selectable(presets[i].displayName.c_str(), selected)) {
+                    selectedPresetIndex_ = i;
+                    cmake_.setActivePreset(presets[i].profile.configurePreset);
+                }
+                if (selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        const auto& activeProfile = presets[selectedPresetIndex_].profile;
+        if (activeProfile.usesSanitizers) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f), "[Sanitizer]");
+        }
+
+        if (ImGui::Button("Configure")) {
+            auto res = cmake_.configure(activeProfile);
+            statusMessage_ = res.message;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Build")) {
+            zd::core::BuildRequest req;
+            req.profile = activeProfile;
+            auto h = cmake_.build(req);
+            selectedSessionId_ = h.sessionId;
+            showSessions = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Clean")) {
+            auto h = cmake_.clean(activeProfile);
+            selectedSessionId_ = h.sessionId;
+            showSessions = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Test")) {
+            zd::core::TestRequest req;
+            req.profile = activeProfile;
+            auto h = cmake_.test(req);
+            selectedSessionId_ = h.sessionId;
+            showSessions = true;
+        }
+    } else {
+        ImGui::TextDisabled("No CMakePresets.json discovered in workspace.");
+    }
+
+    if (auto cdb = cmake_.compilationDatabase()) {
+        ImGui::Text("compile_commands.json: %s", cdb->generic_string().c_str());
+    } else {
+        ImGui::TextDisabled("compile_commands.json: not found");
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Targets (%zu)", cmake_.targets().size());
+    const auto targets = cmake_.targets();
+    for (int i = 0; i < static_cast<int>(targets.size()); ++i) {
+        const auto& t = targets[i];
+        const std::string label = t.name + " [" + t.type + "]";
+        if (ImGui::Selectable(label.c_str(), selectedTargetIndex_ == i)) {
+            selectedTargetIndex_ = i;
+        }
+    }
+
+    ImGui::End();
+}
+
+void IdePanels::renderSessionsPanel() {
+    if (!ImGui::Begin("Sessions / Output", &showSessions)) {
+        ImGui::End();
+        return;
+    }
+
+    if (ImGui::Button("New Shell")) {
+        auto profiles = zd::process::SessionManager::discoverShellProfiles();
+        if (!profiles.empty()) {
+            zd::process::SessionLaunchSpec spec;
+            spec.label = profiles[0].name;
+            spec.kind = zd::process::SessionKind::Shell;
+            spec.executable = profiles[0].executable;
+            spec.args = profiles[0].args;
+            spec.workingDirectory = workspaceRoot_;
+            spec.usePseudoConsole = true;
+            selectedSessionId_ = sessions_.start(spec);
+        }
+    }
+
+    const auto list = sessions_.listSnapshots();
+    if (!list.empty()) {
+        ImGui::Separator();
+        for (const auto& s : list) {
+            std::string btn = "#" + std::to_string(s.id) + " " + s.label + " (" + stateLabel(s.state) + ")";
+            if (ImGui::Selectable(btn.c_str(), s.id == selectedSessionId_)) {
+                selectedSessionId_ = s.id;
+            }
+        }
+
+        if (selectedSessionId_ != 0) {
+            auto snap = sessions_.snapshot(selectedSessionId_);
+            ImGui::Separator();
+            ImGui::Text("Session #%llu | PID %u | %s | exit=%d",
+                        static_cast<unsigned long long>(snap.id),
+                        snap.pid,
+                        stateLabel(snap.state),
+                        snap.exitCode);
+            if (snap.state == zd::process::SessionState::Running) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Kill")) {
+                    sessions_.terminate(snap.id);
+                }
+            }
+            if (ImGui::BeginChild("zd_session_scrollback", ImVec2(0, -32.0f), true)) {
+                for (const auto& line : snap.lines) {
+                    ImGui::TextUnformatted(line.c_str());
+                }
+                if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
+                    ImGui::SetScrollHereY(1.0f);
+                }
+            }
+            ImGui::EndChild();
+
+            if (snap.state == zd::process::SessionState::Running) {
+                ImGui::SetNextItemWidth(-60.0f);
+                if (ImGui::InputText("##zd_stdin", sessionInputBuf_, sizeof(sessionInputBuf_),
+                                     ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\n");
+                    sessionInputBuf_[0] = '\0';
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Send")) {
+                    sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\n");
+                    sessionInputBuf_[0] = '\0';
+                }
+            }
+        }
+    } else {
+        ImGui::TextDisabled("No active or historical sessions.");
+    }
+
+    ImGui::End();
+}
+
+void IdePanels::renderDiagnosticsPanel() {
+    if (!ImGui::Begin("Diagnostics & History", &showDiagnostics)) {
+        ImGui::End();
+        return;
+    }
+
+    const auto& diags = cmake_.diagnostics();
+    ImGui::Text("Build Diagnostics (%zu)", diags.size());
+    for (const auto& d : diags) {
+        ImVec4 col = (d.severity == "error") ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
+                   : (d.severity == "warning") ? ImVec4(0.95f, 0.80f, 0.30f, 1.0f)
+                                               : ImVec4(0.75f, 0.85f, 1.0f, 1.0f);
+        ImGui::TextColored(col, "[%s] %s:%d:%d %s %s",
+                           d.severity.c_str(),
+                           d.file.c_str(),
+                           d.line,
+                           d.column,
+                           d.code.c_str(),
+                           d.message.c_str());
+    }
+
+    ImGui::Separator();
+    const auto snaps = preservation_.listSnapshots();
+    ImGui::Text("Preservation WAL Snapshots (%zu)", snaps.size());
+    for (const auto& s : snaps) {
+        ImGui::Text("#%llu [%s] %s (%llu B)",
+                    static_cast<unsigned long long>(s.id),
+                    s.reason.c_str(),
+                    s.sourcePath.c_str(),
+                    static_cast<unsigned long long>(s.sizeBytes));
+    }
+
+    (void)workbench_;
+    ImGui::End();
+}
+
+void IdePanels::renderDebugPanel() {
+    if (!ImGui::Begin("Debug (lldb-dap)", &showDebug)) {
+        ImGui::End();
+        return;
+    }
+
+    if (!toolchain_.lldbDap.found) {
+        ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f),
+                           "lldb-dap not found. Install LLVM to enable debugging.");
+    } else {
+        ImGui::Text("Adapter: %s", toolchain_.lldbDap.path.generic_string().c_str());
+        if (!dap_.isRunning()) {
+            if (ImGui::Button("Start lldb-dap")) {
+                if (dap_.launchAdapter(toolchain_.lldbDap.path.string())) {
+                    dap_.initialize();
+                } else {
+                    statusMessage_ = dap_.lastError();
+                }
+            }
+        } else {
+            if (ImGui::Button("Disconnect")) {
+                dap_.disconnect(true);
+                dap_.stopAdapter();
+            }
+        }
+    }
+
+    ImGui::Separator();
+    for (const auto& ev : dapEvents_) {
+        ImGui::TextUnformatted(ev.c_str());
+    }
+
+    ImGui::End();
+}
+
+void IdePanels::renderToolchainPanel() {
+    if (!ImGui::Begin("Toolchain Status", &showToolchain)) {
+        ImGui::End();
+        return;
+    }
+
+    if (ImGui::Button("Refresh")) {
+        refreshToolchain();
+    }
+    ImGui::Separator();
+    for (const auto& t : toolchain_.all()) {
+        if (t.found) {
+            ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.45f, 1.0f), "[OK] %s: %s",
+                               t.displayName.c_str(), t.path.generic_string().c_str());
+        } else {
+            ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "[MISSING] %s",
+                               t.displayName.c_str());
+        }
+    }
+
+    ImGui::End();
+}
+
+} // namespace zd::ui

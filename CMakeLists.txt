@@ -103,9 +103,23 @@ target_include_directories(ned_embed PUBLIC
   "${ZD_IMGUI_DIR}/backends"
 )
 
+# ZeroDeaths core services (no ImGui/OpenGL dependency — unit-testable via CTest)
+add_library(zerodeaths_core STATIC
+  src/build/cmake_project_provider.cpp
+  src/debug/dap_client.cpp
+  src/lsp/clangd_bridge.cpp
+  src/preservation/preservation_service.cpp
+  src/process/session_manager.cpp
+)
+target_include_directories(zerodeaths_core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${NED_ROOT}/lib" # json.hpp (nlohmann/json, MIT)
+)
+
 # Host executable
 add_executable(ZeroDeaths
   src/main.cpp
+  src/ui/ide_panels.cpp
   "${ZD_IMGUI_DIR}/imgui.cpp"
   "${ZD_IMGUI_DIR}/imgui_draw.cpp"
   "${ZD_IMGUI_DIR}/imgui_tables.cpp"
@@ -122,8 +136,17 @@ target_include_directories(ZeroDeaths PRIVATE
 )
 
 target_link_libraries(ZeroDeaths PRIVATE
+  zerodeaths_core
   ned_embed
 )
+
+option(ZD_BUILD_TESTS "Build ZeroDeaths unit tests" ON)
+if(ZD_BUILD_TESTS)
+  enable_testing()
+  add_executable(zerodeaths_phase1_tests tests/phase1_tests.cpp)
+  target_link_libraries(zerodeaths_phase1_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_phase1_tests COMMAND zerodeaths_phase1_tests)
+endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE
   IMGUI_USER_CONFIG="ned_imgui_config.h"

@@ -1,7 +1,11 @@
 // Copyright 2026 ZeroDeaths Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-#include "core/project_provider.hpp"
+#include "build/cmake_project_provider.hpp"
+#include "debug/dap_client.hpp"
+#include "preservation/preservation_service.hpp"
+#include "process/session_manager.hpp"
+#include "ui/ide_panels.hpp"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -11,6 +15,7 @@
 
 #include "workbench.h"
 
+#include <filesystem>
 #include <iostream>
 
 int main() {
@@ -73,15 +78,33 @@ int main() {
         return 1;
     }
 
+    zd::process::SessionManager sessions;
+    zd::build::CMakeProjectProvider cmakeProvider(&sessions);
+    zd::preservation::PreservationService preservation;
+    zd::debug::DapClient dap;
+    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap);
+
+    std::string activeRoot = workbench.projectRoot;
+    if (activeRoot.empty()) {
+        activeRoot = std::filesystem::current_path().string();
+    }
+    panels.setWorkspaceRoot(activeRoot);
+
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         workbench.tick();
+
+        if (!workbench.projectRoot.empty() && workbench.projectRoot != activeRoot) {
+            activeRoot = workbench.projectRoot;
+            panels.setWorkspaceRoot(activeRoot);
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
         workbench.render();
+        panels.render();
 
         ImGui::Render();
         int displayW = 0;
@@ -95,6 +118,7 @@ int main() {
         glfwSwapBuffers(window);
     }
 
+    dap.stopAdapter();
     workbench.cleanup();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

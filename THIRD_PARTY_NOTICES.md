@@ -15,6 +15,7 @@ This file tracks upstream repositories embedded, linked, invoked as external too
 | **ImGui-Terminal** | <https://github.com/nealmick/ImGui-Terminal> | `1a6733b` | **BUSL-1.1** (non-commercial until 2030-04-27 → Apache-2.0) | **License alert:** Not OSI open source until 2030-04-27. Non-commercial use only without a commercial license from Neal Mick. Disable via `-DZD_ENABLE_TERMINAL=OFF` if building a purely Apache-2.0 / commercial distribution (planned replacement: native ConPTY/PTY session manager in Phase 1). |
 | **lsp-framework** | <https://github.com/leon-bckl/lsp-framework> | `ded23a93` | MIT | LSP protocol layer via Ned (`third_party/ned/lib/lsp-framework`). |
 | **nativefiledialog** | <https://github.com/mlabbe/nativefiledialog> | `67345b80` | Zlib | Native OS file dialogs via Ned (`third_party/ned/lib/nativefiledialog`). |
+| **nlohmann/json** | <https://github.com/nlohmann/json> | (via Ned) | MIT | Single-header JSON library reused from `third_party/ned/lib/json.hpp`. |
 | **Tree-sitter** | <https://github.com/tree-sitter/tree-sitter> | `c085a772` | MIT | Incremental parser + 18 language grammars integrated via Ned (`third_party/ned/lib/treesitter/`). |
 | **libgit2** | <https://github.com/libgit2/libgit2> | `9d5f1bac` | GPL-2.0 with Linking Exception | Safe to link unmodified. Any modifications made to `libgit2` itself must remain under GPL-2.0. |
 
