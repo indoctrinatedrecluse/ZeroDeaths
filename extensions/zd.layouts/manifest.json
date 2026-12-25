@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.layouts",
+  "displayName": "Session & Layout Presets",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["ui.layout.write", "storage.layouts.read", "storage.layouts.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.layouts"],
+  "ownsTargets": ["layout_preset_store"],
+  "priority": 48
+}

@@ -104,6 +104,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - **License & SPDX Header Checker** (`zd.quality.license`, `src/extensions/license_checker.{hpp,cpp}`, `extensions/zd.license/manifest.json`): async SPDX compliance scan + one-click atomic Apache-2.0 header prepend.
   - **Hex & Binary Inspector** (`zd.ui.hexview`, `src/extensions/hex_viewer.{hpp,cpp}`, `extensions/zd.hexview/manifest.json`): paged 2KB hex/ASCII binary viewer + printable string extractor.
   - **Scratchpad & Quick Notes** (`zd.ui.scratchpad`, `src/extensions/scratchpad.{hpp,cpp}`, `extensions/zd.scratchpad/manifest.json`): persistent multi-note workspace pad (`.zerodeaths/scratchpad.json`) saved atomically via WAL.
+- **Extension Ecosystem — Batch 3 (all wired to Foundry + Resolve + Coordinator Leases + Pulse):**
+  - **Breadcrumbs & Symbol Bar** (`zd.ui.breadcrumbs`, `src/extensions/breadcrumbs.{hpp,cpp}`, `extensions/zd.breadcrumbs/manifest.json`): active file path trail + enclosing C/C++ symbol (`deferred: true` on `zd.lsp.clangd`).
+  - **Regex & Format Tester Lab** (`zd.ui.regexlab`, `src/extensions/regex_lab.{hpp,cpp}`, `extensions/zd.regexlab/manifest.json`): live `std::regex` match/group inspector, replace preview, and Pulse syntax warnings.
+  - **Session & Layout Presets** (`zd.ui.layouts`, `src/extensions/layout_presets.{hpp,cpp}`, `extensions/zd.layouts/manifest.json`): 5 built-in layouts + custom presets (`.zerodeaths/layouts.json`) under `ui.layout.store` lease.
+  - **Git Blame & File Timeline** (`zd.ui.timeline`, `src/extensions/file_timeline.{hpp,cpp}`, `extensions/zd.timeline/manifest.json`): async per-file `git log` timeline opening diffs directly (`deferred: true` on `zd.vcs.jj`).
+  - **Package Bridge (vcpkg + Conan)** (`zd.pkg.deps`, `src/extensions/package_bridge.{hpp,cpp}`, `extensions/zd.pkg/manifest.json`): parses `vcpkg.json` and `conanfile.txt`/`conanfile.py` manifests as a Foundry `Sdk` extension.
 
 ---
 

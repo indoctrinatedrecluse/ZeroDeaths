@@ -1,0 +1,14 @@
+{
+  "id": "zd.pkg.deps",
+  "displayName": "Package Bridge (vcpkg + Conan)",
+  "version": "1.0.0",
+  "kind": "sdk",
+  "capabilities": ["workspace.read", "pkg.manifest.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["pkg.manifest"],
+  "ownsTargets": ["pkg_manifest_provider"],
+  "priority": 57
+}

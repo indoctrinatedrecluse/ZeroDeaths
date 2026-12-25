@@ -14,12 +14,17 @@
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/bookmark_manager.hpp"
+#include "extensions/breadcrumbs.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/file_timeline.hpp"
 #include "extensions/hex_viewer.hpp"
 #include "extensions/include_manager.hpp"
 #include "extensions/keybind_manager.hpp"
+#include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
+#include "extensions/package_bridge.hpp"
+#include "extensions/regex_lab.hpp"
 #include "extensions/scratchpad.hpp"
 #include "extensions/snippet_manager.hpp"
 #include "extensions/task_runner.hpp"
@@ -187,6 +192,13 @@ class IdeShell {
     void renderLicenseModal();
     void renderHexViewerModal();
     void renderScratchpadModal();
+    void renderBreadcrumbsModal();
+    void renderRegexLabModal();
+    void renderLayoutsModal();
+    void renderTimelineModal();
+    void renderPackageBridgeModal();
+    void applyLayoutPreset(const zd::extensions::LayoutPreset& p);
+    void startAsyncTimelineLoad();
     void startAsyncIncludeScan();
     void startAsyncLicenseScan();
     void openHexFile(const std::filesystem::path& filePath, std::uint64_t offset = 0);
@@ -310,6 +322,11 @@ class IdeShell {
     zd::extensions::LicenseChecker licenseChecker_;
     zd::extensions::HexViewer hexViewer_;
     zd::extensions::ScratchpadManager scratchpad_;
+    zd::extensions::BreadcrumbsExtension breadcrumbsExt_;
+    zd::extensions::RegexLab regexLab_;
+    zd::extensions::LayoutPresetManager layoutPresets_;
+    zd::extensions::FileTimeline fileTimeline_;
+    zd::extensions::PackageBridge packageBridge_;
     zd::extensions::WasmExtensionHost wasmHost_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
@@ -322,6 +339,21 @@ class IdeShell {
     bool showLicenseModal_ = false;
     bool showHexModal_ = false;
     bool showScratchpadModal_ = false;
+    bool showBreadcrumbsModal_ = false;
+    bool showRegexLabModal_ = false;
+    bool showLayoutsModal_ = false;
+    bool showTimelineModal_ = false;
+    bool showPkgModal_ = false;
+    char regexPatternBuf_[256]{};
+    char regexReplaceBuf_[256]{};
+    char regexInputBuf_[2048]{};
+    bool regexCaseSensitive_ = true;
+    zd::extensions::RegexLabResult regexResult_;
+    char layoutNameBuf_[128]{};
+    std::vector<zd::extensions::FileTimelineEntry> timelineEntries_;
+    std::string timelineFile_;
+    std::optional<std::future<std::vector<zd::extensions::FileTimelineEntry>>> pendingTimeline_;
+    zd::extensions::PackageManifestReport pkgReport_;
     zd::extensions::IncludeReport includeReport_;
     std::optional<std::future<zd::extensions::IncludeReport>> pendingIncludeScan_;
     char envNameBuf_[128]{};

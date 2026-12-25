@@ -145,6 +145,11 @@ IdeShell::IdeShell(Workbench& workbench,
     licenseChecker_.registerWithIde(extManager_, &pulse_);
     hexViewer_.registerWithIde(extManager_, &pulse_);
     scratchpad_.registerWithIde(extManager_, &pulse_);
+    breadcrumbsExt_.registerWithIde(extManager_, &pulse_);
+    regexLab_.registerWithIde(extManager_, &pulse_);
+    layoutPresets_.registerWithIde(extManager_, &pulse_);
+    fileTimeline_.registerWithIde(extManager_, &pulse_);
+    packageBridge_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -332,6 +337,13 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     hexViewer_.registerWithIde(extManager_, &pulse_);
     scratchpad_.registerWithIde(extManager_, &pulse_);
     scratchpad_.loadFromFile(root / ".zerodeaths" / "scratchpad.json", &pulse_);
+    breadcrumbsExt_.registerWithIde(extManager_, &pulse_);
+    regexLab_.registerWithIde(extManager_, &pulse_);
+    layoutPresets_.registerWithIde(extManager_, &pulse_);
+    layoutPresets_.loadFromFile(root / ".zerodeaths" / "layouts.json", &pulse_);
+    fileTimeline_.registerWithIde(extManager_, &pulse_);
+    packageBridge_.registerWithIde(extManager_, &pulse_);
+    pkgReport_ = packageBridge_.discover(root, opCoordinator_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -625,6 +637,12 @@ void IdeShell::pollBackgroundState() {
                       std::to_string(licenseReport_.filesScanned) + " compliant",
                   (licenseReport_.missing > 0 || licenseReport_.nonPermissive > 0)
                       ? ToastKind::Warning : ToastKind::Success);
+    }
+
+    if (pendingTimeline_.has_value() &&
+        pendingTimeline_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        timelineEntries_ = pendingTimeline_->get();
+        pendingTimeline_.reset();
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1730,6 +1748,11 @@ void IdeShell::render() {
     renderLicenseModal();
     renderHexViewerModal();
     renderScratchpadModal();
+    renderBreadcrumbsModal();
+    renderRegexLabModal();
+    renderLayoutsModal();
+    renderTimelineModal();
+    renderPackageBridgeModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -4376,7 +4399,9 @@ void IdeShell::renderSplitters() {
                             showSnippetsModal_ || showTasksModal_ || showBookmarksModal_ ||
                             showTodosModal_ || showThemesModal_ || showKeybindsModal_ ||
                             showIncludesModal_ || showEnvModal_ || showLicenseModal_ ||
-                            showHexModal_ || showScratchpadModal_ || showCppPreviewModal_;
+                            showHexModal_ || showScratchpadModal_ || showBreadcrumbsModal_ ||
+                            showRegexLabModal_ || showLayoutsModal_ || showTimelineModal_ ||
+                            showPkgModal_ || showCppPreviewModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4769,6 +4794,27 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::ScratchpadManager::kExtensionId && en) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Open##ext_open_sp")) showScratchpadModal_ = true;
+            } else if (m.id == zd::extensions::BreadcrumbsExtension::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_bc")) showBreadcrumbsModal_ = true;
+            } else if (m.id == zd::extensions::RegexLab::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_rx")) showRegexLabModal_ = true;
+            } else if (m.id == zd::extensions::LayoutPresetManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_ly")) showLayoutsModal_ = true;
+            } else if (m.id == zd::extensions::FileTimeline::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_tl")) {
+                    showTimelineModal_ = true;
+                    startAsyncTimelineLoad();
+                }
+            } else if (m.id == zd::extensions::PackageBridge::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_pk")) {
+                    pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
+                    showPkgModal_ = true;
+                }
             }
         }
         ImGui::Separator();
@@ -5129,6 +5175,20 @@ void IdeShell::renderCommandPaletteModal() {
     });
     add("Hex", "Open Hex & Binary Inspector", "", [&]() { showHexModal_ = true; });
     add("Scratchpad", "Open Scratchpad & Quick Notes", "", [&]() { showScratchpadModal_ = true; });
+    add("Breadcrumbs", "Open Breadcrumbs & Symbol Bar", "", [&]() { showBreadcrumbsModal_ = true; });
+    add("Regex", "Open Regex & Format Tester Lab", "", [&]() { showRegexLabModal_ = true; });
+    add("Layouts", "Open Session & Layout Presets", "", [&]() { showLayoutsModal_ = true; });
+    for (const auto& lp : layoutPresets_.all()) {
+        add("Layouts", "Apply Layout: " + lp.name, "", [this, lp]() { applyLayoutPreset(lp); });
+    }
+    add("Timeline", "Open Git Blame & File Timeline", "", [&]() {
+        showTimelineModal_ = true;
+        startAsyncTimelineLoad();
+    });
+    add("Packages", "Open Package Bridge (vcpkg + Conan)", "", [&]() {
+        pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
+        showPkgModal_ = true;
+    });
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -5208,6 +5268,8 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "Keybinds") catCol = palette::kIceBlue;
             else if (it.category == "Includes" || it.category == "License") catCol = palette::kGold;
             else if (it.category == "Env" || it.category == "Hex" || it.category == "Scratchpad") catCol = palette::kCyan;
+            else if (it.category == "Breadcrumbs" || it.category == "Layouts" || it.category == "Packages") catCol = palette::kEmerald;
+            else if (it.category == "Regex" || it.category == "Timeline") catCol = palette::kAmethyst;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -6104,6 +6166,272 @@ void IdeShell::renderScratchpadModal() {
         }
         ImGui::EndTable();
     }
+    ImGui::End();
+}
+
+void IdeShell::applyLayoutPreset(const zd::extensions::LayoutPreset& p) {
+    sidebarOpen_ = p.sidebarOpen;
+    bottomOpen_ = p.bottomOpen;
+    sidebarW_ = std::clamp(p.sidebarWidth, kMinSidebarW, kMaxSidebarW);
+    bottomH_ = std::clamp(p.bottomHeight, kMinBottomH, kMaxBottomH);
+    activeSidebar_ = static_cast<SidebarView>(std::clamp(p.activeSidebar, 0, static_cast<int>(SidebarView::Extensions)));
+    activeBottom_ = static_cast<BottomTab>(std::clamp(p.activeBottom, 0, static_cast<int>(BottomTab::Notifications)));
+    saveState();
+    pushToast("Applied layout: " + p.name, ToastKind::Success);
+    zd::events::PulseEvent ev;
+    ev.source = "ext.layouts";
+    ev.category = zd::events::EventCategory::Extension;
+    ev.severity = zd::events::EventSeverity::Info;
+    ev.code = "LAYOUT_APPLIED";
+    ev.title = "Applied layout: " + p.name;
+    pulse_.publish(std::move(ev));
+}
+
+void IdeShell::startAsyncTimelineLoad() {
+    if (pendingTimeline_.has_value()) return;
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath() || cachedGitExe_.empty()) {
+        timelineEntries_.clear();
+        timelineFile_.clear();
+        return;
+    }
+    const std::filesystem::path fpath = api->path();
+    timelineFile_ = fpath.string();
+    const auto root = workspaceRoot_;
+    const std::string gitExe = cachedGitExe_;
+    pendingTimeline_ = std::async(std::launch::async, [this, root, fpath, gitExe]() {
+        return fileTimeline_.loadHistory(root, fpath, gitExe, opCoordinator_, &pulse_);
+    });
+}
+
+void IdeShell::renderBreadcrumbsModal() {
+    if (!showBreadcrumbsModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 300.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Breadcrumbs & Symbol Bar (zd.ui.breadcrumbs)", &showBreadcrumbsModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kEmerald);
+
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        ImGui::TextDisabled("Open a C/C++ file to inspect its breadcrumb path & active symbol.");
+        ImGui::End();
+        return;
+    }
+    int row = 0, col = 0;
+    api->getCaret(row, col);
+    const std::string fp = api->path();
+    if (fp != cppCachePath_ || api->version() != cppCacheVersion_) {
+        const std::string src = api->text();
+        cppOutlineCache_ = zd::cpp::CppTools::parseOutline(src);
+        cppIncludesCache_ = zd::cpp::CppTools::parseIncludes(src);
+        cppCachePath_ = fp;
+        cppCacheVersion_ = api->version();
+    }
+    const auto trail = zd::extensions::BreadcrumbsExtension::buildTrail(
+        workspaceRoot_, fp, cppOutlineCache_, row + 1);
+    for (std::size_t i = 0; i < trail.pathSegments.size(); ++i) {
+        if (i > 0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled(">");
+            ImGui::SameLine();
+        }
+        ImGui::TextColored(palette::ivoryVec(), "%s", trail.pathSegments[i].c_str());
+    }
+    if (!trail.activeSymbol.empty()) {
+        ImGui::Separator();
+        ImGui::TextColored(palette::goldVec(), "Enclosing [%s]: %s (line %d)",
+                           trail.activeSymbolKind.c_str(), trail.activeSymbol.c_str(), trail.symbolLine);
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Symbols (%zu)", cppOutlineCache_.size());
+    if (beginHiddenScroll("##zd_bc_syms", ImVec2(0, 0), true)) {
+        for (const auto& s : cppOutlineCache_) {
+            if (ImGui::Selectable(("[" + s.kind + "] " + s.name + " :" + std::to_string(s.line)).c_str())) {
+                openFileAtLocation(fp, s.line, 1);
+                showBreadcrumbsModal_ = false;
+            }
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderRegexLabModal() {
+    if (!showRegexLabModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 500.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Regex & Format Tester Lab (zd.ui.regexlab)", &showRegexLabModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kAmethyst);
+
+    bool changed = false;
+    changed |= ImGui::InputTextWithHint("Pattern##rxp", "e.g. (\\w+)\\s*=\\s*(\\d+)", regexPatternBuf_, sizeof(regexPatternBuf_));
+    changed |= ImGui::InputTextWithHint("Replace##rxr", "e.g. $1: $2", regexReplaceBuf_, sizeof(regexReplaceBuf_));
+    changed |= ImGui::Checkbox("Case Sensitive##rxc", &regexCaseSensitive_);
+    changed |= ImGui::InputTextMultiline("Sample Input##rxi", regexInputBuf_, sizeof(regexInputBuf_), ImVec2(-1, 110.0f));
+    if (changed) {
+        regexResult_ = zd::extensions::RegexLab::evaluate(
+            regexPatternBuf_, regexInputBuf_, regexReplaceBuf_, regexCaseSensitive_,
+            &opCoordinator_, &pulse_);
+    }
+
+    if (!regexResult_.valid) {
+        ImGui::TextColored(palette::crimsonVec(), "Regex error: %s", regexResult_.error.c_str());
+    } else {
+        ImGui::TextColored(palette::emeraldVec(), "Matches: %zu", regexResult_.matches.size());
+    }
+    if (beginHiddenScroll("##zd_rx_out", ImVec2(0, 120.0f), true)) {
+        for (std::size_t i = 0; i < regexResult_.matches.size(); ++i) {
+            const auto& m = regexResult_.matches[i];
+            ImGui::Text("#%zu @%zu: %s", i + 1, m.offset, m.fullMatch.c_str());
+            for (std::size_t gi = 0; gi < m.groups.size(); ++gi) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("[$%zu=%s]", gi + 1, m.groups[gi].c_str());
+            }
+        }
+    }
+    endHiddenScroll();
+    ImGui::TextDisabled("Replace Preview:");
+    ImGui::InputTextMultiline("##rx_prev", const_cast<char*>(regexResult_.replaced.c_str()),
+                              regexResult_.replaced.size() + 1, ImVec2(-1, 88.0f),
+                              ImGuiInputTextFlags_ReadOnly);
+    ImGui::End();
+}
+
+void IdeShell::renderLayoutsModal() {
+    if (!showLayoutsModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 420.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Session & Layout Presets (zd.ui.layouts)", &showLayoutsModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kEmerald);
+
+    if (beginHiddenScroll("##zd_ly_list", ImVec2(0, 240.0f), true)) {
+        for (const auto& p : layoutPresets_.all()) {
+            ImGui::TextColored(palette::ivoryVec(), "%s", p.name.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("(side=%s %.0f, bot=%s %.0f)",
+                                p.sidebarOpen ? "on" : "off", p.sidebarWidth,
+                                p.bottomOpen ? "on" : "off", p.bottomHeight);
+            if (ImGui::SmallButton(("Apply##lya_" + p.id).c_str())) {
+                applyLayoutPreset(p);
+                showLayoutsModal_ = false;
+            }
+            if (!p.builtin) {
+                wrapBeforeButton(("Delete##lyd_" + p.id).c_str());
+                if (ImGui::SmallButton(("Delete##lyd_" + p.id).c_str())) {
+                    std::string err;
+                    if (layoutPresets_.removePreset(p.id, opCoordinator_, pulse_, &err)) {
+                        layoutPresets_.saveToFile(workspaceRoot_ / ".zerodeaths" / "layouts.json",
+                                                  preservation_, opCoordinator_, pulse_, &err);
+                    }
+                }
+            }
+            ImGui::Separator();
+        }
+    }
+    endHiddenScroll();
+
+    ImGui::InputTextWithHint("##ly_name", "Save current layout as...", layoutNameBuf_, sizeof(layoutNameBuf_));
+    wrapBeforeButton("Save Current");
+    if (ImGui::Button("Save Current") && layoutNameBuf_[0] != '\0') {
+        zd::extensions::LayoutPreset lp;
+        lp.name = layoutNameBuf_;
+        lp.sidebarOpen = sidebarOpen_;
+        lp.bottomOpen = bottomOpen_;
+        lp.sidebarWidth = sidebarW_;
+        lp.bottomHeight = bottomH_;
+        lp.activeSidebar = static_cast<int>(activeSidebar_);
+        lp.activeBottom = static_cast<int>(activeBottom_);
+        std::string err;
+        if (layoutPresets_.upsertPreset(lp, opCoordinator_, pulse_, &err)) {
+            layoutPresets_.saveToFile(workspaceRoot_ / ".zerodeaths" / "layouts.json",
+                                      preservation_, opCoordinator_, pulse_, &err);
+            layoutNameBuf_[0] = '\0';
+            pushToast("Saved layout preset", ToastKind::Success);
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderTimelineModal() {
+    if (!showTimelineModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Git Blame & File Timeline (zd.ui.timeline)", &showTimelineModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kAmethyst);
+    if (ImGui::SmallButton(pendingTimeline_.has_value() ? "Loading..." : "Refresh Active File") &&
+        !pendingTimeline_.has_value()) {
+        startAsyncTimelineLoad();
+    }
+    wrapSameLine(180.0f);
+    ImGui::TextDisabled("%s", timelineFile_.empty() ? "(no active file)" : std::filesystem::path(timelineFile_).filename().string().c_str());
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_tl_list", ImVec2(0, 0), true)) {
+        for (const auto& e : timelineEntries_) {
+            const std::string lbl = e.commitId + "  [" + e.date + "]  " + e.author + "  —  " + e.summary + "##tl_" + e.commitId;
+            if (ImGui::Selectable(lbl.c_str())) {
+                openCommitDiff(e.commitId);
+                showTimelineModal_ = false;
+            }
+        }
+        if (timelineEntries_.empty() && !pendingTimeline_.has_value()) {
+            ImGui::TextDisabled("No commit history found for the active file (or file is untracked).");
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderPackageBridgeModal() {
+    if (!showPkgModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 420.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Package Bridge (zd.pkg.deps — vcpkg + Conan)", &showPkgModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kEmerald);
+    if (ImGui::SmallButton("Rescan Manifests")) {
+        pkgReport_ = packageBridge_.discover(workspaceRoot_, opCoordinator_, &pulse_);
+    }
+    wrapSameLine(180.0f);
+    ImGui::TextDisabled("%s", pkgReport_.summary.c_str());
+    ImGui::Separator();
+
+    ImGui::TextColored(palette::ivoryVec(), "Detected Manifests");
+    for (const auto& mf : pkgReport_.manifestFiles) ImGui::BulletText("%s", mf.c_str());
+    if (pkgReport_.manifestFiles.empty()) ImGui::TextDisabled("No vcpkg.json, conanfile.txt, or conanfile.py at workspace root.");
+    ImGui::Separator();
+    ImGui::TextColored(palette::ivoryVec(), "Declared Dependencies (%zu)", pkgReport_.dependencies.size());
+    if (beginHiddenScroll("##zd_pkg_list", ImVec2(0, 0), true)) {
+        for (const auto& d : pkgReport_.dependencies) {
+            ImGui::BulletText("[%s] %s %s (%s)", d.manager.c_str(), d.name.c_str(),
+                              d.version.c_str(), d.sourceFile.c_str());
+        }
+    }
+    endHiddenScroll();
     ImGui::End();
 }
 

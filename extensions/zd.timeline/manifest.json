@@ -1,0 +1,16 @@
+{
+  "id": "zd.ui.timeline",
+  "displayName": "Git Blame & File Timeline",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["vcs.read"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.timeline"],
+  "ownsTargets": ["file_timeline_panel"],
+  "priority": 47
+}

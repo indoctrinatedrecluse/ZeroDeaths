@@ -1,0 +1,16 @@
+{
+  "id": "zd.ui.breadcrumbs",
+  "displayName": "Breadcrumbs & Symbol Bar",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["editor.read"],
+  "requiresExtensions": [
+    { "id": "zd.lsp.clangd", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.breadcrumbs"],
+  "ownsTargets": ["editor_breadcrumb_bar"],
+  "priority": 50
+}

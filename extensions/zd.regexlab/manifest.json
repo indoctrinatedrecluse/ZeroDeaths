@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.regexlab",
+  "displayName": "Regex & Format Tester Lab",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.regexlab"],
+  "ownsTargets": ["regex_lab_panel"],
+  "priority": 49
+}
