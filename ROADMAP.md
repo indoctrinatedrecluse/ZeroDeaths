@@ -1,0 +1,120 @@
+# ZeroDeaths Roadmap & Status
+
+This file tracks milestone progress, pinned component versions, verification details, platform notes, and upcoming work. For the high-level project overview, stack, and architecture, see [README.md](README.md).
+
+---
+
+## Phased Roadmap
+
+| Phase | Milestone | Status | Key Deliverables |
+| --- | --- | --- | --- |
+| **Phase 0** | **Repo Foundation & License Ledger** | Complete | CMake + vcpkg build skeleton; `nealmick/ned` (`ned_embed`) submodule; Apache-2.0 `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`. |
+| **Phase 1** | **Usable C/C++ IDE Core** | Complete | `ProjectProvider` + CMake Presets/File API + Ninja + `compile_commands.json` sync; `clangd` bridge; `lldb-dap` DAP client; persistent ConPTY/pipe session manager; atomic save + WAL preservation. |
+| **Phase 2** | **Colocated `jj` + Git Studio & AST Review** | Complete | Colocated `jj` + Git workspace manager; parallel isolated workspaces + undo log; LCS diff & 3-way merge conflict resolution; `diffmantic` JSON AST diff + `difftastic` CLI runners. |
+| **Phase 3** | **Code Intelligence, Profiling & Testing** | Complete | `ast-grep` structural search/rewrite (atomic save); `SCIP` symbol index; `Tracy` capture args; ASan/UBSan/TSan/MSan report parser; GoogleTest / Google Benchmark JSON parsers. |
+| **Phase 4** | **AI Agents (ACP/MCP) & Local Inference** | Complete | `ModelRouter`, `McpRouter`, `AcpSessionManager`, and the companion Rust `zd-ai` sidecar built on official `agent-client-protocol`, `rmcp`, and `genai` SDKs. |
+| **Phase 5** | **Extensions, Extra Builds, Fuzzing & Docs** | Complete | `PluginRegistry` + optional Lua 5.4 host seam; `Meson`/`Bazel`/`Buck2` `ProjectProvider`s; clean-room Dash docset reader; Doxygen/Sphinx/WinDbg/`libFuzzer`/`AFL++`/`Semgrep` integration. |
+
+---
+
+## Completed Milestones & Details
+
+### Phase 0 — Foundation & License Ledger
+- Licensed **ZeroDeaths** under **Apache License 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+- Added [`nealmick/ned`](https://github.com/nealmick/ned) at `third_party/ned` (pinned at `2d3e9b53`) with all 23 nested submodules.
+- Defaulted `-DZD_ENABLE_TERMINAL=OFF` in [CMakeLists.txt](CMakeLists.txt) and [CMakePresets.json](CMakePresets.json) to exclude Ned's nested `ImGui-Terminal` (`1a6733b`, BUSL-1.1 non-commercial until 2030-04-27) for pure Apache-2.0 compliance.
+- Verified Windows x64 static build with Visual Studio 2026 (v18.12.1), Ninja, and bundled `vcpkg`.
+
+### Phase 1 — IDE Core
+- `zerodeaths_core` static library (zero ImGui/OpenGL dependencies) with CTest suite (`tests/phase1_tests.cpp`, **35/35 checks passing**).
+- `CMakeProjectProvider` (`src/build/cmake_project_provider.{hpp,cpp}`): `CMakePresets.json` inheritance/macro expansion + sanitizer detection, CMake File API v1 query/reply (`codemodel-v2`), `compile_commands.json` sync, and MSVC/Clang/GCC/linker diagnostic parsing.
+- `PreservationService` (`src/preservation/preservation_service.{hpp,cpp}`): transactional atomic saves (`write-temp -> fsync -> shadow backup -> atomic rename`), WAL snapshots, restore, and pruning.
+- `SessionManager` (`src/process/session_manager.{hpp,cpp}`): native ConPTY + async redirected pipes, shell profile discovery, lifetime decoupled from UI.
+- `DapClient` (`src/debug/dap_client.{hpp,cpp}`): `Content-Length` framed stdio DAP client (`initialize`, `launch`, `setBreakpoints`, `configurationDone`, `continue`, `pause`, `stepOver`, `stepInto`, `stepOut`, `threads`, `stackTrace`, `scopes`, `variables`, `evaluate`, `disconnect`).
+- `clangd_bridge` (`src/lsp/clangd_bridge.{hpp,cpp}`): toolchain discovery (14 tools), `.clangd` generation, and `clang-format` / `clang-tidy` arg builders + diagnostic parser.
+
+### Phase 2 — VCS Studio & Diff/Merge
+- `WorkspaceManager` (`src/vcs/workspace_manager.{hpp,cpp}`): colocated `jj` + Git detection, `jj git init --colocate`, parallel isolated workspaces (`Primary` / `Feature` / `Bugfix` / `Agent`), `commitOrDescribe()`, `newChange()`, `discardFile()`, operation-log undo, and Git worktree fallback.
+- `DiffEngine` (`src/diff/diff_engine.{hpp,cpp}`): LCS line diff, Git/`diff3` conflict parsing & atomic resolution via `PreservationService`, `diffmantic` v0.20.0 `-f json` (`actions` schema) AST diff + summary tallying, and `difftastic` CLI runner.
+- Verified via `tests/phase2_tests.cpp` (**32/32 checks passing**, including live Git repo/worktree create & remove).
+
+### Phase 3 — Code Intelligence, Profiling & Testing
+- `AstGrepClient` (`src/intel/ast_grep_client.{hpp,cpp}`): `ast-grep` search/JSON parsing and atomic rewrite application.
+- `ScipIndex` (`src/intel/scip_index.{hpp,cpp}`): SCIP-compatible symbol/occurrence/dependency store with `toSummaryJson()`.
+- `QualityTools` (`src/quality/quality_tools.{hpp,cpp}`): ASan/UBSan/TSan/MSan report parser, `parseCtestOutput()`, GoogleTest JSON parser, Google Benchmark JSON regression detector, and `Tracy` capture command builder.
+- Verified via `tests/phase3_tests.cpp` (**19/19 checks passing**).
+
+### Phase 4 — AI Subsystem & `zd-ai` Sidecar
+- `ModelRouter` (`src/ai/model_router.{hpp,cpp}`): OpenAI-compat, Anthropic-compat, Gemini, Ollama, and `llama.cpp` server providers with task routing and JSON persistence.
+- `AiHttpClient` (`src/ai/http_client.{hpp,cpp}`): async `libcurl` transport + `extractResponseText()` for OpenAI/Ollama/`llama.cpp`, Anthropic, and Gemini payloads.
+- `McpRouter` (`src/ai/mcp_router.{hpp,cpp}`): JSON-RPC 2.0 dispatcher with 5 built-in read-only IDE tools.
+- `AcpSessionManager` (`src/ai/acp_session.{hpp,cpp}`): async NDJSON stdio transport (`stderr` strictly separated from `stdout`), isolated workspace bindings, and approval gate queue.
+- Companion Rust sidecar ([`sidecar/zd-ai/`](sidecar/zd-ai/)):
+  - `agent-client-protocol` `5.10.0` (Apache-2.0)
+  - `rmcp` `3.17.0` (Apache-2.0, `chrono` excluded per `RUSTSEC-2026-0543`)
+  - `genai` `0.2.0-rc.2` (MIT OR Apache-2.0)
+  - Exposes ACP v1 stdio agent with multi-turn history, LLM-initiated tool calling (`list_files`, `read_file`, `search_text`, `vcs_status`, approval-gated atomic `write_file`), streaming fallback (`exec_chat_stream`), slash commands (`/help`, `/status`, `/files`, `/read`, `/search`), and standalone `--mcp-stdio [root]` MCP server mode.
+  - Verified via `cargo test` (**4/4 passing, 0 warnings**), `scripts/verify-live-acp.ps1`, and `scripts/verify-live-mcp.ps1`.
+- Verified via `tests/phase4_tests.cpp`.
+
+### Phase 5 — Extensions, Extra Builds & Extras
+- `PluginRegistry` (`src/ext/plugin_registry.{hpp,cpp}`) and optional `LuaPluginHost` (`src/ext/lua_plugin_host.{hpp,cpp}`) behind `-DZD_ENABLE_LUA=OFF`.
+- `MesonProjectProvider`, `BazelProjectProvider`, and `Buck2ProjectProvider` (`src/build/extra_providers.{hpp,cpp}`).
+- `ExtrasToolkit` (`src/extras/extras_toolkit.{hpp,cpp}`): clean-room Dash docset reader, Doxygen/Sphinx/WinDbg/`libFuzzer`/`AFL++` args, and `Semgrep` JSON parser.
+- Verified via `tests/phase5_tests.cpp` (**15/15 checks passing**).
+
+---
+
+## Consolidated IDE Shell & Daily-Driver Features
+
+- **Frameless Skull & Bones Shell** ([`src/ui/ide_shell.cpp`](src/ui/ide_shell.cpp)): custom Win32 frameless title bar (with Min/Max/Close & Aero Snap), target picker pill, Activity Rail, drag-resizable collapsible Sidebar & Bottom Drawer, Status Bar, Toast Notifications, Command Palette, About Modal, and Zero Deaths Settings Modal.
+- **Zero-patch Ned branding** ([`cmake/brand_ned.cmake`](cmake/brand_ned.cmake)): build-time branded/enhanced copies of `workbench.cpp`, `welcome.cpp`, and `gutter_view.cpp` keep `third_party/ned` completely unmodified on disk.
+- **Editor Gutter Debugging**: crimson enabled dots, crimson+gold conditional dots, hollow disabled rings, left-click toggle, right-click `Edit Breakpoint` condition modal, gold paused execution arrow, and thread-safe auto-jump on DAP `stopped`.
+- **Keyboard Shortcuts**:
+  - `Ctrl+Shift+P` Command Palette | ``Ctrl+` `` Toggle Bottom Drawer / Terminal | `Ctrl+Shift+B` Build
+  - `F5` Debug (BP) / Continue | `Ctrl+F5` Run (no debugger) | `Shift+F5` Stop Debugging
+  - `F9` Toggle Breakpoint at Caret | `F10` / `F11` / `Shift+F11` Step Over / Into / Out
+- **Persistence**: `.zerodeaths/state.json` (`src/core/ide_state.{hpp,cpp}`) persists layout/splitter sizes, active tabs, preset, target ID, breakpoints, watch expressions, `formatOnSave`, `showToasts`, `debugStopOnEntry`, `preferLocalAi`, and `ModelRouter` JSON.
+- **ANSI Terminal**: `AnsiParser` (`src/process/ansi_parser.{hpp,cpp}`) renders 16-color + 24-bit RGB SGR codes and strips non-SGR CSI/OSC sequences.
+- **Unified Diagnostics**: Bottom `Problems` tab and status bar `E:/W:` counts merge `[build]`, `[clangd]`, and `[tidy]` diagnostics with click-to-jump.
+- **VCS & Quality UI**: Commit / `jj describe` / `New Change` / Revert (with pre-revert WAL backup), interactive 3-way merge buttons (`Accept Ours / Theirs / Base / Both`), structured CTest pass/fail explorer with auto-parsed sanitizer output, `clang-format` (atomic save + reload), `clang-tidy`, `ast-grep` atomic rewrite, and AST Diff summary bar.
+
+---
+
+## Release Packaging, CI & Cross-Platform Readiness
+
+> **Nothing has been tagged, published, or released yet.** Packaging and CI mechanisms are prepared locally only.
+
+- **Local Packaging:** `cmake/packaging.cmake` (CPack) and `.\scripts\package-release.ps1 -Config release` generate local archives + SHA-256 checksums in `dist/` (gitignored), staging `ZeroDeaths.exe`, `zd-ai.exe` (when built), icons, licenses, and docs.
+- **CI Workflows:**
+  - `.github/workflows/ci.yml`: Windows x64 configure, build, and CTest on push/PR (`ZD_ENABLE_TERMINAL=OFF`).
+  - `.github/workflows/release-package.yml`: strictly `workflow_dispatch` manual-only with `confirm_publish: false` by default.
+- **POSIX Backend Readiness:** `DapClient` and `DiffEngine` include guarded `#else` POSIX `fork`/`execvp`/pipe implementations alongside the Windows backends (untested on Linux/macOS host yet).
+- **Lua 5.4 Plugin Seam:** `-DZD_ENABLE_LUA=OFF` by default; discovers `*.lua` scripts cleanly when disabled and exposes `zd.log`, `zd.register_command`, and `zd.on` when enabled.
+
+---
+
+## Verification Scripts & Installed Tool Matrix
+
+```powershell
+.\scripts\build.ps1 -Test              # Build Debug & run all 10 CTest suites
+.\scripts\verify-live-tools.ps1        # Verify 13 external tool checks
+.\scripts\verify-live-dap.ps1          # Live end-to-end lldb-dap session (CodeView/PDB)
+.\scripts\verify-live-acp.ps1          # Live ACP v1 stdio handshake with zd-ai.exe
+.\scripts\verify-live-mcp.ps1          # Live rmcp 3.17.0 MCP stdio server check
+.\scripts\package-release.ps1 -DryRun  # Preview local CPack archive creation
+```
+
+- **Windows `lldb-dap` Note:** LLVM `23.1.7`'s `liblldb.dll` delay-loads `python3.dll`. `DapClient::launchAdapter` automatically locates `%LOCALAPPDATA%\Python\pythoncore-*` (or `%ProgramFiles%\Python*`) and prepends it to the child process `PATH` if `python3.dll` is not already on `PATH`. Default Windows CodeView/PDB (`clang++ -g`) debugs cleanly with zero linker warnings; `-gdwarf-4` also works with COFF long-section linker warnings.
+- **Verified Local CLI Tools:** LLVM `23.1.7` (`clangd`, `clang-format`, `clang-tidy`, `lldb-dap`, `clang++`), `jj` `v0.48.0`, `difft` `v0.72.0`, `diffm` `v0.20.0`, `ast-grep` `v0.51.4`, `tracy-capture` `0.15.1`, `semgrep` `1.190.0`.
+
+---
+
+## Pre-Release / Upcoming Feature Backlog
+
+- Expand `zd-ai` with richer workspace actions (diff preview before `write_file`, shell command execution tool behind approval gates, context compaction, and live provider/model selector UI in Settings).
+- Add active-file breadcrumb bar, Explorer right-click file ops & VCS badges, and scroll/caret preservation on `clang-format` reload.
+- Wire `zd-ai` tool calls directly to IDE-side `SCIP` index, `clangd` symbols, and live build diagnostics over MCP.
+- Add interactive GoogleTest / Catch2 / doctest per-test re-run tree and Google Benchmark historical chart.
+- Enable & exercise `-DZD_ENABLE_LUA=ON` with sample Lua 5.4 plugins.
+- Complete live visual/DPI audit (1280×720, 1440×900, high-DPI), POSIX CI validation, and optional Windows installer (NSIS/WiX) before tagging a release.
