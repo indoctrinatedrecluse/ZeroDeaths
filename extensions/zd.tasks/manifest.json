@@ -1,0 +1,16 @@
+{
+  "id": "zd.tasks.runner",
+  "displayName": "Tasks Runner & Build Profiles",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["process.launch:custom", "storage.tasks.read", "storage.tasks.write"],
+  "requiresExtensions": [
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["tasks.runner"],
+  "ownsTargets": ["task_provider"],
+  "priority": 64
+}

@@ -92,6 +92,12 @@ This file tracks milestone progress, pinned component versions, verification det
 - **Snippet Manager Extension & GUI Polish:**
   - **Snippet Manager** (`zd.editor.snippets`, `src/extensions/snippet_manager.{hpp,cpp}`, `extensions/zd.snippets/manifest.json`): 26 built-in snippets across C++, C, CMake, Rust, and general templates + WAL-backed user snippets (`.zerodeaths/snippets.json`), registered with Foundry (`ExtensionManager`), coordinated via Resolve `OperationCoordinator` exclusive-write leases, reporting lifecycle/insert events to Pulse (`EventHub`), and exposed through the Snippet Manager modal, Explorer, C/C++ tab, Extensions panel, and Command Palette.
   - **Window, Layout & Highlighting Fixes**: Windows `WIN32_EXECUTABLE` + `/ENTRY:mainCRTStartup` (no background console window), launch maximized by default, `-Run`/`-run` launch working directory fixed to repo root, foreground draw-list splitters with 10px hit bands and grip pills (capped to ±30% + dynamic viewport fit), non-overlapping header/titlebar badges, wrapping/full-width Explorer controls with hidden horizontal scroll, and guaranteed post-build staging of Tree-sitter `queries/*.scm` next to `ZeroDeaths.exe`.
+- **Extension Ecosystem — Batch 1 (all wired to Foundry + Resolve + Coordinator Leases + Pulse):**
+  - **Tasks Runner** (`zd.tasks.runner`, `src/extensions/task_runner.{hpp,cpp}`, `extensions/zd.tasks/manifest.json`): built-in + WAL-backed custom tasks (`.zerodeaths/tasks.json`), `process.task.<id>` lease guard, Command Palette quick-run.
+  - **Bookmarks & Breakpoint Presets** (`zd.editor.bookmarks`, `src/extensions/bookmark_manager.{hpp,cpp}`, `extensions/zd.bookmarks/manifest.json`): pin/toggle/jump `file:line` bookmarks (`.zerodeaths/bookmarks.json`) and one-click promotion to debugger breakpoints.
+  - **TODO / FIXME / HACK Explorer** (`zd.ui.todos`, `src/extensions/todo_scanner.{hpp,cpp}`, `extensions/zd.todos/manifest.json`): async background workspace scanner under `SharedRead` lease with tag filtering and click-to-jump.
+  - **Theme & Accent Studio** (`zd.ui.themes`, `src/extensions/theme_studio.{hpp,cpp}`, `extensions/zd.themes/manifest.json`): 6 curated presets + custom live color/rounding editor persisted to `.zerodeaths/theme.json`.
+  - **Keybind & Shortcut Remapper** (`zd.ui.keybinds`, `src/extensions/keybind_manager.{hpp,cpp}`, `extensions/zd.keybinds/manifest.json`): editable shortcut map (`.zerodeaths/keybinds.json`) with duplicate chord conflict detection and Pulse warnings.
 
 ---
 

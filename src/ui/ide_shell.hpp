@@ -13,8 +13,13 @@
 #include "diff/diff_engine.hpp"
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
+#include "extensions/bookmark_manager.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/keybind_manager.hpp"
 #include "extensions/snippet_manager.hpp"
+#include "extensions/task_runner.hpp"
+#include "extensions/theme_studio.hpp"
+#include "extensions/todo_scanner.hpp"
 #include "extensions/wasm_extension_host.hpp"
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
@@ -167,6 +172,14 @@ class IdeShell {
     void renderAboutModal();
     void renderCommandPaletteModal();
     void renderSnippetsModal();
+    void renderTasksModal();
+    void renderBookmarksModal();
+    void renderTodosModal();
+    void renderThemesModal();
+    void renderKeybindsModal();
+    void applyThemeToImGui(const zd::extensions::ThemePreset& t);
+    void startAsyncTodoScan();
+    void runTaskEntry(const zd::extensions::TaskEntry& task);
     void insertSnippetIntoEditor(const zd::extensions::SnippetEntry& s);
     void renderBreakpointConditionModal();
     void renderSettingsModal();
@@ -274,8 +287,33 @@ class IdeShell {
     zd::toolchains::ToolchainInventory toolchainInv_;
     zd::extensions::ExtensionManager extManager_;
     zd::extensions::SnippetManager snippetManager_;
+    zd::extensions::TaskRunner taskRunner_;
+    zd::extensions::BookmarkManager bookmarkManager_;
+    zd::extensions::TodoScanner todoScanner_;
+    zd::extensions::ThemeStudio themeStudio_;
+    zd::extensions::KeybindManager keybindManager_;
     zd::extensions::WasmExtensionHost wasmHost_;
     bool showSnippetsModal_ = false;
+    bool showTasksModal_ = false;
+    bool showBookmarksModal_ = false;
+    bool showTodosModal_ = false;
+    bool showThemesModal_ = false;
+    bool showKeybindsModal_ = false;
+    char taskFilterBuf_[128]{};
+    char taskLabelBuf_[128]{};
+    char taskCmdBuf_[128]{};
+    char taskArgsBuf_[256]{};
+    char taskKindBuf_[32] = "shell";
+    bool taskAutoTui_ = false;
+    char bmFilterBuf_[128]{};
+    char bmLabelBuf_[128]{};
+    int todoTagFilterIdx_ = 0;
+    std::vector<zd::extensions::TodoItem> todoItems_;
+    std::optional<std::future<std::vector<zd::extensions::TodoItem>>> pendingTodoScan_;
+    char keybindEditBuf_[64]{};
+    std::string editingKeybindId_;
+    zd::extensions::ThemePreset customThemeDraft_;
+    bool customThemeDraftInit_ = false;
     char snippetFilterBuf_[128]{};
     int snippetLangIdx_ = 0;
     std::string selectedSnippetId_;

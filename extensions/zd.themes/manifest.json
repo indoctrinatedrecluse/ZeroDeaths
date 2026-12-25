@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.themes",
+  "displayName": "Theme & Accent Studio",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["ui.theme.apply", "storage.theme.read", "storage.theme.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.theme"],
+  "ownsTargets": ["theme_provider"],
+  "priority": 56
+}

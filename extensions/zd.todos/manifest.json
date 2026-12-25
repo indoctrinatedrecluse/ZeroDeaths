@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.todos",
+  "displayName": "TODO / FIXME / HACK Explorer",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["workspace.read", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.todos"],
+  "ownsTargets": ["todo_panel"],
+  "priority": 58
+}

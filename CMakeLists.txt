@@ -151,8 +151,13 @@ add_library(zerodeaths_core STATIC
   src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
+  src/extensions/bookmark_manager.cpp
   src/extensions/extension_manager.cpp
+  src/extensions/keybind_manager.cpp
   src/extensions/snippet_manager.cpp
+  src/extensions/task_runner.cpp
+  src/extensions/theme_studio.cpp
+  src/extensions/todo_scanner.cpp
   src/extensions/wasm_extension_host.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
@@ -355,6 +360,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_ide_features_tests tests/ide_features_tests.cpp)
   target_link_libraries(zerodeaths_ide_features_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_ide_features_tests COMMAND zerodeaths_ide_features_tests)
+
+  add_executable(zerodeaths_batch1_extensions_tests tests/batch1_extensions_tests.cpp)
+  target_link_libraries(zerodeaths_batch1_extensions_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_batch1_extensions_tests COMMAND zerodeaths_batch1_extensions_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

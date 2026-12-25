@@ -1,0 +1,16 @@
+{
+  "id": "zd.editor.bookmarks",
+  "displayName": "Bookmarks & Breakpoint Presets",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["editor.navigate", "debug.breakpoints.write", "storage.bookmarks.read", "storage.bookmarks.write"],
+  "requiresExtensions": [
+    { "id": "zd.debug.lldb", "constraint": "", "optional": true, "deferred": false }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["editor.bookmarks"],
+  "ownsTargets": ["bookmark_store"],
+  "priority": 61
+}

@@ -135,6 +135,11 @@ IdeShell::IdeShell(Workbench& workbench,
     refreshToolchain();
     extManager_.registerBuiltinManifests();
     snippetManager_.registerWithIde(extManager_, &pulse_);
+    taskRunner_.registerWithIde(extManager_, &pulse_);
+    bookmarkManager_.registerWithIde(extManager_, &pulse_);
+    todoScanner_.registerWithIde(extManager_, &pulse_);
+    themeStudio_.registerWithIde(extManager_, &pulse_);
+    keybindManager_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -304,6 +309,17 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     extManager_.scanExtensionsDir(root / ".zerodeaths" / "extensions");
     snippetManager_.registerWithIde(extManager_, &pulse_);
     snippetManager_.loadFromFile(root / ".zerodeaths" / "snippets.json", &pulse_);
+    taskRunner_.registerWithIde(extManager_, &pulse_);
+    taskRunner_.loadFromFile(root / ".zerodeaths" / "tasks.json", &pulse_);
+    bookmarkManager_.registerWithIde(extManager_, &pulse_);
+    bookmarkManager_.loadFromFile(root / ".zerodeaths" / "bookmarks.json", &pulse_);
+    todoScanner_.registerWithIde(extManager_, &pulse_);
+    themeStudio_.registerWithIde(extManager_, &pulse_);
+    if (themeStudio_.loadFromFile(root / ".zerodeaths" / "theme.json", &pulse_)) {
+        applyThemeToImGui(themeStudio_.active());
+    }
+    keybindManager_.registerWithIde(extManager_, &pulse_);
+    keybindManager_.loadFromFile(root / ".zerodeaths" / "keybinds.json", &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -567,6 +583,16 @@ void IdeShell::pollBackgroundState() {
             vcsRefreshRequested_ = false;
             refreshVcs();
         }
+    }
+
+    // Poll async TODO scan results without blocking the UI thread
+    if (pendingTodoScan_.has_value() &&
+        pendingTodoScan_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        todoItems_ = pendingTodoScan_->get();
+        pendingTodoScan_.reset();
+        const auto sum = zd::extensions::TodoScanner::summarize(todoItems_);
+        pushToast("TODO scan: " + std::to_string(sum.total) + " marker(s) found",
+                  (sum.fixmeCount + sum.bugCount > 0) ? ToastKind::Warning : ToastKind::Success);
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1662,6 +1688,11 @@ void IdeShell::render() {
     }
     renderCommandPaletteModal();
     renderSnippetsModal();
+    renderTasksModal();
+    renderBookmarksModal();
+    renderTodosModal();
+    renderThemesModal();
+    renderKeybindsModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -4304,7 +4335,9 @@ void IdeShell::renderSplitters() {
     const ImGuiIO& io = ImGui::GetIO();
     constexpr float kHit = 10.0f;
     const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-    const bool modalBlock = showAbout_ || showCmdPalette_ || showSettings_ || showBpCondModal_ || showSnippetsModal_ || showCppPreviewModal_;
+    const bool modalBlock = showAbout_ || showCmdPalette_ || showSettings_ || showBpCondModal_ ||
+                            showSnippetsModal_ || showTasksModal_ || showBookmarksModal_ ||
+                            showTodosModal_ || showThemesModal_ || showKeybindsModal_ || showCppPreviewModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4658,6 +4691,24 @@ void IdeShell::renderSidebarExtensions() {
             if (m.id == zd::extensions::SnippetManager::kExtensionId && en) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Open##ext_open_sn")) showSnippetsModal_ = true;
+            } else if (m.id == zd::extensions::TaskRunner::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_tk")) showTasksModal_ = true;
+            } else if (m.id == zd::extensions::BookmarkManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_bm")) showBookmarksModal_ = true;
+            } else if (m.id == zd::extensions::TodoScanner::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_td")) {
+                    showTodosModal_ = true;
+                    if (todoItems_.empty() && !pendingTodoScan_.has_value()) startAsyncTodoScan();
+                }
+            } else if (m.id == zd::extensions::ThemeStudio::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_th")) showThemesModal_ = true;
+            } else if (m.id == zd::extensions::KeybindManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_kb")) showKeybindsModal_ = true;
             }
         }
         ImGui::Separator();
@@ -4970,6 +5021,43 @@ void IdeShell::renderCommandPaletteModal() {
         add("Snippets", "Insert: " + sn.title + " [" + sn.prefix + "]", "",
             [this, sn]() { insertSnippetIntoEditor(sn); });
     }
+    add("Tasks", "Open Tasks Runner", keybindManager_.chordFor("zd.ext.tasks"), [&]() { showTasksModal_ = true; });
+    for (const auto& tk : taskRunner_.all()) {
+        add("Tasks", "Run: " + tk.label, "", [this, tk]() { runTaskEntry(tk); });
+    }
+    add("Bookmarks", "Open Bookmarks", keybindManager_.chordFor("zd.ext.bookmarks"), [&]() { showBookmarksModal_ = true; });
+    add("Bookmarks", "Toggle Bookmark at Caret", "", [this]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            int row = 0, col = 0;
+            api->getCaret(row, col);
+            bool added = false;
+            std::string err;
+            if (bookmarkManager_.toggle(api->path(), row + 1, "", opCoordinator_, pulse_, &added, &err)) {
+                bookmarkManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "bookmarks.json", preservation_, opCoordinator_, pulse_, &err);
+                pushToast(added ? "Bookmark added" : "Bookmark removed", ToastKind::Info);
+            }
+        }
+    });
+    for (const auto& bm : bookmarkManager_.all()) {
+        add("Bookmarks", "Jump: " + bm.label, "", [this, bm]() { openFileAtLocation(bm.file, bm.line, 1); });
+    }
+    add("TODOs", "Open TODO / FIXME Explorer", "", [&]() {
+        showTodosModal_ = true;
+        if (todoItems_.empty() && !pendingTodoScan_.has_value()) startAsyncTodoScan();
+    });
+    add("TODOs", "Rescan Workspace TODOs", "", [&]() { startAsyncTodoScan(); });
+    add("Themes", "Open Theme & Accent Studio", "", [&]() { showThemesModal_ = true; });
+    for (const auto& th : themeStudio_.presets()) {
+        add("Themes", "Apply: " + th.name, "", [this, th]() {
+            std::string err;
+            if (themeStudio_.applyPreset(th.id, opCoordinator_, pulse_, &err)) {
+                applyThemeToImGui(themeStudio_.active());
+                themeStudio_.saveToFile(workspaceRoot_ / ".zerodeaths" / "theme.json", preservation_, opCoordinator_, pulse_, &err);
+                pushToast("Applied theme: " + th.name, ToastKind::Success);
+            }
+        });
+    }
+    add("Keybinds", "Open Keybind & Shortcut Remapper", "", [&]() { showKeybindsModal_ = true; });
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -5042,6 +5130,11 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "Git") catCol = palette::kGold;
             else if (it.category == "TUI" || it.category == "Terminal") catCol = palette::kCyan;
             else if (it.category == "Snippets") catCol = palette::kEmerald;
+            else if (it.category == "Tasks") catCol = palette::kGold;
+            else if (it.category == "Bookmarks") catCol = palette::kCyan;
+            else if (it.category == "TODOs") catCol = palette::kCrimsonHot;
+            else if (it.category == "Themes") catCol = palette::kAmethyst;
+            else if (it.category == "Keybinds") catCol = palette::kIceBlue;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -5219,6 +5312,396 @@ void IdeShell::renderSnippetsModal() {
             }
         }
     }
+    ImGui::End();
+}
+
+void IdeShell::applyThemeToImGui(const zd::extensions::ThemePreset& t) {
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.FrameRounding = t.frameRounding;
+    ImVec4* c = st.Colors;
+    const ImVec4 acc(t.accent[0], t.accent[1], t.accent[2], t.accent[3]);
+    const ImVec4 accH(t.accentHover[0], t.accentHover[1], t.accentHover[2], t.accentHover[3]);
+    const ImVec4 panel(t.bgPanel[0], t.bgPanel[1], t.bgPanel[2], t.bgPanel[3]);
+    const ImVec4 child(t.bgChild[0], t.bgChild[1], t.bgChild[2], t.bgChild[3]);
+    const ImVec4 txt(t.text[0], t.text[1], t.text[2], t.text[3]);
+    c[ImGuiCol_WindowBg] = panel;
+    c[ImGuiCol_ChildBg] = child;
+    c[ImGuiCol_Text] = txt;
+    c[ImGuiCol_CheckMark] = accH;
+    c[ImGuiCol_SliderGrab] = acc;
+    c[ImGuiCol_SliderGrabActive] = accH;
+    c[ImGuiCol_SeparatorHovered] = accH;
+    c[ImGuiCol_SeparatorActive] = acc;
+    c[ImGuiCol_TabSelectedOverline] = acc;
+    c[ImGuiCol_ScrollbarGrabActive] = acc;
+    c[ImGuiCol_NavCursor] = accH;
+    c[ImGuiCol_TextSelectedBg] = ImVec4(acc.x, acc.y, acc.z, 0.30f);
+    c[ImGuiCol_HeaderActive] = ImVec4(acc.x, acc.y, acc.z, 0.42f);
+}
+
+void IdeShell::runTaskEntry(const zd::extensions::TaskEntry& task) {
+    const std::string resKey = "process.task." + task.id;
+    auto lease = opCoordinator_.tryAcquire(resKey, zd::extensions::TaskRunner::kExtensionId,
+                                           zd::resolver::LeaseMode::ExclusiveWrite);
+    if (!lease.valid()) {
+        pushToast("Task '" + task.label + "' is already launching", ToastKind::Warning);
+        return;
+    }
+    zd::process::SessionLaunchSpec spec;
+    spec.label = task.label;
+    spec.kind = (task.kind == "build") ? zd::process::SessionKind::Build
+              : (task.kind == "test")  ? zd::process::SessionKind::Test
+              : (task.kind == "shell") ? zd::process::SessionKind::Shell
+                                       : zd::process::SessionKind::Tool;
+    spec.executable = task.command;
+    spec.args = task.args;
+    spec.workingDirectory = task.workingDir.empty() ? workspaceRoot_ : std::filesystem::path(task.workingDir);
+    spec.usePseudoConsole = task.autoTui;
+    selectedSessionId_ = sessions_.start(spec);
+    opCoordinator_.release(lease);
+
+    zd::events::PulseEvent ev;
+    ev.source = "ext.tasks";
+    ev.category = zd::events::EventCategory::Extension;
+    ev.severity = zd::events::EventSeverity::Info;
+    ev.code = "TASK_STARTED";
+    ev.title = "Started task: " + task.label;
+    ev.message = task.command;
+    ev.actions = {"inspect_extensions"};
+    pulse_.publish(std::move(ev));
+
+    openBottomTab(BottomTab::Terminal);
+    pushToast("Running task: " + task.label, ToastKind::Info);
+}
+
+void IdeShell::startAsyncTodoScan() {
+    if (pendingTodoScan_.has_value()) return;
+    std::vector<std::filesystem::path> files;
+    files.reserve(workspaceFileCache_.size());
+    for (const auto& cf : workspaceFileCache_) files.push_back(cf.fullPath);
+    const std::filesystem::path root = workspaceRoot_;
+    pendingTodoScan_ = std::async(std::launch::async, [this, root, files = std::move(files)]() {
+        return todoScanner_.scanFiles(root, files, opCoordinator_, &pulse_);
+    });
+    pushToast("Scanning workspace for TODO / FIXME markers...", ToastKind::Info);
+}
+
+void IdeShell::renderTasksModal() {
+    if (!showTasksModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 500.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Tasks Runner (zd.tasks.runner)", &showTasksModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kGold);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##tk_filter", "Filter tasks...", taskFilterBuf_, sizeof(taskFilterBuf_));
+    ImGui::Separator();
+
+    const auto items = taskRunner_.filter(taskFilterBuf_);
+    if (beginHiddenScroll("##zd_tk_list", ImVec2(0, 250.0f), true)) {
+        for (const auto& t : items) {
+            ImGui::TextColored(palette::goldVec(), "[%s]", t.kind.c_str());
+            wrapSameLine(120.0f);
+            ImGui::TextColored(palette::ivoryVec(), "%s", t.label.c_str());
+            ImGui::TextDisabled("    %s", t.command.c_str());
+            if (ImGui::SmallButton(("Run##tkr_" + t.id).c_str())) {
+                runTaskEntry(t);
+                showTasksModal_ = false;
+            }
+            if (!t.builtin) {
+                wrapBeforeButton(("Delete##tkd_" + t.id).c_str());
+                if (ImGui::SmallButton(("Delete##tkd_" + t.id).c_str())) {
+                    std::string err;
+                    if (taskRunner_.removeTask(t.id, opCoordinator_, pulse_, &err)) {
+                        taskRunner_.saveToFile(workspaceRoot_ / ".zerodeaths" / "tasks.json",
+                                               preservation_, opCoordinator_, pulse_, &err);
+                    }
+                }
+            }
+            ImGui::Separator();
+        }
+        if (items.empty()) ImGui::TextDisabled("No matching tasks.");
+    }
+    endHiddenScroll();
+
+    if (ImGui::CollapsingHeader("Create Custom Task (saved via WAL + Resolve Lease)")) {
+        ImGui::InputTextWithHint("Label##tkl", "e.g. Run Python Script", taskLabelBuf_, sizeof(taskLabelBuf_));
+        ImGui::InputTextWithHint("Command##tkc", "e.g. python", taskCmdBuf_, sizeof(taskCmdBuf_));
+        ImGui::InputTextWithHint("Args (space-separated)##tka", "e.g. -u script.py", taskArgsBuf_, sizeof(taskArgsBuf_));
+        ImGui::InputTextWithHint("Kind##tkk", "build / test / shell / tool", taskKindBuf_, sizeof(taskKindBuf_));
+        ImGui::Checkbox("Auto TUI Mode", &taskAutoTui_);
+        if (ImGui::Button("Save Task")) {
+            zd::extensions::TaskEntry entry;
+            entry.label = taskLabelBuf_;
+            entry.command = taskCmdBuf_;
+            entry.kind = taskKindBuf_[0] ? taskKindBuf_ : "shell";
+            entry.autoTui = taskAutoTui_;
+            std::istringstream iss(taskArgsBuf_);
+            std::string tok;
+            while (iss >> tok) entry.args.push_back(std::move(tok));
+            std::string err;
+            if (taskRunner_.upsertTask(entry, opCoordinator_, pulse_, &err)) {
+                taskRunner_.saveToFile(workspaceRoot_ / ".zerodeaths" / "tasks.json",
+                                       preservation_, opCoordinator_, pulse_, &err);
+                taskLabelBuf_[0] = '\0';
+                taskCmdBuf_[0] = '\0';
+                taskArgsBuf_[0] = '\0';
+                pushToast("Saved custom task", ToastKind::Success);
+            } else {
+                pushToast(err, ToastKind::Error);
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderBookmarksModal() {
+    if (!showBookmarksModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(660.0f, 440.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Bookmarks & Breakpoint Presets (zd.editor.bookmarks)", &showBookmarksModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+
+    ImGui::InputTextWithHint("##bm_lbl", "Optional label for active caret...", bmLabelBuf_, sizeof(bmLabelBuf_));
+    wrapBeforeButton("Toggle at Caret");
+    if (ImGui::SmallButton("Toggle at Caret")) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            int row = 0, col = 0;
+            api->getCaret(row, col);
+            bool added = false;
+            std::string err;
+            if (bookmarkManager_.toggle(api->path(), row + 1, bmLabelBuf_, opCoordinator_, pulse_, &added, &err)) {
+                bookmarkManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "bookmarks.json",
+                                            preservation_, opCoordinator_, pulse_, &err);
+                bmLabelBuf_[0] = '\0';
+                pushToast(added ? "Bookmark pinned" : "Bookmark removed", ToastKind::Info);
+            }
+        } else {
+            pushToast("Open a file first to pin a bookmark", ToastKind::Warning);
+        }
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##bm_filter", "Filter bookmarks...", bmFilterBuf_, sizeof(bmFilterBuf_));
+    ImGui::Separator();
+
+    const auto items = bookmarkManager_.filter(bmFilterBuf_);
+    if (beginHiddenScroll("##zd_bm_list", ImVec2(0, 0), true)) {
+        for (const auto& bm : items) {
+            if (ImGui::Selectable((bm.label + "  [" + std::filesystem::path(bm.file).filename().string() +
+                                   ":" + std::to_string(bm.line) + "]##bm_" + bm.id).c_str())) {
+                openFileAtLocation(bm.file, bm.line, 1);
+                showBookmarksModal_ = false;
+            }
+            if (ImGui::SmallButton(("To Breakpoint##bmbp_" + bm.id).c_str())) {
+                if (hasBreakpointAtLine(bm.file, bm.line) == 0) {
+                    toggleBreakpointAtLine(bm.file, bm.line);
+                }
+                pushToast("Promoted bookmark to breakpoint", ToastKind::Success);
+            }
+            wrapBeforeButton(("Remove##bmr_" + bm.id).c_str());
+            if (ImGui::SmallButton(("Remove##bmr_" + bm.id).c_str())) {
+                std::string err;
+                if (bookmarkManager_.remove(bm.id, opCoordinator_, pulse_, &err)) {
+                    bookmarkManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "bookmarks.json",
+                                                preservation_, opCoordinator_, pulse_, &err);
+                }
+            }
+            ImGui::Separator();
+        }
+        if (items.empty()) ImGui::TextDisabled("No bookmarks yet. Open a file and click 'Toggle at Caret'.");
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderTodosModal() {
+    if (!showTodosModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(780.0f, 500.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("TODO / FIXME / HACK Explorer (zd.ui.todos)", &showTodosModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimsonHot);
+
+    const auto sum = zd::extensions::TodoScanner::summarize(todoItems_);
+    if (ImGui::SmallButton(pendingTodoScan_.has_value() ? "Scanning..." : "Scan Workspace") &&
+        !pendingTodoScan_.has_value()) {
+        startAsyncTodoScan();
+    }
+    wrapSameLine(200.0f);
+    ImGui::TextDisabled("Total:%d  TODO:%d  FIXME:%d  BUG:%d  HACK:%d  NOTE:%d",
+                        sum.total, sum.todoCount, sum.fixmeCount, sum.bugCount, sum.hackCount, sum.noteCount);
+
+    static const char* kTags[] = {"ALL", "TODO", "FIXME", "BUG", "HACK", "NOTE", "XXX"};
+    for (int i = 0; i < 7; ++i) {
+        if (i > 0) wrapBeforeButton(kTags[i]);
+        const bool sel = (todoTagFilterIdx_ == i);
+        if (sel) ImGui::PushStyleColor(ImGuiCol_Button, palette::crimsonVec(0.85f));
+        if (ImGui::SmallButton(kTags[i])) todoTagFilterIdx_ = i;
+        if (sel) ImGui::PopStyleColor();
+    }
+    ImGui::Separator();
+
+    const std::string wantTag = kTags[std::clamp(todoTagFilterIdx_, 0, 6)];
+    if (beginHiddenScroll("##zd_td_list", ImVec2(0, 0), true)) {
+        for (std::size_t i = 0; i < todoItems_.size(); ++i) {
+            const auto& it = todoItems_[i];
+            if (wantTag != "ALL" && it.tag != wantTag) continue;
+            ImVec4 col = palette::blueVec();
+            if (it.tag == "FIXME" || it.tag == "BUG") col = palette::crimsonVec();
+            else if (it.tag == "HACK" || it.tag == "XXX") col = palette::goldVec();
+            else if (it.tag == "NOTE") col = palette::emeraldVec();
+
+            ImGui::PushStyleColor(ImGuiCol_Text, col);
+            const std::string lbl = "[" + it.tag + "] " + it.relPath + ":" +
+                                    std::to_string(it.line) + "  " + it.text + "##td_" + std::to_string(i);
+            if (ImGui::Selectable(lbl.c_str())) {
+                openFileAtLocation(it.file, it.line, 1);
+                showTodosModal_ = false;
+            }
+            ImGui::PopStyleColor();
+        }
+        if (todoItems_.empty()) ImGui::TextDisabled("Click 'Scan Workspace' to find TODO/FIXME/BUG/HACK comments.");
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderThemesModal() {
+    if (!showThemesModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 470.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Theme & Accent Studio (zd.ui.themes)", &showThemesModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kAmethyst);
+
+    ImGui::TextDisabled("Presets (click to preview live & persist via WAL):");
+    for (const auto& p : themeStudio_.presets()) {
+        const bool isActive = (themeStudio_.active().id == p.id);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(p.accent[0], p.accent[1], p.accent[2], isActive ? 0.95f : 0.45f));
+        if (ImGui::Button((p.name + "##th_" + p.id).c_str())) {
+            std::string err;
+            if (themeStudio_.applyPreset(p.id, opCoordinator_, pulse_, &err)) {
+                applyThemeToImGui(themeStudio_.active());
+                customThemeDraft_ = themeStudio_.active();
+                customThemeDraftInit_ = true;
+                themeStudio_.saveToFile(workspaceRoot_ / ".zerodeaths" / "theme.json",
+                                        preservation_, opCoordinator_, pulse_, &err);
+                pushToast("Applied theme: " + p.name, ToastKind::Success);
+            }
+        }
+        ImGui::PopStyleColor();
+    }
+
+    ImGui::Separator();
+    if (!customThemeDraftInit_) {
+        customThemeDraft_ = themeStudio_.active();
+        customThemeDraftInit_ = true;
+    }
+    ImGui::TextColored(palette::ivoryVec(), "Customize Active Palette");
+    ImGui::ColorEdit4("Accent", customThemeDraft_.accent.data());
+    ImGui::ColorEdit4("Accent Hover", customThemeDraft_.accentHover.data());
+    ImGui::ColorEdit4("Panel BG", customThemeDraft_.bgPanel.data());
+    ImGui::ColorEdit4("Child BG", customThemeDraft_.bgChild.data());
+    ImGui::ColorEdit4("Text", customThemeDraft_.text.data());
+    ImGui::SliderFloat("Frame Rounding", &customThemeDraft_.frameRounding, 0.0f, 10.0f);
+    if (ImGui::Button("Apply Custom Theme")) {
+        customThemeDraft_.id = "custom";
+        customThemeDraft_.name = "Custom Theme";
+        std::string err;
+        if (themeStudio_.setCustom(customThemeDraft_, opCoordinator_, pulse_, &err)) {
+            applyThemeToImGui(themeStudio_.active());
+            themeStudio_.saveToFile(workspaceRoot_ / ".zerodeaths" / "theme.json",
+                                    preservation_, opCoordinator_, pulse_, &err);
+            pushToast("Saved custom theme", ToastKind::Success);
+        }
+    }
+    wrapBeforeButton("Reset Default");
+    if (ImGui::Button("Reset Default")) {
+        std::string err;
+        if (themeStudio_.applyPreset("skull_obsidian", opCoordinator_, pulse_, &err)) {
+            applyThemeToImGui(themeStudio_.active());
+            customThemeDraft_ = themeStudio_.active();
+            themeStudio_.saveToFile(workspaceRoot_ / ".zerodeaths" / "theme.json",
+                                    preservation_, opCoordinator_, pulse_, &err);
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderKeybindsModal() {
+    if (!showKeybindsModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 480.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Keybind & Shortcut Remapper (zd.ui.keybinds)", &showKeybindsModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kIceBlue);
+
+    const auto conflicts = keybindManager_.detectConflicts();
+    if (!conflicts.empty()) {
+        ImGui::TextColored(palette::crimsonVec(), "CONFLICTS DETECTED (%zu): duplicate shortcut chords",
+                           conflicts.size());
+    } else {
+        ImGui::TextColored(palette::emeraldVec(), "● No duplicate shortcut conflicts.");
+    }
+    wrapBeforeButton("Reset Defaults");
+    if (ImGui::SmallButton("Reset Defaults")) {
+        keybindManager_.resetDefaults(opCoordinator_, pulse_);
+        std::string err;
+        keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
+                                   preservation_, opCoordinator_, pulse_, &err);
+        editingKeybindId_.clear();
+    }
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_kb_list", ImVec2(0, 0), true)) {
+        for (const auto& b : keybindManager_.all()) {
+            ImGui::TextDisabled("[%s]", b.category.c_str());
+            ImGui::SameLine();
+            ImGui::Text("%s", b.label.c_str());
+            ImGui::SameLine();
+            if (editingKeybindId_ == b.commandId) {
+                ImGui::SetNextItemWidth(140.0f);
+                ImGui::InputText(("##kbe_" + b.commandId).c_str(), keybindEditBuf_, sizeof(keybindEditBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Save##kbs_" + b.commandId).c_str())) {
+                    std::string err;
+                    if (keybindManager_.setChord(b.commandId, keybindEditBuf_, opCoordinator_, pulse_, &err)) {
+                        keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
+                                                   preservation_, opCoordinator_, pulse_, &err);
+                    }
+                    editingKeybindId_.clear();
+                }
+            } else {
+                renderKeycapChip(b.chord.empty() ? "(unbound)" : b.chord.c_str(), true);
+                if (ImGui::SmallButton(("Edit##kbt_" + b.commandId).c_str())) {
+                    editingKeybindId_ = b.commandId;
+                    std::snprintf(keybindEditBuf_, sizeof(keybindEditBuf_), "%s", b.chord.c_str());
+                }
+            }
+        }
+    }
+    endHiddenScroll();
     ImGui::End();
 }
 

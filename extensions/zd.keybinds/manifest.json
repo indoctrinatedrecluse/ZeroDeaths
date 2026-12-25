@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.keybinds",
+  "displayName": "Keybind & Shortcut Remapper",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["ui.keybinds.read", "ui.keybinds.write", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.keybinds"],
+  "ownsTargets": ["keymap_provider"],
+  "priority": 55
+}
