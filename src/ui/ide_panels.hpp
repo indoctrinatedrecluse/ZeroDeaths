@@ -6,8 +6,11 @@
 #include "build/cmake_project_provider.hpp"
 #include "debug/dap_client.hpp"
 #include "lsp/clangd_bridge.hpp"
+#include "intel/ast_grep_client.hpp"
+#include "intel/scip_index.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
+#include "ui/quality_intel_panel.hpp"
 #include "ui/vcs_studio_panel.hpp"
 #include "vcs/workspace_manager.hpp"
 
@@ -28,7 +31,9 @@ class IdePanels {
               zd::build::CMakeProjectProvider& cmakeProvider,
               zd::preservation::PreservationService& preservation,
               zd::debug::DapClient& dap,
-              zd::vcs::WorkspaceManager& vcs);
+              zd::vcs::WorkspaceManager& vcs,
+              zd::intel::AstGrepClient& astGrep,
+              zd::intel::ScipIndex& scip);
 
     void setWorkspaceRoot(const std::filesystem::path& root);
     void refreshToolchain();
@@ -55,6 +60,8 @@ class IdePanels {
     zd::debug::DapClient& dap_;
     zd::vcs::WorkspaceManager& vcs_;
     VcsStudioPanel vcsPanel_;
+    zd::intel::AstGrepClient& astGrep_;
+    QualityIntelPanel qualityPanel_;
 
     std::filesystem::path workspaceRoot_;
     zd::lsp::ToolchainReport toolchain_;

@@ -30,14 +30,18 @@ IdePanels::IdePanels(Workbench& workbench,
                      zd::build::CMakeProjectProvider& cmakeProvider,
                      zd::preservation::PreservationService& preservation,
                      zd::debug::DapClient& dap,
-                     zd::vcs::WorkspaceManager& vcs)
+                     zd::vcs::WorkspaceManager& vcs,
+                     zd::intel::AstGrepClient& astGrep,
+                     zd::intel::ScipIndex& scip)
     : workbench_(workbench),
       sessions_(sessions),
       cmake_(cmakeProvider),
       preservation_(preservation),
       dap_(dap),
       vcs_(vcs),
-      vcsPanel_(vcs, preservation) {
+      vcsPanel_(vcs, preservation),
+      astGrep_(astGrep),
+      qualityPanel_(astGrep, scip, preservation, sessions) {
     vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
         setWorkspaceRoot(path);
     });
@@ -70,12 +74,17 @@ void IdePanels::refreshToolchain() {
     std::filesystem::path difftasticExe;
     if (auto p = zd::lsp::findExecutable("difft")) difftasticExe = *p;
     vcsPanel_.setDiffTools(diffmanticExe, difftasticExe);
+
+    if (auto p = zd::lsp::findExecutable("ast-grep")) astGrep_.setExecutable(*p);
+    else if (auto p2 = zd::lsp::findExecutable("sg")) astGrep_.setExecutable(*p2);
+    if (auto p = zd::lsp::findExecutable("tracy-capture")) qualityPanel_.setTracyCaptureExe(*p);
 }
 
 void IdePanels::setWorkspaceRoot(const std::filesystem::path& root) {
     workspaceRoot_ = root;
     preservation_.setHistoryRoot(root / ".zerodeaths" / "history");
     vcsPanel_.setWorkspaceRoot(root);
+    qualityPanel_.setWorkspaceRoot(root);
     if (cmake_.discover(root)) {
         statusMessage_ = "Discovered CMake project at " + root.string();
         if (auto cdb = cmake_.compilationDatabase()) {
@@ -93,6 +102,7 @@ void IdePanels::render() {
     if (showDebug) renderDebugPanel();
     if (showToolchain) renderToolchainPanel();
     vcsPanel_.render();
+    qualityPanel_.render();
 }
 
 void IdePanels::renderMenuBar() {
@@ -104,6 +114,7 @@ void IdePanels::renderMenuBar() {
         ImGui::MenuItem("Sessions / Output", nullptr, &showSessions);
         ImGui::MenuItem("Workspace Studio (jj + Git)", nullptr, &vcsPanel_.showStudio);
         ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
+        ImGui::MenuItem("Intelligence, Profiling & Tests", nullptr, &qualityPanel_.showPanel);
         ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
         ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
         ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);

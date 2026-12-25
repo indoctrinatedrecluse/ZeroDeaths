@@ -3,6 +3,8 @@
 
 #include "build/cmake_project_provider.hpp"
 #include "debug/dap_client.hpp"
+#include "intel/ast_grep_client.hpp"
+#include "intel/scip_index.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
 #include "ui/ide_panels.hpp"
@@ -84,7 +86,9 @@ int main() {
     zd::preservation::PreservationService preservation;
     zd::debug::DapClient dap;
     zd::vcs::WorkspaceManager vcs;
-    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs);
+    zd::intel::AstGrepClient astGrep;
+    zd::intel::ScipIndex scip;
+    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs, astGrep, scip);
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {

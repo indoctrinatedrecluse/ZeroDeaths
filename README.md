@@ -386,9 +386,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
 - [x] `VcsStudioPanel` (`src/ui/vcs_studio_panel.{hpp,cpp}`) — Workspace Studio & Diff/Merge Viewer wired into `IdePanels` and [src/main.cpp](src/main.cpp).
 - [x] CTest verification (`tests/phase2_tests.cpp`, **32/32 checks passing**, including live `git` repo/worktree create & remove; combined **67/67** checks passing across Phase 1 & Phase 2).
 
-### Up Next — Phase 3
+### Phase 3 Status (Complete)
 
-1. `ast-grep` structural search/rewrite adapter (routed via `PreservationService::atomicSave`).
-2. `SCIP` symbol index store + Semantic Dependency Explorer.
-3. `Tracy` capture launcher & source correlation + ASan/UBSan/TSan report parser.
-4. Test & Quality Dashboard (CTest, GoogleTest, Catch2, doctest, Google Benchmark).
+- [x] `AstGrepClient` (`src/intel/ast_grep_client.{hpp,cpp}`) — optional `ast-grep` structural search & JSON/JSONL parsing with safe rewrites routed through `PreservationService::atomicSave`.
+- [x] `ScipIndex` (`src/intel/scip_index.{hpp,cpp}`) — SCIP-compatible symbol, occurrence, and dependency graph store with `toSummaryJson()` ready for Phase 4 MCP tools.
+- [x] `QualityTools` (`src/quality/quality_tools.{hpp,cpp}`) — ASan/UBSan/TSan/MSan report parser, GoogleTest JSON parser, Google Benchmark JSON regression detector, and `Tracy` capture command builder.
+- [x] `QualityIntelPanel` (`src/ui/quality_intel_panel.{hpp,cpp}`) wired into `IdePanels` and [src/main.cpp](src/main.cpp).
+- [x] CTest verification (`tests/phase3_tests.cpp`, **19/19 checks passing**; combined **86/86** checks passing across Phases 1–3).
+
+### Up Next — Phase 4
+
+1. ACP (`Agent Client Protocol`) JSON-RPC client + **MCP** tool/resource server exposing `SCIP`, `CMake`, diagnostics, and `clangd` context.
+2. Multi-provider model router (OpenAI-compatible, Anthropic, Gemini, `Ollama`, `llama.cpp` server) with task-capability routing.
+3. Agent execution isolated inside colocated `jj` / Git workspaces with command approval gates & `diffmantic` review.

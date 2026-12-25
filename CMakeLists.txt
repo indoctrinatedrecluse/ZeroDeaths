@@ -108,9 +108,12 @@ add_library(zerodeaths_core STATIC
   src/build/cmake_project_provider.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
+  src/intel/ast_grep_client.cpp
+  src/intel/scip_index.cpp
   src/lsp/clangd_bridge.cpp
   src/preservation/preservation_service.cpp
   src/process/session_manager.cpp
+  src/quality/quality_tools.cpp
   src/vcs/workspace_manager.cpp
 )
 target_include_directories(zerodeaths_core PUBLIC
@@ -122,6 +125,7 @@ target_include_directories(zerodeaths_core PUBLIC
 add_executable(ZeroDeaths
   src/main.cpp
   src/ui/ide_panels.cpp
+  src/ui/quality_intel_panel.cpp
   src/ui/vcs_studio_panel.cpp
   "${ZD_IMGUI_DIR}/imgui.cpp"
   "${ZD_IMGUI_DIR}/imgui_draw.cpp"
@@ -153,6 +157,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_phase2_tests tests/phase2_tests.cpp)
   target_link_libraries(zerodeaths_phase2_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_phase2_tests COMMAND zerodeaths_phase2_tests)
+
+  add_executable(zerodeaths_phase3_tests tests/phase3_tests.cpp)
+  target_link_libraries(zerodeaths_phase3_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_phase3_tests COMMAND zerodeaths_phase3_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE
