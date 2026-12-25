@@ -136,4 +136,70 @@ std::future<HttpResponse> AiHttpClient::sendPromptAsync(const ProviderConfig& pr
     return postJsonAsync(url, body, headers, timeoutSeconds);
 }
 
+std::string AiHttpClient::extractResponseText(ProviderKind kind,
+                                              const std::string& responseBody) {
+    if (responseBody.empty()) {
+        return {};
+    }
+    json doc = json::parse(responseBody, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        return responseBody;
+    }
+
+    if (kind == ProviderKind::AnthropicCompatible) {
+        if (doc.contains("content") && doc["content"].is_array()) {
+            std::string combined;
+            for (const auto& block : doc["content"]) {
+                if (block.is_object() && block.value("type", std::string{}) == "text" &&
+                    block.contains("text") && block["text"].is_string()) {
+                    if (!combined.empty()) combined.push_back('\n');
+                    combined += block["text"].get<std::string>();
+                }
+            }
+            if (!combined.empty()) return combined;
+        }
+        return responseBody;
+    }
+
+    if (kind == ProviderKind::Gemini) {
+        if (doc.contains("candidates") && doc["candidates"].is_array() && !doc["candidates"].empty()) {
+            const auto& cand = doc["candidates"][0];
+            if (cand.is_object() && cand.contains("content") && cand["content"].is_object()) {
+                const auto& parts = cand["content"].value("parts", json::array());
+                std::string combined;
+                for (const auto& p : parts) {
+                    if (p.is_object() && p.contains("text") && p["text"].is_string()) {
+                        combined += p["text"].get<std::string>();
+                    }
+                }
+                if (!combined.empty()) return combined;
+            }
+        }
+        return responseBody;
+    }
+
+    // OpenAI-compatible, Ollama (/v1), and llama.cpp server (/v1)
+    if (doc.contains("choices") && doc["choices"].is_array() && !doc["choices"].empty()) {
+        const auto& choice = doc["choices"][0];
+        if (choice.is_object()) {
+            if (choice.contains("message") && choice["message"].is_object() &&
+                choice["message"].contains("content") && choice["message"]["content"].is_string()) {
+                return choice["message"]["content"].get<std::string>();
+            }
+            if (choice.contains("text") && choice["text"].is_string()) {
+                return choice["text"].get<std::string>();
+            }
+        }
+    }
+    // Ollama native /api/generate or /api/chat fallback
+    if (doc.contains("message") && doc["message"].is_object() &&
+        doc["message"].contains("content") && doc["message"]["content"].is_string()) {
+        return doc["message"]["content"].get<std::string>();
+    }
+    if (doc.contains("response") && doc["response"].is_string()) {
+        return doc["response"].get<std::string>();
+    }
+    return responseBody;
+}
+
 } // namespace zd::ai

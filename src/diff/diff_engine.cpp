@@ -399,7 +399,7 @@ std::vector<AstDiffEntry> DiffEngine::parseDiffmanticJson(const std::string& jso
     if (doc.is_array()) {
         arr = &doc;
     } else if (doc.is_object()) {
-        for (const char* key : {"changes", "entries", "diffs", "nodes"}) {
+        for (const char* key : {"actions", "changes", "entries", "diffs", "nodes"}) {
             if (doc.contains(key) && doc[key].is_array()) {
                 arr = &doc[key];
                 break;
@@ -413,12 +413,20 @@ std::vector<AstDiffEntry> DiffEngine::parseDiffmanticJson(const std::string& jso
     for (const auto& item : *arr) {
         if (!item.is_object()) continue;
         AstDiffEntry e;
-        e.kind = parseAstKind(item.value("kind", item.value("type", item.value("change", std::string{}))));
+        e.kind = parseAstKind(item.value("action", item.value("kind", item.value("type", item.value("change", std::string{})))));
         e.symbol = item.value("symbol", item.value("name", item.value("identifier", std::string{})));
         e.nodeType = item.value("node_type", item.value("nodeType", std::string{}));
+        if (item.contains("node") && item["node"].is_object()) {
+            const auto& n = item["node"];
+            if (e.nodeType.empty()) e.nodeType = n.value("type", std::string{});
+            if (e.symbol.empty()) e.symbol = n.value("label", std::string{});
+        }
         e.oldLine = item.value("old_line", item.value("oldLine", 0));
         e.newLine = item.value("new_line", item.value("newLine", 0));
         e.detail = item.value("detail", item.value("message", std::string{}));
+        if (e.detail.empty() && (item.contains("old_value") || item.contains("new_value"))) {
+            e.detail = item.value("old_value", std::string{}) + " -> " + item.value("new_value", std::string{});
+        }
         entries.push_back(std::move(e));
     }
     return entries;
@@ -429,7 +437,7 @@ std::vector<AstDiffEntry> DiffEngine::runDiffmantic(const std::filesystem::path&
                                                     const std::filesystem::path& afterFile,
                                                     std::string* errorOut) {
 #ifdef _WIN32
-    const std::string raw = runCliCapture(diffmanticExe, {"--json", beforeFile.string(), afterFile.string()}, errorOut);
+    const std::string raw = runCliCapture(diffmanticExe, {"-f", "json", beforeFile.string(), afterFile.string()}, errorOut);
     return parseDiffmanticJson(raw);
 #else
     (void)diffmanticExe;

@@ -64,7 +64,11 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/brand_ned.cmake")
 if(TARGET ned_embed)
   get_target_property(_ned_embed_srcs ned_embed SOURCES)
   list(FILTER _ned_embed_srcs EXCLUDE REGEX "(^|/)workbench\\.cpp$")
-  list(APPEND _ned_embed_srcs "${ZD_BRANDED_DIR}/workbench.cpp")
+  list(FILTER _ned_embed_srcs EXCLUDE REGEX "(^|/)editor/views/gutter_view\\.cpp$")
+  list(APPEND _ned_embed_srcs
+    "${ZD_BRANDED_DIR}/workbench.cpp"
+    "${ZD_BRANDED_DIR}/gutter_view.cpp"
+  )
   set_target_properties(ned_embed PROPERTIES SOURCES "${_ned_embed_srcs}")
   target_include_directories(ned_embed PRIVATE "${NED_ROOT}")
 endif()
@@ -130,6 +134,7 @@ add_library(zerodeaths_core STATIC
   src/ai/model_router.cpp
   src/build/cmake_project_provider.cpp
   src/build/extra_providers.cpp
+  src/core/ide_state.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
   src/ext/plugin_registry.cpp
@@ -138,6 +143,7 @@ add_library(zerodeaths_core STATIC
   src/intel/scip_index.cpp
   src/lsp/clangd_bridge.cpp
   src/preservation/preservation_service.cpp
+  src/process/ansi_parser.cpp
   src/process/session_manager.cpp
   src/quality/quality_tools.cpp
   src/vcs/workspace_manager.cpp
@@ -248,6 +254,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_debug_tests tests/debug_tests.cpp)
   target_link_libraries(zerodeaths_debug_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_debug_tests COMMAND zerodeaths_debug_tests)
+
+  add_executable(zerodeaths_milestone_tests tests/milestone_tests.cpp)
+  target_link_libraries(zerodeaths_milestone_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_milestone_tests COMMAND zerodeaths_milestone_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

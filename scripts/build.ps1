@@ -55,7 +55,16 @@ $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $localBin = Join-Path $env:USERPROFILE ".local\bin"
 $llvmBin = "C:\Program Files\LLVM\bin"
-$env:PATH = "$machinePath;$userPath;$localBin;$llvmBin"
+$pyCoreDir = ""
+$pyRoot = Join-Path $env:LOCALAPPDATA "Python"
+if (Test-Path $pyRoot) {
+    $pyCore = Get-ChildItem -Path $pyRoot -Directory -Filter "pythoncore-*" -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending |
+              Where-Object { Test-Path (Join-Path $_.FullName "python3.dll") } |
+              Select-Object -First 1
+    if ($pyCore) { $pyCoreDir = $pyCore.FullName }
+}
+$env:PATH = (@($pyCoreDir, $llvmBin, $localBin, $machinePath, $userPath) | Where-Object { $_ }) -join ";"
 
 $configureArgs = "cmake --preset $preset -DZD_ENABLE_TERMINAL=OFF"
 $vcpkgInstalled = Join-Path $buildDir "vcpkg_installed"

@@ -48,6 +48,12 @@ class AiHttpClient {
                                                      const std::string& model,
                                                      const std::string& prompt,
                                                      long timeoutSeconds = 30);
+
+    /// Extracts human-readable assistant text from OpenAI/Ollama/llama.cpp,
+    /// Anthropic, or Gemini JSON response bodies. Falls back to `responseBody`
+    /// if the payload is not JSON or does not match a known schema.
+    static std::string extractResponseText(ProviderKind kind,
+                                           const std::string& responseBody);
 };
 
 } // namespace zd::ai

@@ -84,6 +84,8 @@ class IdeShell {
              zd::ext::PluginRegistry& plugins);
 
     void setWorkspaceRoot(const std::filesystem::path& root);
+    void saveState() const;
+    void loadState();
     void refreshToolchain();
     void pollBackgroundState();
     void openFileAtLocation(const std::filesystem::path& file, int line1, int col1);
@@ -107,6 +109,9 @@ class IdeShell {
     void triggerStartDebugging(bool useBreakpoints);
     void triggerStopDebugging();
     void addBreakpointAtCaret();
+    void toggleBreakpointAtCaret();
+    int hasBreakpointAtLine(const std::string& path, int line1) const;
+    void toggleBreakpointAtLine(const std::string& path, int line1);
     void syncAllBreakpoints();
     void launchNewShell();
     void refreshVcs();
@@ -115,6 +120,19 @@ class IdeShell {
     unsigned int logoTexture = 0;
 
   private:
+    struct UnifiedProblem {
+        std::string origin;   // "build" or "clangd"
+        std::string severity; // "error", "warning", "info", "hint"
+        std::string file;
+        int line = 1;
+        int column = 1;
+        std::string code;
+        std::string message;
+    };
+
+    void handleShortcuts();
+    void renderSplitters();
+    std::vector<UnifiedProblem> collectAllProblems() const;
     void renderTitleBar();
     void renderActivityRail();
     void renderSidebarDrawer();
@@ -238,6 +256,7 @@ class IdeShell {
     char mcpToolName_[128] = "zerodeaths.cmake.targets";
     char mcpArgsBuf_[512] = "{}";
     std::optional<std::future<zd::ai::HttpResponse>> pendingHttp_;
+    zd::ai::ProviderKind pendingHttpKind_ = zd::ai::ProviderKind::OpenAiCompatible;
     std::string lastHttpOutput_;
     std::string lastMcpOutput_;
 

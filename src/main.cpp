@@ -36,6 +36,7 @@ namespace {
 
 unsigned int gTitlebarLogoTexture = 0;
 zd::ui::ShellRect gCenterEditorRect{48.0f, 38.0f, 1100.0f, 620.0f};
+zd::ui::IdeShell* gActiveShell = nullptr;
 
 std::filesystem::path findIconFile(const std::filesystem::path& exeDir, const char* filename) {
     const std::vector<std::filesystem::path> candidates = {
@@ -87,6 +88,17 @@ void zdGetCenterEditorRect(float* x, float* y, float* w, float* h) {
     if (y) *y = gCenterEditorRect.y;
     if (w) *w = gCenterEditorRect.w;
     if (h) *h = gCenterEditorRect.h;
+}
+
+// Referenced by build-time enhanced gutter_view.cpp
+int zdIsBreakpointAtLine(const std::string& path, int line1) {
+    return gActiveShell ? gActiveShell->hasBreakpointAtLine(path, line1) : 0;
+}
+
+void zdToggleBreakpointAtLine(const std::string& path, int line1) {
+    if (gActiveShell) {
+        gActiveShell->toggleBreakpointAtLine(path, line1);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -196,6 +208,7 @@ int main(int argc, char** argv) {
     zd::ui::IdeShell shell(workbench, welcome, sessions, cmakeProvider, preservation,
                            dap, vcs, astGrep, scip, aiRouter, mcp, acp, plugins);
     shell.logoTexture = welcome.logoTexture();
+    gActiveShell = &shell;
 
     // Wire Command Palette commands directly into the consolidated shell
     plugins.registerCommand({"zd.build.configure", "CMake: Configure Project", "Build", [&]() { shell.triggerConfigure(); return true; }});
@@ -206,7 +219,7 @@ int main(int argc, char** argv) {
     plugins.registerCommand({"zd.debug.with_bp", "Debug: Start (With Breakpoints)", "Debug", [&]() { shell.triggerStartDebugging(true); return true; }});
     plugins.registerCommand({"zd.debug.no_bp", "Debug: Start (No Breakpoints)", "Debug", [&]() { shell.triggerStartDebugging(false); return true; }});
     plugins.registerCommand({"zd.debug.stop", "Debug: Stop", "Debug", [&]() { shell.triggerStopDebugging(); return true; }});
-    plugins.registerCommand({"zd.debug.add_bp", "Debug: Add Breakpoint at Caret", "Debug", [&]() { shell.addBreakpointAtCaret(); return true; }});
+    plugins.registerCommand({"zd.debug.add_bp", "Debug: Toggle Breakpoint at Caret", "Debug", [&]() { shell.toggleBreakpointAtCaret(); return true; }});
     plugins.registerCommand({"zd.view.debug_console", "View: Debug Console & Watch", "Debug", [&]() { shell.openBottomTab(zd::ui::BottomTab::DebugConsole); return true; }});
     plugins.registerCommand({"zd.term.new", "Terminal: New Shell Session", "Terminal", [&]() { shell.launchNewShell(); return true; }});
     plugins.registerCommand({"zd.view.explorer", "View: Explorer", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Explorer); return true; }});
@@ -275,6 +288,8 @@ int main(int argc, char** argv) {
         glfwSwapBuffers(window);
     }
 
+    shell.saveState();
+    gActiveShell = nullptr;
     dap.stopAdapter();
     workbench.cleanup();
     ImGui_ImplOpenGL3_Shutdown();

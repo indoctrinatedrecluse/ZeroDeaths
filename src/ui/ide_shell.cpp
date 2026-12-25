@@ -4,6 +4,8 @@
 #include "ui/ide_shell.hpp"
 
 #include "build/extra_providers.hpp"
+#include "core/ide_state.hpp"
+#include "process/ansi_parser.hpp"
 #include "ui/skull_icons.hpp"
 #include "workbench.h"
 #ifdef _WIN32
@@ -14,6 +16,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -48,6 +51,20 @@ std::string readFileText(const std::filesystem::path& p) {
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+std::string normalizePathKey(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code ec;
+    auto p = std::filesystem::weakly_canonical(std::filesystem::path(path), ec);
+    std::string s = ec ? std::filesystem::path(path).lexically_normal().generic_string()
+                       : p.generic_string();
+#ifdef _WIN32
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+#endif
+    return s;
 }
 
 } // namespace
@@ -145,7 +162,89 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     } else {
         statusMessage_ = "Workspace: " + root.filename().string();
     }
+    loadState();
     plugins_.emitHook({"onProjectOpen", root.string()});
+}
+
+void IdeShell::saveState() const {
+    if (workspaceRoot_.empty()) return;
+    zd::core::IdeWorkspaceState st;
+    st.sidebarOpen = sidebarOpen_;
+    st.bottomOpen = bottomOpen_;
+    st.sidebarWidth = sidebarW_;
+    st.bottomHeight = bottomH_;
+    st.activeSidebar = static_cast<int>(activeSidebar_);
+    st.activeBottom = static_cast<int>(activeBottom_);
+    const auto& presets = cmake_.presets();
+    if (!presets.empty() && selectedPresetIndex_ >= 0 &&
+        selectedPresetIndex_ < static_cast<int>(presets.size())) {
+        st.activePreset = presets[selectedPresetIndex_].profile.configurePreset;
+    }
+    const auto targets = cmake_.targets();
+    if (!targets.empty() && selectedTargetIndex_ >= 0 &&
+        selectedTargetIndex_ < static_cast<int>(targets.size())) {
+        st.selectedTargetId = targets[selectedTargetIndex_].id;
+    }
+    st.preferLocalAi = preferLocal_;
+    st.debugStopOnEntry = debugStopOnEntry_;
+    st.breakpoints = breakpoints_;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        st.watchExpressions = watchExpressions_;
+    }
+    st.modelRouterJson = aiRouter_.toJson();
+    zd::core::IdeWorkspaceState::saveToFile(workspaceRoot_ / ".zerodeaths" / "state.json", st);
+}
+
+void IdeShell::loadState() {
+    if (workspaceRoot_.empty()) return;
+    zd::core::IdeWorkspaceState st;
+    if (!zd::core::IdeWorkspaceState::loadFromFile(workspaceRoot_ / ".zerodeaths" / "state.json", st)) {
+        return;
+    }
+    sidebarOpen_ = st.sidebarOpen;
+    bottomOpen_ = st.bottomOpen;
+    sidebarW_ = std::clamp(st.sidebarWidth, 180.0f, 640.0f);
+    bottomH_ = std::clamp(st.bottomHeight, 120.0f, 520.0f);
+    if (st.activeSidebar >= 0 && st.activeSidebar <= static_cast<int>(SidebarView::Toolchain)) {
+        activeSidebar_ = static_cast<SidebarView>(st.activeSidebar);
+    }
+    if (st.activeBottom >= 0 && st.activeBottom <= static_cast<int>(BottomTab::DebugConsole)) {
+        activeBottom_ = static_cast<BottomTab>(st.activeBottom);
+    }
+    if (!st.activePreset.empty()) {
+        const auto& presets = cmake_.presets();
+        for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+            if (presets[i].profile.configurePreset == st.activePreset) {
+                selectedPresetIndex_ = i;
+                cmake_.setActivePreset(st.activePreset);
+                break;
+            }
+        }
+    }
+    if (!st.selectedTargetId.empty()) {
+        const auto targets = cmake_.targets();
+        for (int i = 0; i < static_cast<int>(targets.size()); ++i) {
+            if (targets[i].id == st.selectedTargetId) {
+                selectedTargetIndex_ = i;
+                break;
+            }
+        }
+    }
+    preferLocal_ = st.preferLocalAi;
+    debugStopOnEntry_ = st.debugStopOnEntry;
+    breakpoints_ = st.breakpoints;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        watchExpressions_ = st.watchExpressions;
+        watchResults_.clear();
+        for (const auto& expr : watchExpressions_) {
+            watchResults_.push_back({expr, "<not running>", "", false});
+        }
+    }
+    if (!st.modelRouterJson.empty()) {
+        aiRouter_.loadJson(st.modelRouterJson);
+    }
 }
 
 void IdeShell::refreshToolchain() {
@@ -178,7 +277,11 @@ void IdeShell::pollBackgroundState() {
         pendingHttp_.reset();
         statusMessage_ = resp.ok ? ("AI HTTP " + std::to_string(resp.statusCode) + " OK")
                                  : ("AI request failed: " + resp.error);
-        lastHttpOutput_ = resp.body.empty() ? resp.error : resp.body;
+        if (resp.ok && !resp.body.empty()) {
+            lastHttpOutput_ = zd::ai::AiHttpClient::extractResponseText(pendingHttpKind_, resp.body);
+        } else {
+            lastHttpOutput_ = resp.body.empty() ? resp.error : resp.body;
+        }
     }
 
     const auto cfgSid = cmake_.lastConfigureSessionId();
@@ -362,8 +465,59 @@ void IdeShell::addBreakpointAtCaret() {
     if (dap_.isRunning() && debugUseBreakpoints_) {
         syncAllBreakpoints();
     }
+    saveState();
     statusMessage_ = "Breakpoint added at " + std::filesystem::path(bp.file).filename().string() +
                      ":" + std::to_string(bp.line);
+}
+
+int IdeShell::hasBreakpointAtLine(const std::string& path, int line1) const {
+    if (path.empty() || line1 <= 0) return 0;
+    const std::string key = normalizePathKey(path);
+    for (const auto& bp : breakpoints_) {
+        if (bp.line == line1 && normalizePathKey(bp.file) == key) {
+            return bp.enabled ? 1 : 2;
+        }
+    }
+    return 0;
+}
+
+void IdeShell::toggleBreakpointAtLine(const std::string& path, int line1) {
+    if (path.empty() || line1 <= 0) return;
+    const std::string key = normalizePathKey(path);
+    for (auto it = breakpoints_.begin(); it != breakpoints_.end(); ++it) {
+        if (it->line == line1 && normalizePathKey(it->file) == key) {
+            breakpoints_.erase(it);
+            if (dap_.isRunning() && debugUseBreakpoints_) {
+                syncAllBreakpoints();
+            }
+            saveState();
+            statusMessage_ = "Breakpoint removed at " + std::filesystem::path(path).filename().string() +
+                             ":" + std::to_string(line1);
+            return;
+        }
+    }
+    zd::debug::Breakpoint bp;
+    bp.file = path;
+    bp.line = line1;
+    bp.enabled = true;
+    breakpoints_.push_back(bp);
+    if (dap_.isRunning() && debugUseBreakpoints_) {
+        syncAllBreakpoints();
+    }
+    saveState();
+    statusMessage_ = "Breakpoint added at " + std::filesystem::path(path).filename().string() +
+                     ":" + std::to_string(line1);
+}
+
+void IdeShell::toggleBreakpointAtCaret() {
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        statusMessage_ = "No active file open for breakpoint";
+        return;
+    }
+    int row0 = 0, col0 = 0;
+    api->getCaret(row0, col0);
+    toggleBreakpointAtLine(api->path(), row0 + 1);
 }
 
 void IdeShell::syncAllBreakpoints() {
@@ -592,6 +746,7 @@ void IdeShell::updateLayout() {
 }
 
 void IdeShell::render() {
+    handleShortcuts();
     renderTitleBar();
     renderActivityRail();
     if (sidebarOpen_) {
@@ -600,6 +755,7 @@ void IdeShell::render() {
     if (bottomOpen_) {
         renderBottomDrawer();
     }
+    renderSplitters();
     renderStatusBar();
 
     if (welcome_.visible) {
@@ -1247,6 +1403,7 @@ void IdeShell::renderSidebarDebug() {
         if (ImGui::SmallButton("+ Add BP") && bpFileBuf_[0] != '\0') {
             breakpoints_.push_back({bpFileBuf_, bpLineInput_, true, false, bpCondBuf_});
             if (dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+            saveState();
             bpCondBuf_[0] = '\0';
         }
         int removeIdx = -1;
@@ -1266,7 +1423,10 @@ void IdeShell::renderSidebarDebug() {
             breakpoints_.erase(breakpoints_.begin() + removeIdx);
             changed = true;
         }
-        if (changed && dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+        if (changed) {
+            saveState();
+            if (dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+        }
     }
 
     // Threads & Call Stack
@@ -1323,6 +1483,7 @@ void IdeShell::renderSidebarAi() {
         if (auto d = aiRouter_.selectForTask(zd::ai::TaskKind::ExplainOrCommit, preferLocal_)) {
             for (const auto& p : aiRouter_.providers()) {
                 if (p.id == d->providerId) {
+                    pendingHttpKind_ = p.kind;
                     pendingHttp_ = zd::ai::AiHttpClient::sendPromptAsync(p, d->model, promptBuf_);
                     statusMessage_ = "Dispatched to " + p.displayName;
                     break;
@@ -1427,7 +1588,7 @@ void IdeShell::renderBottomDrawer() {
             ImGui::SameLine();
         };
 
-        const auto diagCount = cmake_.diagnostics().size();
+        const auto diagCount = collectAllProblems().size();
         const std::string probLabel = "Problems (" + std::to_string(diagCount) + ")";
         tabBtn("Terminal / Sessions", BottomTab::Terminal);
         tabBtn(probLabel.c_str(), BottomTab::Problems);
@@ -1471,7 +1632,20 @@ void IdeShell::renderBottomTerminal() {
             if (ImGui::SmallButton("Kill")) sessions_.terminate(snap.id);
         }
         if (ImGui::BeginChild("##zd_term_log", ImVec2(0, -28.0f), true)) {
-            for (const auto& line : snap.lines) ImGui::TextUnformatted(line.c_str());
+            for (const auto& line : snap.lines) {
+                const auto segs = zd::process::AnsiParser::parseLine(line);
+                if (segs.empty()) {
+                    ImGui::TextUnformatted("");
+                    continue;
+                }
+                for (std::size_t si = 0; si < segs.size(); ++si) {
+                    const auto& seg = segs[si];
+                    if (si > 0) ImGui::SameLine(0.0f, 0.0f);
+                    if (seg.hasColor) ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImU32>(seg.rgba));
+                    ImGui::TextUnformatted(seg.text.c_str());
+                    if (seg.hasColor) ImGui::PopStyleColor();
+                }
+            }
             if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
         }
         ImGui::EndChild();
@@ -1493,20 +1667,50 @@ void IdeShell::renderBottomTerminal() {
     }
 }
 
+std::vector<IdeShell::UnifiedProblem> IdeShell::collectAllProblems() const {
+    std::vector<UnifiedProblem> out;
+    for (const auto& d : cmake_.diagnostics()) {
+        out.push_back({"build", d.severity, d.file, d.line, d.column, d.code, d.message});
+    }
+#if NED_ENABLE_LSP
+    if (workbench_.lspClient) {
+        auto* api = const_cast<Workbench&>(workbench_).activeApi();
+        if (api && api->hasPath()) {
+            const std::string docPath = api->path();
+            for (const auto& item : workbench_.lspClient->diagnostics().forDocument(docPath)) {
+                const char* sev = "info";
+                if (item.severity == 1) sev = "error";
+                else if (item.severity == 2) sev = "warning";
+                else if (item.severity == 4) sev = "hint";
+                out.push_back({"clangd", sev, docPath, item.startLine + 1,
+                               item.startCharacter + 1, item.source, item.message});
+            }
+        }
+    }
+#endif
+    return out;
+}
+
 void IdeShell::renderBottomProblems() {
-    const auto diags = cmake_.diagnostics();
+    const auto diags = collectAllProblems();
     if (diags.empty()) {
-        ImGui::TextDisabled("Zero build problems. Everything holds together.");
+        ImGui::TextDisabled("Zero build or clangd problems. Everything holds together.");
         return;
     }
     if (ImGui::BeginChild("##zd_probs", ImVec2(0, 0), true)) {
         for (std::size_t i = 0; i < diags.size(); ++i) {
             const auto& d = diags[i];
-            const ImVec4 col = (d.severity == "error") ? ImVec4(0.95f, 0.32f, 0.35f, 1.0f)
-                                                       : ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
+            ImVec4 col(0.68f, 0.78f, 0.92f, 1.0f);
+            if (d.severity == "error") col = ImVec4(0.95f, 0.32f, 0.35f, 1.0f);
+            else if (d.severity == "warning") col = ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
+            else if (d.severity == "hint") col = ImVec4(0.65f, 0.65f, 0.65f, 1.0f);
             ImGui::PushStyleColor(ImGuiCol_Text, col);
-            if (ImGui::Selectable(("[" + d.severity + "] " + d.file + ":" + std::to_string(d.line) +
-                                   " " + d.code + " " + d.message + "##p" + std::to_string(i)).c_str())) {
+            const std::string label = "[" + d.origin + "][" + d.severity + "] " +
+                                      std::filesystem::path(d.file).filename().string() + ":" +
+                                      std::to_string(d.line) +
+                                      (d.code.empty() ? "" : (" " + d.code)) +
+                                      " " + d.message + "##p" + std::to_string(i);
+            if (ImGui::Selectable(label.c_str())) {
                 openFileAtLocation(d.file, d.line, d.column);
             }
             ImGui::PopStyleColor();
@@ -1654,6 +1858,7 @@ void IdeShell::renderBottomDebugConsole() {
                 watchResults_.push_back({watchInputBuf_, "<pending>", "", false});
             }
             watchInputBuf_[0] = '\0';
+            saveState();
             if (dap_.isRunning() && frameId > 0) refreshScopesAndWatches(frameId);
         }
         ImGui::SameLine();
@@ -1664,6 +1869,7 @@ void IdeShell::renderBottomDebugConsole() {
                 watchResults_.push_back({watchInputBuf_, "<pending>", "", false});
             }
             watchInputBuf_[0] = '\0';
+            saveState();
             if (dap_.isRunning() && frameId > 0) refreshScopesAndWatches(frameId);
         }
         int rmWatch = -1;
@@ -1675,11 +1881,14 @@ void IdeShell::renderBottomDebugConsole() {
             if (ImGui::SmallButton(("x##wr" + std::to_string(i)).c_str())) rmWatch = static_cast<int>(i);
         }
         if (rmWatch >= 0) {
-            std::lock_guard<std::mutex> lock(dapEventsMutex_);
-            if (static_cast<std::size_t>(rmWatch) < watchExpressions_.size())
-                watchExpressions_.erase(watchExpressions_.begin() + rmWatch);
-            if (static_cast<std::size_t>(rmWatch) < watchResults_.size())
-                watchResults_.erase(watchResults_.begin() + rmWatch);
+            {
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                if (static_cast<std::size_t>(rmWatch) < watchExpressions_.size())
+                    watchExpressions_.erase(watchExpressions_.begin() + rmWatch);
+                if (static_cast<std::size_t>(rmWatch) < watchResults_.size())
+                    watchResults_.erase(watchResults_.begin() + rmWatch);
+            }
+            saveState();
         }
 
         // Column 3: Debug Console REPL
@@ -1740,7 +1949,7 @@ void IdeShell::renderStatusBar() {
         ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "%s", zd::vcs::repoKindLabel(vcs_.repoKind()));
 
         ImGui::SameLine(0.0f, 16.0f);
-        const auto diags = cmake_.diagnostics();
+        const auto diags = collectAllProblems();
         int errs = 0, warns = 0;
         for (const auto& d : diags) {
             if (d.severity == "error") ++errs;
@@ -1794,6 +2003,143 @@ void IdeShell::renderAboutModal() {
     ImGui::TextDisabled("See NOTICE, THIRD_PARTY_NOTICES.md, and THIRD_PARTY_LICENSES.md.");
     ImGui::EndGroup();
     ImGui::End();
+}
+
+void IdeShell::handleShortcuts() {
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool ctrl = io.KeyCtrl;
+    const bool shift = io.KeyShift;
+
+    // Ctrl+Shift+P: Command Palette
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+        showCmdPalette_ = !showCmdPalette_;
+        return;
+    }
+    // Ctrl+`: Toggle Bottom Drawer / Terminal
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
+        if (bottomOpen_ && activeBottom_ == BottomTab::Terminal) {
+            bottomOpen_ = false;
+        } else {
+            openBottomTab(BottomTab::Terminal);
+        }
+        return;
+    }
+    // Ctrl+Shift+B: Build
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_B, false)) {
+        triggerBuild();
+        return;
+    }
+    // Function keys (safe even while editor has focus)
+    if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+        if (shift) {
+            triggerStopDebugging();
+        } else if (ctrl) {
+            triggerRunSelectedTarget();
+        } else if (dap_.isRunning()) {
+            bool paused = false;
+            std::int64_t tid = 0;
+            {
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                paused = debugPaused_;
+                tid = activeThreadId_;
+            }
+            if (paused) dap_.continueExecution(tid);
+        } else {
+            triggerStartDebugging(true);
+        }
+        return;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F9, false)) {
+        toggleBreakpointAtCaret();
+        return;
+    }
+    if (dap_.isRunning()) {
+        std::int64_t tid = 0;
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            tid = activeThreadId_;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_F10, false)) {
+            dap_.stepOver(tid);
+        } else if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
+            if (shift) dap_.stepOut(tid);
+            else dap_.stepInto(tid);
+        }
+    }
+}
+
+void IdeShell::renderSplitters() {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImGuiIO& io = ImGui::GetIO();
+    constexpr float kHit = 6.0f;
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0));
+
+    const ImGuiWindowFlags sflags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoDocking |
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoBackground;
+
+    // 1. Vertical splitter between Left Sidebar and center editor cavity
+    if (sidebarOpen_) {
+        const float sx = vp->Pos.x + kRailW + sidebarW_ - kHit * 0.5f;
+        const float sy = vp->Pos.y + kTitleBarH;
+        const float sh = vp->Size.y - kTitleBarH - kStatusBarH;
+        ImGui::SetNextWindowPos(ImVec2(sx, sy));
+        ImGui::SetNextWindowSize(ImVec2(kHit, sh));
+        if (ImGui::Begin("##zd_split_side", nullptr, sflags)) {
+            ImGui::InvisibleButton("##zd_split_side_btn", ImVec2(kHit, sh));
+            const bool hov = ImGui::IsItemHovered();
+            const bool act = ImGui::IsItemActive();
+            if (hov || act) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                ImGui::GetWindowDrawList()->AddLine(
+                    ImVec2(sx + kHit * 0.5f, sy),
+                    ImVec2(sx + kHit * 0.5f, sy + sh),
+                    act ? kCrimsonHot : kCrimson, act ? 2.5f : 1.5f);
+            }
+            if (act) {
+                const float maxSide = std::max(180.0f, vp->Size.x * 0.42f);
+                sidebarW_ = std::clamp(sidebarW_ + io.MouseDelta.x, 180.0f, maxSide);
+            }
+            if (ImGui::IsItemDeactivated()) saveState();
+        }
+        ImGui::End();
+    }
+
+    // 2. Horizontal splitter between center editor cavity and Bottom Drawer
+    if (bottomOpen_) {
+        const float bx = vp->Pos.x + kRailW + (sidebarOpen_ ? sidebarW_ : 0.0f);
+        const float bw = vp->Size.x - kRailW - (sidebarOpen_ ? sidebarW_ : 0.0f);
+        const float by = vp->Pos.y + vp->Size.y - kStatusBarH - bottomH_ - kHit * 0.5f;
+        ImGui::SetNextWindowPos(ImVec2(bx, by));
+        ImGui::SetNextWindowSize(ImVec2(bw, kHit));
+        if (ImGui::Begin("##zd_split_bot", nullptr, sflags)) {
+            ImGui::InvisibleButton("##zd_split_bot_btn", ImVec2(bw, kHit));
+            const bool hov = ImGui::IsItemHovered();
+            const bool act = ImGui::IsItemActive();
+            if (hov || act) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                ImGui::GetWindowDrawList()->AddLine(
+                    ImVec2(bx, by + kHit * 0.5f),
+                    ImVec2(bx + bw, by + kHit * 0.5f),
+                    act ? kCrimsonHot : kCrimson, act ? 2.5f : 1.5f);
+            }
+            if (act) {
+                const float maxBot = std::max(120.0f, vp->Size.y * 0.48f);
+                bottomH_ = std::clamp(bottomH_ - io.MouseDelta.y, 120.0f, maxBot);
+            }
+            if (ImGui::IsItemDeactivated()) saveState();
+        }
+        ImGui::End();
+    }
+
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
 }
 
 void IdeShell::renderCommandPaletteModal() {
