@@ -191,6 +191,18 @@ std::vector<PulseEvent> EventHub::consequencesOf(const std::string& parentId) co
     return out;
 }
 
+std::string EventHub::activeIncidentId(const std::string& correlationId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = events_.rbegin(); it != events_.rend(); ++it) {
+        if (it->resolved) continue;
+        if (!it->parentEventId.empty()) continue;
+        if (it->severity < EventSeverity::Error) continue;
+        if (!correlationId.empty() && it->correlationId != correlationId) continue;
+        return it->id;
+    }
+    return {};
+}
+
 std::size_t EventHub::unreadCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::size_t count = 0;
@@ -233,6 +245,20 @@ bool EventHub::resolve(const std::string& id) {
         }
     }
     return false;
+}
+
+std::size_t EventHub::resolveByCodePrefix(const std::string& codePrefix) {
+    if (codePrefix.empty()) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::size_t count = 0;
+    for (auto& e : events_) {
+        if (!e.resolved && e.code.rfind(codePrefix, 0) == 0) {
+            e.resolved = true;
+            e.acknowledged = true;
+            ++count;
+        }
+    }
+    return count;
 }
 
 void EventHub::clear() {

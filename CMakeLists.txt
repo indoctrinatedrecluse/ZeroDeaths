@@ -19,6 +19,7 @@ option(ZD_ENABLE_GIT      "Enable libgit2 integration via Ned" ON)
 option(ZD_ENABLE_LSP      "Enable LSP client (clangd) via Ned" ON)
 option(ZD_ENABLE_SHADERS  "Enable Ned CRT/postprocess shaders" OFF)
 option(ZD_ENABLE_LUA      "Enable optional Lua 5.4 plugin host" OFF)
+option(ZD_ENABLE_EXTISM   "Enable optional Extism WASM plugin host (BSD-3-Clause)" OFF)
 
 # Mirror toggles onto Ned before add_subdirectory
 set(NED_ENABLE_TERMINAL ${ZD_ENABLE_TERMINAL} CACHE BOOL "" FORCE)
@@ -142,6 +143,7 @@ add_library(zerodeaths_core STATIC
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
   src/extensions/extension_manager.cpp
+  src/extensions/wasm_extension_host.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
@@ -170,6 +172,11 @@ if(ZD_ENABLE_LUA)
   target_compile_definitions(zerodeaths_core PUBLIC ZD_ENABLE_LUA=1)
   target_include_directories(zerodeaths_core PRIVATE ${LUA_INCLUDE_DIR})
   target_link_libraries(zerodeaths_core PUBLIC ${LUA_LIBRARIES})
+endif()
+if(ZD_ENABLE_EXTISM)
+  find_package(extism-cpp REQUIRED)
+  target_compile_definitions(zerodeaths_core PUBLIC ZD_ENABLE_EXTISM=1)
+  target_link_libraries(zerodeaths_core PUBLIC extism-cpp)
 endif()
 
 # Windows application icon (custom skull emblem) + VERSIONINFO

@@ -80,9 +80,9 @@ This file tracks milestone progress, pinned component versions, verification det
 - **VCS & Quality UI**: Commit / `jj describe` / `New Change` / Revert (with pre-revert WAL backup), interactive 3-way merge buttons (`Accept Ours / Theirs / Base / Both`), structured CTest pass/fail explorer with auto-parsed sanitizer output, `clang-format` (atomic save + reload), `clang-tidy`, `ast-grep` atomic rewrite, and AST Diff summary bar.
 
 - **Pulse, Foundry & Resolve (`sidecar/zd-resolve/`):**
-  - **Pulse** (`src/events/event_hub.{hpp,cpp}`): unified event envelope, dedup w/ severity escalation, causal root-cause grouping, explicit actions (`inspect_extensions`, `inspect_toolchain`, `retry_configure`), and persistent `.zerodeaths/events.jsonl` journal.
-  - **Foundry** (`src/toolchains/inventory.{hpp,cpp}`, `src/extensions/extension_manager.{hpp,cpp}`): capability-based MSVC/Clang/GCC/Windows SDK/`vcpkg`/`conan` inventory and manifest-driven extension lifecycle.
-  - **Resolve** (`sidecar/zd-resolve/`, `src/resolver/operation_coordinator.{hpp,cpp}`): Rust sidecar combining `petgraph` `0.8.3` (Tarjan SCC cycle detection & DAG activation ordering) with `resolvo` `0.13.3` (CDCL SAT solver for version compatibility explanations), target/file ownership collision analysis, interactive ImGui visual conflict graph w/ tooltips, and native bounded resource leases.
+  - **Pulse** (`src/events/event_hub.{hpp,cpp}`): unified event envelope, dedup w/ severity escalation, causal root-cause grouping (auto-linking CMake configure errors, build/compiler diagnostics, `clang-tidy` findings, and Resolve conflicts via `parentEventId` + `activeIncidentId()` / `resolveByCodePrefix()`), explicit actions (`inspect_extensions`, `inspect_toolchain`, `retry_configure`), and persistent `.zerodeaths/events.jsonl` journal.
+  - **Foundry** (`src/toolchains/inventory.{hpp,cpp}`, `src/extensions/extension_manager.{hpp,cpp}`, `src/extensions/wasm_extension_host.{hpp,cpp}`): capability-based MSVC/Clang/GCC/Windows SDK/`vcpkg`/`conan` inventory, manifest-driven extension lifecycle, and optional Extism (BSD-3-Clause) WASM plugin host seam (`-DZD_ENABLE_EXTISM=OFF` by default; `.wasm` discovery + magic-header validation active even when disabled).
+  - **Resolve** (`sidecar/zd-resolve/`, `src/resolver/operation_coordinator.{hpp,cpp}`): Rust sidecar combining `petgraph` `0.8.3` (Tarjan SCC cycle detection & DAG activation ordering) with `resolvo` `0.13.3` (CDCL SAT solver highlighting implicated extension/SDK/compiler nodes and edges on mutual incompatibilities), target/file ownership collision analysis, interactive ImGui visual conflict graph w/ tooltips, native bounded resource leases, and stderr-only `tracing` + optional OpenTelemetry (`ZD_OTEL=1`) instrumentation (shared with `zd-ai`).
 
 ---
 
@@ -102,7 +102,7 @@ This file tracks milestone progress, pinned component versions, verification det
 ## Verification Scripts & Installed Tool Matrix
 
 ```powershell
-.\scripts\build.ps1 -Test              # Build Debug & run all 10 CTest suites
+.\scripts\build.ps1 -Test              # Build Debug & run all 11 CTest suites
 .\scripts\verify-live-tools.ps1        # Verify 13 external tool checks
 .\scripts\verify-live-dap.ps1          # Live end-to-end lldb-dap session (CodeView/PDB)
 .\scripts\verify-live-acp.ps1          # Live ACP v1 stdio handshake with zd-ai.exe

@@ -15,6 +15,7 @@
 //
 // Strictly logs diagnostics to stderr; stdout carries protocol JSON only.
 
+mod telemetry;
 mod workspace_tools;
 
 use agent_client_protocol::v1::schema::{
@@ -333,13 +334,16 @@ async fn run_mcp_stdio(root: PathBuf) -> std::result::Result<(), Box<dyn std::er
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _telemetry = telemetry::init("zd-ai");
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--mcp-stdio") {
         let root = args
             .get(2)
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        tracing::info!(workspace = %root.display(), "starting rmcp stdio server");
         if let Err(err) = run_mcp_stdio(root).await {
+            tracing::error!(error = %err, "MCP server error");
             eprintln!("[zd-ai] MCP server error: {err}");
             std::process::exit(1);
         }
@@ -348,9 +352,11 @@ async fn main() -> Result<()> {
 
     let store = Arc::new(Mutex::new(SessionStore::default()));
     let client = Arc::new(Client::default());
+    let startup_model = select_model();
+    tracing::info!(model = %startup_model, "starting ACP v1 sidecar");
     eprintln!(
         "[zd-ai] Starting ACP v1 sidecar (tool calling + streaming, model: {})",
-        select_model()
+        startup_model
     );
 
     let store_new = Arc::clone(&store);
@@ -362,6 +368,7 @@ async fn main() -> Result<()> {
         .name("zd-ai")
         .on_receive_request(
             async move |initialize: InitializeRequest, responder, _connection| {
+                tracing::info!(protocol_version = ?initialize.protocol_version, "acp initialize");
                 eprintln!(
                     "[zd-ai] initialize protocol_version={:?}",
                     initialize.protocol_version
@@ -379,6 +386,7 @@ async fn main() -> Result<()> {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .create_session(req.cwd.clone());
+                tracing::info!(session_id = %id, cwd = %req.cwd.display(), "acp session/new");
                 eprintln!("[zd-ai] session/new id={id} cwd={:?}", req.cwd);
                 responder.respond(NewSessionResponse::new(SessionId::new(id)))
             },
@@ -409,6 +417,12 @@ async fn main() -> Result<()> {
                 }
 
                 let model = select_model();
+                tracing::info!(
+                    session_id = %session_id,
+                    model = %model,
+                    prompt_chars = user_text.len(),
+                    "acp.prompt started"
+                );
                 let mut chat_req = build_chat_request(&history, true);
                 let mut final_reply = String::new();
                 let mut tools_supported = true;
@@ -421,6 +435,7 @@ async fn main() -> Result<()> {
                                 if !calls.is_empty() {
                                     chat_req = chat_req.append_message(ChatMessage::from(calls.clone()));
                                     for call in calls {
+                                        tracing::info!(tool = %call.fn_name, call_id = %call.call_id, "acp tool_call");
                                         let label = format!("{} {}", call.fn_name, call.fn_arguments);
                                         let _ = connection.send_notification(SessionNotification::new(
                                             req.session_id.clone(),

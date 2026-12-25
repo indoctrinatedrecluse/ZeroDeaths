@@ -10,6 +10,7 @@
 // ResolutionPlan JSON object to stdout (diagnostics strictly to stderr).
 
 mod sat_solver;
+mod telemetry;
 
 use petgraph::algo::{tarjan_scc, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -187,6 +188,7 @@ fn satisfies_constraint(actual: &str, raw_constraint: &str) -> bool {
     }
 }
 
+#[tracing::instrument(skip(req), fields(extensions = req.extensions.len(), toolchains = req.toolchains.len()))]
 fn solve(req: &ResolverRequest) -> ResolutionPlan {
     let mut conflicts: Vec<ConflictItem> = Vec::new();
     let mut conflict_nodes: HashSet<String> = HashSet::new();
@@ -468,19 +470,50 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
     }
 
     // 6. Run real CDCL SAT solver via `resolvo` for combined version satisfiability
-    if let Err(explanation) = sat_solver::check_satisfiability(req) {
-        let compact = explanation
+    if let Err(sat_err) = sat_solver::check_satisfiability(req) {
+        let mut combined_ids: Vec<String> = Vec::new();
+        let sat_resources: HashSet<String> = sat_err.resource_nodes.iter().cloned().collect();
+        let sat_exts: HashSet<String> = sat_err.involved_ids.iter().cloned().collect();
+
+        for id in &sat_err.involved_ids {
+            conflict_nodes.insert(id.clone());
+            if !combined_ids.contains(id) {
+                combined_ids.push(id.clone());
+            }
+        }
+        for rn in &sat_err.resource_nodes {
+            conflict_nodes.insert(rn.clone());
+            node_kinds.entry(rn.clone()).or_insert_with(|| {
+                if rn.starts_with("sdk:") {
+                    "sdk".into()
+                } else {
+                    "compiler".into()
+                }
+            });
+            if !combined_ids.contains(rn) {
+                combined_ids.push(rn.clone());
+            }
+        }
+        for edge in &mut edges {
+            if sat_exts.contains(&edge.from) && sat_resources.contains(&edge.to) {
+                edge.conflict = true;
+            }
+        }
+        combined_ids.sort();
+
+        let compact = sat_err
+            .explanation
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .take(4)
+            .take(8)
             .collect::<Vec<_>>()
             .join(" | ");
         conflicts.push(ConflictItem {
             kind: "sat_conflict".into(),
-            severity: "warning".into(),
+            severity: "error".into(),
             summary: format!("SAT solver explanation: {compact}"),
-            involved_ids: vec![],
+            involved_ids: combined_ids,
             suggested_actions: vec![
                 "Isolate conflicting SDK/compiler versions into separate profiles".into(),
                 "Relax incompatible extension version constraints".into(),
@@ -513,6 +546,7 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
         )
     };
 
+    tracing::info!(valid, conflicts = conflicts.len(), cycles = cycles.len(), "resolution plan computed");
     ResolutionPlan {
         plan_id: format!("plan-{}", req.extensions.len()),
         valid,
@@ -526,6 +560,7 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
 }
 
 fn main() {
+    let _telemetry = telemetry::init("zd-resolve");
     let mut input = String::new();
     if let Err(e) = io::stdin().read_to_string(&mut input) {
         eprintln!("[zd-resolve] Failed reading stdin: {e}");
@@ -703,5 +738,67 @@ mod tests {
         };
         let err = sat_solver::check_satisfiability(&req);
         assert!(err.is_err(), "expected resolvo SAT solver to report SDK conflict");
+    }
+
+    #[test]
+    fn solve_highlights_dual_sdk_sat_conflict_nodes_and_edges() {
+        let req = ResolverRequest {
+            extensions: vec![
+                ExtInput {
+                    id: "ext.modern".into(),
+                    version: "1.0.0".into(),
+                    requires_sdks: vec![ReqItem {
+                        id: "Windows SDK".into(),
+                        constraint: ">=10.0.26100".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                ExtInput {
+                    id: "ext.legacy".into(),
+                    version: "1.0.0".into(),
+                    requires_sdks: vec![ReqItem {
+                        id: "Windows SDK".into(),
+                        constraint: "=10.0.22621".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            toolchains: vec![
+                ToolchainInput {
+                    id: "msvc-old".into(),
+                    family: "msvc".into(),
+                    version: "19.38.0".into(),
+                    sdk_name: "Windows SDK".into(),
+                    sdk_version: "10.0.22621".into(),
+                    complete: true,
+                },
+                ToolchainInput {
+                    id: "msvc-new".into(),
+                    family: "msvc".into(),
+                    version: "19.42.0".into(),
+                    sdk_name: "Windows SDK".into(),
+                    sdk_version: "10.0.26100".into(),
+                    complete: true,
+                },
+            ],
+        };
+        let plan = solve(&req);
+        assert!(!plan.valid, "dual-SDK SAT incompatibility must mark plan invalid");
+        let sat = plan
+            .conflicts
+            .iter()
+            .find(|c| c.kind == "sat_conflict")
+            .expect("expected sat_conflict item");
+        assert!(sat.involved_ids.contains(&"ext.modern".to_string()));
+        assert!(sat.involved_ids.contains(&"ext.legacy".to_string()));
+        assert!(sat.involved_ids.contains(&"sdk:Windows SDK".to_string()));
+
+        for nid in ["ext.modern", "ext.legacy", "sdk:Windows SDK"] {
+            let node = plan.nodes.iter().find(|n| n.id == nid).expect("node missing");
+            assert!(node.has_conflict, "expected node {nid} highlighted as conflict");
+        }
+        assert!(plan.edges.iter().all(|e| e.conflict), "expected both SDK edges flagged as conflict");
     }
 }

@@ -3,11 +3,13 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/wasm_extension_host.hpp"
 #include "resolver/operation_coordinator.hpp"
 #include "toolchains/inventory.hpp"
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -53,6 +55,9 @@ void testPulseEventHub() {
     child.parentEventId = rootId;
     hub.publish(child);
     check(hub.consequencesOf(rootId).size() == 1, "causal grouping links consequence to root");
+    check(hub.activeIncidentId() == rootId, "activeIncidentId returns unresolved root error");
+    check(hub.resolveByCodePrefix("SDK_") == 1, "resolveByCodePrefix resolves matching root incident");
+    check(hub.activeIncidentId().empty(), "activeIncidentId clears once root incident is resolved");
 
     const auto tmp = std::filesystem::temp_directory_path() / "zd_pulse_test.jsonl";
     check(hub.saveJournal(tmp), "saveJournal writes JSONL atomically");
@@ -129,6 +134,44 @@ void testOperationCoordinatorLeases() {
     check(coord.activeLeaseCount() == 0, "no active leases remain after cancel");
 }
 
+void testWasmExtensionHost() {
+    using namespace zd::extensions;
+    const auto tmpDir = std::filesystem::temp_directory_path() / "zd_wasm_host_test";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    const auto goodPath = tmpDir / "sample.wasm";
+    {
+        std::ofstream out(goodPath, std::ios::binary);
+        const char wasmHdr[] = {0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00};
+        out.write(wasmHdr, sizeof(wasmHdr));
+    }
+    const auto badPath = tmpDir / "corrupt.wasm";
+    {
+        std::ofstream out(badPath, std::ios::binary);
+        out << "not-wasm";
+    }
+
+    auto discovered = WasmExtensionHost::discoverPlugins(tmpDir);
+    check(discovered.size() == 2, "WasmExtensionHost discovers .wasm plugins");
+    check(WasmExtensionHost::hasValidWasmHeader(goodPath), "validates WebAssembly v1 magic header");
+    check(!WasmExtensionHost::hasValidWasmHeader(badPath), "rejects invalid WebAssembly header");
+
+    WasmExtensionHost host;
+    std::string err;
+    const bool loadedBad = host.loadPlugin(badPath, {}, true, &err);
+    check(!loadedBad && !err.empty(), "loadPlugin rejects corrupt header");
+    if (!WasmExtensionHost::isExtismEnabled()) {
+        err.clear();
+        const bool loadedOff = host.loadPlugin(goodPath, {}, true, &err);
+        check(!loadedOff && err.find("ZD_ENABLE_EXTISM") != std::string::npos,
+              "disabled Extism build reports clear diagnostic");
+    }
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -136,6 +179,7 @@ int main() {
     testToolchainVersionConstraints();
     testFoundryAndResolver();
     testOperationCoordinatorLeases();
+    testWasmExtensionHost();
 
     std::cout << "[pulse_foundry_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";
     return gFailures == 0 ? 0 : 1;

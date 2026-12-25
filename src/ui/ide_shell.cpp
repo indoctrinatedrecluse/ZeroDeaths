@@ -257,6 +257,11 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     pulse_.loadJournal(root / ".zerodeaths" / "events.jsonl");
     extManager_.scanExtensionsDir(root / "extensions");
     extManager_.scanExtensionsDir(root / ".zerodeaths" / "extensions");
+    discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
+    {
+        auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
+        discoveredWasmPlugins_.insert(discoveredWasmPlugins_.end(), extraWasm.begin(), extraWasm.end());
+    }
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     {
@@ -423,6 +428,7 @@ void IdeShell::pollBackgroundState() {
         if (snap.state == zd::process::SessionState::Exited) {
             lastHandledConfigureSid_ = cfgSid;
             if (snap.exitCode == 0 && !cmake_.activeBuildDir().empty()) {
+                pulse_.resolveByCodePrefix("CMAKE_CONFIGURE_FAILED");
                 std::string err;
                 cmake_.loadFileApiReply(cmake_.activeBuildDir(), err);
                 if (auto cdb = cmake_.compilationDatabase()) {
@@ -433,6 +439,38 @@ void IdeShell::pollBackgroundState() {
                 pushToast("CMake configure succeeded", ToastKind::Success);
             } else {
                 statusMessage_ = "Configure failed (exit " + std::to_string(snap.exitCode) + ")";
+                zd::events::PulseEvent rootEv;
+                rootEv.source = "build.cmake";
+                rootEv.category = zd::events::EventCategory::Problem;
+                rootEv.severity = zd::events::EventSeverity::Error;
+                rootEv.code = "CMAKE_CONFIGURE_FAILED";
+                rootEv.title = statusMessage_;
+                rootEv.message = "CMake configuration exited with code " + std::to_string(snap.exitCode);
+                rootEv.workspace = workspaceRoot_.filename().string();
+                rootEv.correlationId = "cfg-" + std::to_string(cfgSid);
+                rootEv.actions = {"retry_configure", "inspect_toolchain"};
+                rootEv.dedupKey = "cmake.configure.failed";
+                const std::string rootId = pulse_.publish(std::move(rootEv));
+
+                int linked = 0;
+                for (const auto& line : snap.lines) {
+                    if (linked >= 12) break;
+                    if (line.find("CMake Error") != std::string::npos ||
+                        line.find("Could not find") != std::string::npos) {
+                        zd::events::PulseEvent ch;
+                        ch.source = "build.cmake";
+                        ch.category = zd::events::EventCategory::Problem;
+                        ch.severity = zd::events::EventSeverity::Error;
+                        ch.code = "CMAKE_ERROR_DETAIL";
+                        ch.title = line;
+                        ch.message = line;
+                        ch.workspace = workspaceRoot_.filename().string();
+                        ch.correlationId = "cfg-" + std::to_string(cfgSid);
+                        ch.parentEventId = rootId;
+                        pulse_.publish(std::move(ch));
+                        ++linked;
+                    }
+                }
                 pushToast(statusMessage_, ToastKind::Error);
                 openBottomTab(BottomTab::Problems);
             }
@@ -446,6 +484,7 @@ void IdeShell::pollBackgroundState() {
         if (snap.state == zd::process::SessionState::Exited) {
             lastHandledBuildSid_ = bldSid;
             if (snap.exitCode == 0) {
+                pulse_.resolveByCodePrefix("BUILD_FAILED");
                 statusMessage_ = "Build succeeded";
                 pushToast("Build succeeded", ToastKind::Success);
                 if (pendingRunAfterBuild_) {
@@ -455,6 +494,41 @@ void IdeShell::pollBackgroundState() {
             } else {
                 pendingRunAfterBuild_ = false;
                 statusMessage_ = "Build failed (exit " + std::to_string(snap.exitCode) + ")";
+                const std::string activeParent = pulse_.activeIncidentId();
+                zd::events::PulseEvent bldEv;
+                bldEv.source = "build.ninja";
+                bldEv.category = zd::events::EventCategory::Problem;
+                bldEv.severity = zd::events::EventSeverity::Error;
+                bldEv.code = "BUILD_FAILED";
+                bldEv.title = statusMessage_;
+                bldEv.message = "Build exited with code " + std::to_string(snap.exitCode);
+                bldEv.workspace = workspaceRoot_.filename().string();
+                bldEv.correlationId = "bld-" + std::to_string(bldSid);
+                bldEv.parentEventId = activeParent;
+                bldEv.dedupKey = "build.failed";
+                const std::string bldEvId = pulse_.publish(std::move(bldEv));
+
+                const std::string diagParent = activeParent.empty() ? bldEvId : activeParent;
+                int linked = 0;
+                for (const auto& d : cmake_.diagnostics()) {
+                    if (linked >= 12) break;
+                    if (d.severity != "error") continue;
+                    zd::events::PulseEvent ch;
+                    ch.source = "compiler";
+                    ch.category = zd::events::EventCategory::Problem;
+                    ch.severity = zd::events::EventSeverity::Error;
+                    ch.code = d.code.empty() ? "COMPILER_ERROR" : d.code;
+                    ch.title = d.message;
+                    ch.message = d.message;
+                    ch.resourceFile = d.file;
+                    ch.resourceLine = d.line;
+                    ch.workspace = workspaceRoot_.filename().string();
+                    ch.correlationId = "bld-" + std::to_string(bldSid);
+                    ch.parentEventId = diagParent;
+                    ch.actions = {"open_source"};
+                    pulse_.publish(std::move(ch));
+                    ++linked;
+                }
                 pushToast(statusMessage_, ToastKind::Error);
                 openBottomTab(BottomTab::Problems);
             }
@@ -542,6 +616,42 @@ void IdeShell::pollBackgroundState() {
             }
             tidyDiagnostics_ = zd::lsp::parseClangTidyOutput(combined);
             statusMessage_ = "clang-tidy: " + std::to_string(tidyDiagnostics_.size()) + " finding(s)";
+            if (!tidyDiagnostics_.empty()) {
+                const std::string parentId = pulse_.activeIncidentId();
+                zd::events::PulseEvent rootTidy;
+                rootTidy.source = "lsp.clang-tidy";
+                rootTidy.category = zd::events::EventCategory::Problem;
+                rootTidy.severity = zd::events::EventSeverity::Warning;
+                rootTidy.code = "CLANG_TIDY_FINDINGS";
+                rootTidy.title = statusMessage_;
+                rootTidy.message = statusMessage_;
+                rootTidy.parentEventId = parentId;
+                rootTidy.workspace = workspaceRoot_.filename().string();
+                rootTidy.dedupKey = "clang-tidy.summary";
+                const std::string tidyRootId = pulse_.publish(std::move(rootTidy));
+                const std::string groupId = parentId.empty() ? tidyRootId : parentId;
+                int linked = 0;
+                for (const auto& td : tidyDiagnostics_) {
+                    if (linked >= 10) break;
+                    zd::events::PulseEvent ch;
+                    ch.source = "lsp.clang-tidy";
+                    ch.category = zd::events::EventCategory::Problem;
+                    ch.severity = (td.severity == "error") ? zd::events::EventSeverity::Error
+                                                           : zd::events::EventSeverity::Warning;
+                    ch.code = td.check.empty() ? "CLANG_TIDY" : td.check;
+                    ch.title = td.message;
+                    ch.message = td.message;
+                    ch.resourceFile = td.file;
+                    ch.resourceLine = td.line;
+                    ch.parentEventId = groupId;
+                    ch.workspace = workspaceRoot_.filename().string();
+                    ch.actions = {"open_source"};
+                    pulse_.publish(std::move(ch));
+                    ++linked;
+                }
+            } else {
+                pulse_.resolveByCodePrefix("CLANG_TIDY_FINDINGS");
+            }
             pushToast(statusMessage_, tidyDiagnostics_.empty() ? ToastKind::Success : ToastKind::Warning);
             if (!tidyDiagnostics_.empty()) {
                 openBottomTab(BottomTab::Problems);
@@ -3126,6 +3236,9 @@ void IdeShell::runConflictAnalysis() {
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     opCoordinator_.release(lease);
     {
+        if (lastPlan_.valid) {
+            pulse_.resolveByCodePrefix("RESOLVE_CONFLICT");
+        }
         zd::events::PulseEvent ev;
         ev.source = "resolve";
         ev.category = zd::events::EventCategory::Extension;
@@ -3137,7 +3250,24 @@ void IdeShell::runConflictAnalysis() {
         ev.correlationId = lastPlan_.planId;
         ev.actions = {"inspect_extensions"};
         ev.dedupKey = "resolve.plan";
-        pulse_.publish(std::move(ev));
+        const std::string rootId = pulse_.publish(std::move(ev));
+        if (!lastPlan_.valid) {
+            for (const auto& c : lastPlan_.conflicts) {
+                zd::events::PulseEvent ch;
+                ch.source = "resolve";
+                ch.category = zd::events::EventCategory::Extension;
+                ch.severity = (c.severity == "error") ? zd::events::EventSeverity::Error
+                                                      : zd::events::EventSeverity::Warning;
+                ch.code = c.kind;
+                ch.title = c.summary;
+                ch.message = c.summary;
+                ch.parentEventId = rootId;
+                ch.correlationId = lastPlan_.planId;
+                ch.workspace = workspaceRoot_.filename().string();
+                ch.actions = {"inspect_extensions"};
+                pulse_.publish(std::move(ch));
+            }
+        }
     }
     pushToast(lastPlan_.rawSummary, lastPlan_.valid ? ToastKind::Success : ToastKind::Error);
 }
@@ -3166,6 +3296,15 @@ void IdeShell::renderSidebarExtensions() {
             }
             ImGui::SameLine();
             ImGui::TextDisabled("[%s]", zd::extensions::extensionKindLabel(m.kind));
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("WASM (Extism): %s  |  %zu discovered",
+                            zd::extensions::WasmExtensionHost::isExtismEnabled() ? "enabled" : "off (-DZD_ENABLE_EXTISM=ON)",
+                            discoveredWasmPlugins_.size());
+        for (const auto& wp : discoveredWasmPlugins_) {
+            ImGui::BulletText("%s (%s, %zu B)", wp.id.c_str(),
+                              wp.validWasmHeader ? "valid wasm" : "bad header",
+                              wp.sizeBytes);
         }
     }
 

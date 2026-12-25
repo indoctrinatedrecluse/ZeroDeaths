@@ -13,8 +13,15 @@ use resolvo::{
     SolvableId, Solver, SolverCache, StringId, UnsolvableOrCancelled, VersionSetId,
     VersionSetUnionId,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Display, Formatter};
+
+#[derive(Clone, Debug)]
+pub struct SatConflict {
+    pub explanation: String,
+    pub involved_ids: Vec<String>,
+    pub resource_nodes: Vec<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct StrConstraint(String);
@@ -123,10 +130,88 @@ impl DependencyProvider for ZdProvider {
     }
 }
 
+/// Collects extension and resource node IDs implicated in an unsatisfiable SAT
+/// conflict so the IDE conflict graph can highlight every participating node and edge.
+fn extract_involved_ids(req: &ResolverRequest, explanation: &str) -> (Vec<String>, Vec<String>) {
+    let lower = explanation.to_lowercase();
+    let mut ext_ids: BTreeSet<String> = BTreeSet::new();
+    let mut res_nodes: BTreeSet<String> = BTreeSet::new();
+
+    for ext in &req.extensions {
+        if lower.contains(&ext.id.to_lowercase()) {
+            ext_ids.insert(ext.id.clone());
+        }
+        for c_req in &ext.requires_compilers {
+            if c_req.optional {
+                continue;
+            }
+            let fam = c_req.id.to_lowercase();
+            if fam == "cmake" || fam == "ninja" {
+                continue;
+            }
+            let key = format!("compiler:{fam}");
+            if lower.contains(&key) {
+                res_nodes.insert(format!("compiler:{}", c_req.id));
+            }
+        }
+        for s_req in &ext.requires_sdks {
+            if s_req.optional {
+                continue;
+            }
+            let key = format!("sdk:{}", s_req.id.to_lowercase());
+            if lower.contains(&key) {
+                res_nodes.insert(format!("sdk:{}", s_req.id));
+            }
+        }
+    }
+
+    // Ensure *all* extensions competing on a conflicting shared resource are highlighted,
+    // even when resolvo's first few lines mention only one side of the incompatibility.
+    for res in res_nodes.clone() {
+        let lower_res = res.to_lowercase();
+        if let Some(target_sdk) = lower_res.strip_prefix("sdk:") {
+            let matching_exts: Vec<&str> = req
+                .extensions
+                .iter()
+                .filter(|e| {
+                    e.requires_sdks
+                        .iter()
+                        .any(|s| !s.optional && s.id.to_lowercase() == target_sdk)
+                })
+                .map(|e| e.id.as_str())
+                .collect();
+            if matching_exts.len() > 1 {
+                for id in matching_exts {
+                    ext_ids.insert(id.to_string());
+                }
+            }
+        } else if let Some(target_fam) = lower_res.strip_prefix("compiler:") {
+            let matching_exts: Vec<&str> = req
+                .extensions
+                .iter()
+                .filter(|e| {
+                    e.requires_compilers
+                        .iter()
+                        .any(|c| !c.optional && c.id.to_lowercase() == target_fam)
+                })
+                .map(|e| e.id.as_str())
+                .collect();
+            if matching_exts.len() > 1 {
+                for id in matching_exts {
+                    ext_ids.insert(id.to_string());
+                }
+            }
+        }
+    }
+
+    (ext_ids.into_iter().collect(), res_nodes.into_iter().collect())
+}
+
 /// Runs `resolvo`'s CDCL SAT solver over extension, compiler, and SDK version
-/// requirements. Returns `Ok(())` when satisfiable, or `Err(explanation)` with
-/// `resolvo`'s derived human-readable conflict message when unsatisfiable.
-pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), String> {
+/// requirements. Returns `Ok(())` when satisfiable, or `Err(SatConflict)` with
+/// `resolvo`'s derived human-readable conflict message and implicated node IDs.
+#[tracing::instrument(skip(req), fields(extensions = req.extensions.len(), toolchains = req.toolchains.len()))]
+pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), SatConflict> {
     if req.extensions.is_empty() {
         return Ok(());
     }
@@ -205,10 +290,28 @@ pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), String> {
     let problem = Problem::new().requirements(root_reqs);
     let mut solver = Solver::new(provider);
     match solver.solve(problem) {
-        Ok(_) => Ok(()),
-        Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
-            Err(conflict.display_user_friendly(&solver).to_string())
+        Ok(_) => {
+            tracing::debug!("resolvo SAT check passed");
+            Ok(())
         }
-        Err(UnsolvableOrCancelled::Cancelled(_)) => Err("SAT solver cancelled".into()),
+        Err(UnsolvableOrCancelled::Unsolvable(conflict)) => {
+            let explanation = conflict.display_user_friendly(&solver).to_string();
+            let (involved_ids, resource_nodes) = extract_involved_ids(req, &explanation);
+            tracing::warn!(
+                involved = ?involved_ids,
+                resources = ?resource_nodes,
+                "resolvo SAT check detected unsatisfiable constraints"
+            );
+            Err(SatConflict {
+                explanation,
+                involved_ids,
+                resource_nodes,
+            })
+        }
+        Err(UnsolvableOrCancelled::Cancelled(_)) => Err(SatConflict {
+            explanation: "SAT solver cancelled".into(),
+            involved_ids: Vec::new(),
+            resource_nodes: Vec::new(),
+        }),
     }
 }

@@ -13,6 +13,7 @@
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/wasm_extension_host.hpp"
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
@@ -248,6 +249,8 @@ class IdeShell {
     zd::events::EventHub pulse_;
     zd::toolchains::ToolchainInventory toolchainInv_;
     zd::extensions::ExtensionManager extManager_;
+    zd::extensions::WasmExtensionHost wasmHost_;
+    std::vector<zd::extensions::WasmPluginInfo> discoveredWasmPlugins_;
     zd::extensions::ResolutionPlan lastPlan_;
     zd::resolver::OperationCoordinator opCoordinator_;
     std::vector<zd::lsp::TidyDiagnostic> tidyDiagnostics_;

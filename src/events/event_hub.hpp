@@ -67,12 +67,16 @@ class EventHub {
     std::vector<PulseEvent> events(bool includeResolved = true) const;
     std::vector<PulseEvent> byCategory(EventCategory cat) const;
     std::vector<PulseEvent> consequencesOf(const std::string& parentId) const;
+    /// Returns the newest unresolved Error/Critical root event ID (optionally scoped by correlationId).
+    std::string activeIncidentId(const std::string& correlationId = {}) const;
     std::size_t unreadCount() const;
     std::size_t totalCount() const;
 
     bool acknowledge(const std::string& id);
     void acknowledgeAll();
     bool resolve(const std::string& id);
+    /// Resolves every unresolved event whose `code` starts with `codePrefix`.
+    std::size_t resolveByCodePrefix(const std::string& codePrefix);
     void clear();
 
     bool saveJournal(const std::filesystem::path& filePath) const;

@@ -20,10 +20,17 @@ Companion AI sidecar (`sidecar/zd-ai/`, Apache-2.0):
 - agent-client-protocol (https://github.com/agentclientprotocol/rust-sdk) — Apache-2.0
 - rmcp (https://github.com/modelcontextprotocol/rust-sdk) — Apache-2.0
 - genai (https://github.com/jeremychone/rust-genai) — MIT OR Apache-2.0
+- tracing / tracing-subscriber (https://github.com/tokio-rs/tracing) — MIT
+- opentelemetry / opentelemetry_sdk / tracing-opentelemetry (https://github.com/open-telemetry/opentelemetry-rust) — Apache-2.0
 
 Conflict resolution sidecar (`sidecar/zd-resolve/`, Apache-2.0):
 - petgraph (https://github.com/petgraph/petgraph) — MIT OR Apache-2.0
 - resolvo (https://github.com/prefix-dev/resolvo) — BSD-3-Clause
+- tracing / tracing-subscriber (https://github.com/tokio-rs/tracing) — MIT
+- opentelemetry / opentelemetry_sdk / tracing-opentelemetry (https://github.com/open-telemetry/opentelemetry-rust) — Apache-2.0
+
+Optional host SDK seam (OFF by default: `-DZD_ENABLE_EXTISM=ON`):
+- Extism C++ SDK (https://github.com/extism/cpp-sdk) — BSD-3-Clause
 
 Optional external CLI tools (invoked out-of-process, never statically linked):
 - LLVM (clangd, clang-format, clang-tidy, lldb-dap, libFuzzer) — Apache-2.0 WITH LLVM-exception
