@@ -394,8 +394,17 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
 - [x] `QualityIntelPanel` (`src/ui/quality_intel_panel.{hpp,cpp}`) wired into `IdePanels` and [src/main.cpp](src/main.cpp).
 - [x] CTest verification (`tests/phase3_tests.cpp`, **19/19 checks passing**; combined **86/86** checks passing across Phases 1–3).
 
-### Up Next — Phase 4
+### Phase 4 Status (Complete)
 
-1. ACP (`Agent Client Protocol`) JSON-RPC client + **MCP** tool/resource server exposing `SCIP`, `CMake`, diagnostics, and `clangd` context.
-2. Multi-provider model router (OpenAI-compatible, Anthropic, Gemini, `Ollama`, `llama.cpp` server) with task-capability routing.
-3. Agent execution isolated inside colocated `jj` / Git workspaces with command approval gates & `diffmantic` review.
+- [x] `ModelRouter` (`src/ai/model_router.{hpp,cpp}`) — OpenAI-compatible, Anthropic-compatible, Gemini, `Ollama`, and `llama.cpp` server providers with task-capability routing, `preferLocal` override, and JSON persistence.
+- [x] `McpRouter` (`src/ai/mcp_router.{hpp,cpp}`) — JSON-RPC 2.0 MCP dispatcher registering 5 built-in read-only IDE tools backed by `ScipIndex`, `CMakeProjectProvider`, and `WorkspaceManager`.
+- [x] `AcpSessionManager` (`src/ai/acp_session.{hpp,cpp}`) — newline-delimited JSON-RPC 2.0 ACP framing, isolated agent workspace bindings, and human approval gate queue.
+- [x] `AiAgentPanel` (`src/ui/ai_agent_panel.{hpp,cpp}`) wired into `IdePanels` and [src/main.cpp](src/main.cpp).
+- [x] CTest verification (`tests/phase4_tests.cpp`, **14/14 checks passing**; combined **100/100** checks passing across Phases 1–4).
+
+### Up Next — Phase 5
+
+1. Extension seam / plugin host registry (Lua 5.4 design inspired by Luce).
+2. `WinDbg` crash dump / symbol launcher adapter for Windows.
+3. Native **Dash** offline docset reader (without linking GPL Zeal) + Doxygen/Sphinx external CLI triggers.
+4. Extra `ProjectProvider` adapters (`Meson`, `Bazel`, `Buck2`), `libFuzzer` / optional external `AFL++`, and optional `semgrep` CLI integration.

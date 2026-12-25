@@ -105,6 +105,9 @@ target_include_directories(ned_embed PUBLIC
 
 # ZeroDeaths core services (no ImGui/OpenGL dependency — unit-testable via CTest)
 add_library(zerodeaths_core STATIC
+  src/ai/acp_session.cpp
+  src/ai/mcp_router.cpp
+  src/ai/model_router.cpp
   src/build/cmake_project_provider.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
@@ -124,6 +127,7 @@ target_include_directories(zerodeaths_core PUBLIC
 # Host executable
 add_executable(ZeroDeaths
   src/main.cpp
+  src/ui/ai_agent_panel.cpp
   src/ui/ide_panels.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/vcs_studio_panel.cpp
@@ -161,6 +165,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_phase3_tests tests/phase3_tests.cpp)
   target_link_libraries(zerodeaths_phase3_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_phase3_tests COMMAND zerodeaths_phase3_tests)
+
+  add_executable(zerodeaths_phase4_tests tests/phase4_tests.cpp)
+  target_link_libraries(zerodeaths_phase4_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_phase4_tests COMMAND zerodeaths_phase4_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

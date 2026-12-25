@@ -32,7 +32,10 @@ IdePanels::IdePanels(Workbench& workbench,
                      zd::debug::DapClient& dap,
                      zd::vcs::WorkspaceManager& vcs,
                      zd::intel::AstGrepClient& astGrep,
-                     zd::intel::ScipIndex& scip)
+                     zd::intel::ScipIndex& scip,
+                     zd::ai::ModelRouter& aiRouter,
+                     zd::ai::McpRouter& mcp,
+                     zd::ai::AcpSessionManager& acp)
     : workbench_(workbench),
       sessions_(sessions),
       cmake_(cmakeProvider),
@@ -41,7 +44,8 @@ IdePanels::IdePanels(Workbench& workbench,
       vcs_(vcs),
       vcsPanel_(vcs, preservation),
       astGrep_(astGrep),
-      qualityPanel_(astGrep, scip, preservation, sessions) {
+      qualityPanel_(astGrep, scip, preservation, sessions),
+      aiPanel_(aiRouter, mcp, acp, vcs) {
     vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
         setWorkspaceRoot(path);
     });
@@ -103,6 +107,7 @@ void IdePanels::render() {
     if (showToolchain) renderToolchainPanel();
     vcsPanel_.render();
     qualityPanel_.render();
+    aiPanel_.render();
 }
 
 void IdePanels::renderMenuBar() {
@@ -115,6 +120,7 @@ void IdePanels::renderMenuBar() {
         ImGui::MenuItem("Workspace Studio (jj + Git)", nullptr, &vcsPanel_.showStudio);
         ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
         ImGui::MenuItem("Intelligence, Profiling & Tests", nullptr, &qualityPanel_.showPanel);
+        ImGui::MenuItem("AI Agents (ACP / MCP)", nullptr, &aiPanel_.showPanel);
         ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
         ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
         ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);

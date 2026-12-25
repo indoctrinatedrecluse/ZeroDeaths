@@ -1,6 +1,9 @@
 // Copyright 2026 ZeroDeaths Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#include "ai/acp_session.hpp"
+#include "ai/mcp_router.hpp"
+#include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
 #include "debug/dap_client.hpp"
 #include "intel/ast_grep_client.hpp"
@@ -88,7 +91,12 @@ int main() {
     zd::vcs::WorkspaceManager vcs;
     zd::intel::AstGrepClient astGrep;
     zd::intel::ScipIndex scip;
-    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs, astGrep, scip);
+    zd::ai::ModelRouter aiRouter;
+    zd::ai::McpRouter mcp;
+    mcp.registerBuiltinIdeTools(scip, cmakeProvider, vcs);
+    zd::ai::AcpSessionManager acp;
+    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs,
+                             astGrep, scip, aiRouter, mcp, acp);
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
