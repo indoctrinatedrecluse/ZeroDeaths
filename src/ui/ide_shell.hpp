@@ -8,6 +8,7 @@
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
+#include "cpp/cpp_tools.hpp"
 #include "debug/dap_client.hpp"
 #include "diff/diff_engine.hpp"
 #include "events/event_hub.hpp"
@@ -22,6 +23,7 @@
 #include "process/session_manager.hpp"
 #include "quality/quality_tools.hpp"
 #include "resolver/operation_coordinator.hpp"
+#include "search/workspace_search.hpp"
 #include "toolchains/inventory.hpp"
 #include "ui/welcome_screen.hpp"
 #include "vcs/workspace_manager.hpp"
@@ -126,8 +128,18 @@ class IdeShell {
     void triggerTidyActiveFile();
     void syncAllBreakpoints();
     void launchNewShell();
+    void launchCommandInTerminal(const std::string& label,
+                                 const std::string& executable,
+                                 const std::vector<std::string>& args,
+                                 bool autoTui = false);
+    void runSingleFile(const std::filesystem::path& filePath, bool withSanitizers = false);
+    void debugSingleFile(const std::filesystem::path& filePath);
+    void previewCppTransform(const std::filesystem::path& filePath, bool assembly);
+    void switchHeaderSourceActive(const std::filesystem::path& fromFile = {});
     void refreshVcs();
     void openDiffForFile(const std::string& relativePath);
+    void openCommitDiff(const std::string& commitId);
+    void renderFileContextMenu(const std::filesystem::path& fullPath);
 
     unsigned int logoTexture = 0;
 
@@ -300,7 +312,13 @@ class IdeShell {
     std::vector<zd::vcs::WorkspaceInfo> workspaces_;
     std::vector<zd::vcs::StatusEntry> vcsStatus_;
     std::vector<zd::vcs::LogEntry> vcsLog_;
+    std::vector<zd::vcs::LogEntry> vcsGraphLog_;
+    std::vector<zd::vcs::BranchInfo> vcsBranches_;
     std::vector<zd::vcs::OpLogEntry> vcsOpLog_;
+    std::string activeCommitDiffId_;
+    std::string activeCommitDiffText_;
+    char newBranchBuf_[128]{};
+    char stashMsgBuf_[128]{};
     char newWsName_[128]{};
     int newWsRole_ = 1;
     zd::diff::DiffMode diffMode_ = zd::diff::DiffMode::LineDiff;
@@ -309,6 +327,47 @@ class IdeShell {
     std::vector<zd::diff::ConflictBlock> activeConflicts_;
     std::vector<zd::diff::AstDiffEntry> activeAstDiff_;
     std::string activeDifftasticText_;
+
+    // Terminal TUI state
+    int selectedShellProfileIdx_ = 0;
+    bool terminalTuiMode_ = false;
+    bool terminalTuiFocused_ = false;
+
+    // Workspace Search & Replace + Multiline transform state
+    char searchQueryBuf_[512]{};
+    char searchReplaceBuf_[512]{};
+    char searchIncludeBuf_[128] = "*.cpp;*.hpp;*.h;*.c;*.cc;*.rs;*.md;*.txt;*.cmake";
+    bool searchCaseSensitive_ = false;
+    bool searchWholeWord_ = false;
+    bool searchUseRegex_ = false;
+    bool searchMultiline_ = false;
+    zd::search::SearchReport searchReport_;
+    char multilineScratchBuf_[4096]{};
+    char wrapPrefixBuf_[64]{};
+    char wrapSuffixBuf_[64]{};
+
+    // C/C++ productivity state
+    char newClassNameBuf_[128]{};
+    char newClassNsBuf_[128]{};
+    char newClassDirBuf_[128] = "src";
+    std::filesystem::path pendingSingleBuildFile_;
+    std::filesystem::path pendingSingleBuildExe_;
+    bool pendingSingleDebug_ = false;
+    std::uint64_t lastSingleBuildSid_ = 0;
+    std::uint64_t lastHandledSingleBuildSid_ = 0;
+    std::uint64_t lastPreviewSid_ = 0;
+    std::uint64_t lastHandledPreviewSid_ = 0;
+    std::string lastPreviewTitle_;
+    std::string lastPreviewText_;
+    bool showCppPreviewModal_ = false;
+
+    // Explorer context menu / cache
+    bool useEnhancedExplorer_ = true;
+    std::filesystem::path contextMenuTargetFile_;
+    std::vector<std::filesystem::path> workspaceFileCache_;
+    bool paletteNeedsFocus_ = false;
+    int paletteSelectedIdx_ = 0;
+    void refreshWorkspaceFileCache();
 
     // Intel / Quality state
     char patternBuf_[256]{};

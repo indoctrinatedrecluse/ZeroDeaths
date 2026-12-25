@@ -434,6 +434,166 @@ VcsCommandResult WorkspaceManager::discardFile(const std::string& relativePath) 
     return r;
 }
 
+VcsCommandResult WorkspaceManager::stageFile(const std::string& relativePath) {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Staging requires git";
+        return r;
+    }
+    return runCommand(gitExe_, {"add", "--", relativePath}, root_);
+}
+
+VcsCommandResult WorkspaceManager::unstageFile(const std::string& relativePath) {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Unstaging requires git";
+        return r;
+    }
+    return runCommand(gitExe_, {"reset", "HEAD", "--", relativePath}, root_);
+}
+
+VcsCommandResult WorkspaceManager::stageAll() {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Staging requires git";
+        return r;
+    }
+    return runCommand(gitExe_, {"add", "-A"}, root_);
+}
+
+VcsCommandResult WorkspaceManager::unstageAll() {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Unstaging requires git";
+        return r;
+    }
+    return runCommand(gitExe_, {"reset", "HEAD"}, root_);
+}
+
+std::vector<BranchInfo> WorkspaceManager::listBranches() const {
+    if (!gitAvailable_ || root_.empty()) return {};
+    auto res = runCommand(gitExe_, {"branch", "-a", "--format=%(HEAD)%09%(refname:short)"}, root_);
+    if (!res.ok) return {};
+    return parseGitBranches(res.stdoutText);
+}
+
+VcsCommandResult WorkspaceManager::createBranch(const std::string& name) {
+    if (!gitAvailable_ || name.empty()) {
+        VcsCommandResult r;
+        r.stderrText = "Branch name required";
+        return r;
+    }
+    return runCommand(gitExe_, {"checkout", "-b", name}, root_);
+}
+
+VcsCommandResult WorkspaceManager::checkoutBranch(const std::string& name) {
+    if (!gitAvailable_ || name.empty()) {
+        VcsCommandResult r;
+        r.stderrText = "Branch name required";
+        return r;
+    }
+    return runCommand(gitExe_, {"checkout", name}, root_);
+}
+
+VcsCommandResult WorkspaceManager::stashPush(const std::string& message) {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Stash requires git";
+        return r;
+    }
+    if (message.empty()) return runCommand(gitExe_, {"stash", "push"}, root_);
+    return runCommand(gitExe_, {"stash", "push", "-m", message}, root_);
+}
+
+VcsCommandResult WorkspaceManager::stashPop() {
+    if (!gitAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "Stash requires git";
+        return r;
+    }
+    return runCommand(gitExe_, {"stash", "pop"}, root_);
+}
+
+VcsCommandResult WorkspaceManager::jjSquash() {
+    if (!jjAvailable_) {
+        VcsCommandResult r;
+        r.stderrText = "jj squash requires Jujutsu";
+        return r;
+    }
+    return runCommand(jjExe_, {"squash"}, root_);
+}
+
+VcsCommandResult WorkspaceManager::readCommitDiff(const std::string& commitId) const {
+    if (commitId.empty()) {
+        VcsCommandResult r;
+        r.stderrText = "No commit selected";
+        return r;
+    }
+    if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
+        auto res = runCommand(jjExe_, {"show", "--git", "-r", commitId}, root_);
+        if (res.ok) return res;
+    }
+    if (gitAvailable_) {
+        return runCommand(gitExe_, {"show", "--stat", "-p", commitId}, root_);
+    }
+    VcsCommandResult r;
+    r.stderrText = "No VCS executable available";
+    return r;
+}
+
+std::vector<LogEntry> WorkspaceManager::readGraphLog(std::size_t maxEntries) const {
+    if (root_.empty() || repoKind_ == RepoKind::None) return {};
+    if (gitAvailable_ && (repoKind_ == RepoKind::GitOnly || repoKind_ == RepoKind::ColocatedJjGit)) {
+        auto res = runCommand(gitExe_, {
+            "log", "--all", "-n", std::to_string(maxEntries),
+            "--pretty=format:%h%x09%p%x09%an%x09%s%x09%ad%x09%D", "--date=short"
+        }, root_);
+        if (res.ok) return parseGitGraphLog(res.stdoutText);
+    }
+    return readLog(maxEntries);
+}
+
+std::vector<LogEntry> WorkspaceManager::parseGitGraphLog(const std::string& output) {
+    std::vector<LogEntry> out;
+    std::istringstream iss(output);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        auto cols = splitChar(line, '\t');
+        if (cols.size() < 4) continue;
+        LogEntry e;
+        e.id = cols[0];
+        if (!cols[1].empty()) {
+            e.parents = splitChar(cols[1], ' ');
+        }
+        e.author = cols[2];
+        e.summary = cols[3];
+        if (cols.size() >= 5) e.timestamp = cols[4];
+        if (cols.size() >= 6) e.refs = cols[5];
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::vector<BranchInfo> WorkspaceManager::parseGitBranches(const std::string& output) {
+    std::vector<BranchInfo> out;
+    std::istringstream iss(output);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        auto cols = splitChar(line, '\t');
+        if (cols.size() < 2) continue;
+        BranchInfo b;
+        b.isCurrent = (trim(cols[0]) == "*");
+        b.name = trim(cols[1]);
+        b.isRemote = (b.name.rfind("origin/", 0) == 0);
+        if (!b.name.empty()) out.push_back(std::move(b));
+    }
+    return out;
+}
+
 std::vector<WorkspaceInfo> WorkspaceManager::parseJjWorkspaces(const std::string& output,
                                                                const std::filesystem::path& repoRoot) {
     std::vector<WorkspaceInfo> out;
@@ -522,6 +682,7 @@ std::vector<StatusEntry> WorkspaceManager::parseGitStatusPorcelain(const std::st
         StatusEntry e;
         e.path = line.substr(3);
         e.code = trim(xy);
+        e.staged = (xy[0] != ' ' && xy[0] != '?' && xy[0] != '!');
         e.conflicted = (xy == "UU" || xy == "AA" || xy == "DD" || xy == "AU" || xy == "UA" || xy == "DU" || xy == "UD");
         out.push_back(std::move(e));
     }

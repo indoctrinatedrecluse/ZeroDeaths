@@ -255,6 +255,7 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
         std::vector<std::string> completed;
         {
             std::lock_guard<std::mutex> lock(session->mutex);
+            session->screen.feed(buffer, bytesRead);
             session->appendChunkLocked(buffer, bytesRead, completed);
         }
         if (session->onLine) {
@@ -313,6 +314,42 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
     session->state = SessionState::FailedToStart;
     session->errorMessage = "POSIX PTY backend pending Phase 1 Linux/macOS pass";
 #endif
+}
+
+bool SessionManager::resize(std::uint64_t sessionId, int cols, int rows) {
+    cols = std::clamp(cols, 20, 400);
+    rows = std::clamp(rows, 5, 200);
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) return false;
+        session = it->second;
+    }
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->screen.cols() == cols && session->screen.rows() == rows) return true;
+    session->screen.resize(cols, rows);
+#ifdef _WIN32
+    if (session->pseudoConsole) {
+        COORD size{};
+        size.X = static_cast<SHORT>(cols);
+        size.Y = static_cast<SHORT>(rows);
+        ResizePseudoConsole(static_cast<HPCON>(session->pseudoConsole), size);
+    }
+#endif
+    return true;
+}
+
+TerminalScreen::Snapshot SessionManager::screenSnapshot(std::uint64_t sessionId) const {
+    std::shared_ptr<Session> session;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) return {};
+        session = it->second;
+    }
+    std::lock_guard<std::mutex> lock(session->mutex);
+    return session->screen.snapshot();
 }
 
 bool SessionManager::writeInput(std::uint64_t sessionId, const std::string& data) {

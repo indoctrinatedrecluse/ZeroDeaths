@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "process/terminal_screen.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -77,6 +79,7 @@ class SessionManager {
 
     std::uint64_t start(const SessionLaunchSpec& spec, LineCallback onLine = {});
     bool writeInput(std::uint64_t sessionId, const std::string& data);
+    bool resize(std::uint64_t sessionId, int cols, int rows);
     bool terminate(std::uint64_t sessionId);
     bool waitForExit(std::uint64_t sessionId, std::chrono::milliseconds timeout);
 
@@ -84,6 +87,7 @@ class SessionManager {
     void removeExited(std::uint64_t sessionId);
 
     SessionSnapshot snapshot(std::uint64_t sessionId) const;
+    TerminalScreen::Snapshot screenSnapshot(std::uint64_t sessionId) const;
     std::vector<SessionSnapshot> listSnapshots() const;
 
     static std::vector<ShellProfile> discoverShellProfiles();
@@ -101,6 +105,7 @@ class SessionManager {
         std::string errorMessage;
         std::deque<std::string> scrollback;
         std::string partialLine;
+        TerminalScreen screen;
         bool attachedToPanel = true;
         std::atomic<bool> stopRequested{false};
 

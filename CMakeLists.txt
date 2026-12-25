@@ -137,6 +137,7 @@ add_library(zerodeaths_core STATIC
   src/build/cmake_project_provider.cpp
   src/build/extra_providers.cpp
   src/core/ide_state.cpp
+  src/cpp/cpp_tools.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
   src/events/event_hub.cpp
@@ -151,8 +152,10 @@ add_library(zerodeaths_core STATIC
   src/preservation/preservation_service.cpp
   src/process/ansi_parser.cpp
   src/process/session_manager.cpp
+  src/process/terminal_screen.cpp
   src/quality/quality_tools.cpp
   src/resolver/operation_coordinator.cpp
+  src/search/workspace_search.cpp
   src/toolchains/inventory.cpp
   src/vcs/workspace_manager.cpp
 )
@@ -329,6 +332,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_pulse_foundry_tests tests/pulse_foundry_tests.cpp)
   target_link_libraries(zerodeaths_pulse_foundry_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_pulse_foundry_tests COMMAND zerodeaths_pulse_foundry_tests)
+
+  add_executable(zerodeaths_ide_features_tests tests/ide_features_tests.cpp)
+  target_link_libraries(zerodeaths_ide_features_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_ide_features_tests COMMAND zerodeaths_ide_features_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

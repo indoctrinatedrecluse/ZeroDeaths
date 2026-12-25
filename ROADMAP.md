@@ -83,6 +83,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - **Pulse** (`src/events/event_hub.{hpp,cpp}`): unified event envelope, dedup w/ severity escalation, causal root-cause grouping (auto-linking CMake configure errors, build/compiler diagnostics, `clang-tidy` findings, and Resolve conflicts via `parentEventId` + `activeIncidentId()` / `resolveByCodePrefix()`), explicit actions (`inspect_extensions`, `inspect_toolchain`, `retry_configure`), and persistent `.zerodeaths/events.jsonl` journal.
   - **Foundry** (`src/toolchains/inventory.{hpp,cpp}`, `src/extensions/extension_manager.{hpp,cpp}`, `src/extensions/wasm_extension_host.{hpp,cpp}`): capability-based MSVC/Clang/GCC/Windows SDK/`vcpkg`/`conan` inventory, manifest-driven extension lifecycle, and optional Extism (BSD-3-Clause) WASM plugin host seam (`-DZD_ENABLE_EXTISM=OFF` by default; `.wasm` discovery + magic-header validation active even when disabled).
   - **Resolve** (`sidecar/zd-resolve/`, `src/resolver/operation_coordinator.{hpp,cpp}`): Rust sidecar combining `petgraph` `0.8.3` (Tarjan SCC cycle detection & DAG activation ordering) with `resolvo` `0.13.3` (CDCL SAT solver highlighting implicated extension/SDK/compiler nodes and edges on mutual incompatibilities), target/file ownership collision analysis, interactive ImGui visual conflict graph w/ tooltips, native bounded resource leases, and stderr-only `tracing` + optional OpenTelemetry (`ZD_OTEL=1`) instrumentation (shared with `zd-ai`).
+- **TUI Terminal, Unified Palette, Git Studio, Search/Multiline & C/C++ Tools:**
+  - **VT/xterm TUI Terminal** (`src/process/terminal_screen.{hpp,cpp}`, `SessionManager::resize`/`screenSnapshot`): alternate-screen cell grid (`ESC[?1049h/l`), UTF-8 box-drawing, 16/256/24-bit SGR, inverse/bold/underline, `ResizePseudoConsole` sync, shell profile dropdown, `ir` TUI quick launchers (`pmon`, `nettop`, `fm`, `gitv`, `sysinfo`, `edit`, `hexview`), and full VT/xterm keypress encoding (`Ctrl+C/S/Q/Z/Y/X/F/G/V`, `Ctrl`/`Shift` arrows, `Home`/`End`, `PgUp`/`PgDn`, `Tab`/`Shift+Tab`, `F1`–`F12`, `DECCKM`) while yielding global IDE shortcuts.
+  - **Unified Command Palette** (`Ctrl+Shift+P`): fuzzy search across IDE commands, Build/Debug, C/C++, Git Studio, TUI `ir` tools, views, plugins, and workspace files with keyboard navigation (`Up`/`Down`/`Enter`/`Esc`) and shortcut hints.
+  - **Full Git Studio**: `Changes` (stage/unstage/stage-all/diff/revert/commit/`jj describe`/`jj new`/`jj squash`), `Graph` (color-coded `ImDrawList` parent DAG lanes + click commit for full diff), `Branches` (list/create/checkout + stash push/pop), async `Fetch`/`Pull`/`Push`, `Spaces`, and `Undo`.
+  - **Workspace Search & Replace + Multiline Edit Pad** (`src/search/workspace_search.{hpp,cpp}`, `Ctrl+Shift+F`): plain/case/whole-word/regex/multiline search, glob filters, atomic WAL-backed replace per file or across workspace, and indent/dedent/comment/sort-unique/wrap transforms.
+  - **C/C++ Productivity & Right-Click Explorer** (`src/cpp/cpp_tools.{hpp,cpp}`): single-file compile & run (standard or ASan+UBSan), single-file `lldb-dap` debug, Header/Source switcher (`Alt+O`), `-S -O2` assembly & `-E` preprocessor previews, symbol outline, `#include` list, atomic `.hpp`/`.cpp` class pair creation, and right-click context menu on Explorer rows (with toggle back to Ned's tree).
 
 ---
 
@@ -102,7 +108,7 @@ This file tracks milestone progress, pinned component versions, verification det
 ## Verification Scripts & Installed Tool Matrix
 
 ```powershell
-.\scripts\build.ps1 -Test              # Build Debug & run all 11 CTest suites
+.\scripts\build.ps1 -Test              # Build Debug & run all 12 CTest suites
 .\scripts\verify-live-tools.ps1        # Verify 13 external tool checks
 .\scripts\verify-live-dap.ps1          # Live end-to-end lldb-dap session (CodeView/PDB)
 .\scripts\verify-live-acp.ps1          # Live ACP v1 stdio handshake with zd-ai.exe

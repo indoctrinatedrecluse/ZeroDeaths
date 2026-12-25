@@ -35,6 +35,7 @@ struct StatusEntry {
     std::string code; // e.g. "M", "A", "D", "??", "C"
     std::string path;
     bool conflicted = false;
+    bool staged = false;
 };
 
 struct LogEntry {
@@ -43,6 +44,14 @@ struct LogEntry {
     std::string author;
     std::string timestamp;
     bool isWorkingCopy = false;
+    std::vector<std::string> parents;
+    std::string refs;      // branch/bookmark/tag labels
+};
+
+struct BranchInfo {
+    std::string name;
+    bool isCurrent = false;
+    bool isRemote = false;
 };
 
 struct OpLogEntry {
@@ -114,6 +123,20 @@ class WorkspaceManager {
     /// Discards local modifications to `relativePath` (`jj restore` or `git checkout --`).
     VcsCommandResult discardFile(const std::string& relativePath);
 
+    /// Full Git Studio operations (staging, branches, stash, commit diff, DAG graph)
+    VcsCommandResult stageFile(const std::string& relativePath);
+    VcsCommandResult unstageFile(const std::string& relativePath);
+    VcsCommandResult stageAll();
+    VcsCommandResult unstageAll();
+    std::vector<BranchInfo> listBranches() const;
+    VcsCommandResult createBranch(const std::string& name);
+    VcsCommandResult checkoutBranch(const std::string& name);
+    VcsCommandResult stashPush(const std::string& message = {});
+    VcsCommandResult stashPop();
+    VcsCommandResult jjSquash();
+    VcsCommandResult readCommitDiff(const std::string& commitId) const;
+    std::vector<LogEntry> readGraphLog(std::size_t maxEntries = 40) const;
+
     // Pure parsers (unit-tested directly without requiring jj on PATH)
     static std::vector<WorkspaceInfo> parseJjWorkspaces(const std::string& output,
                                                         const std::filesystem::path& repoRoot);
@@ -121,6 +144,8 @@ class WorkspaceManager {
     static std::vector<StatusEntry> parseGitStatusPorcelain(const std::string& output);
     static std::vector<StatusEntry> parseJjStatus(const std::string& output);
     static std::vector<LogEntry> parseDelimitedLog(const std::string& output);
+    static std::vector<LogEntry> parseGitGraphLog(const std::string& output);
+    static std::vector<BranchInfo> parseGitBranches(const std::string& output);
     static std::vector<OpLogEntry> parseJjOpLog(const std::string& output);
 
   private:

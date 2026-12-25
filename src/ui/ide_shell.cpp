@@ -10,6 +10,11 @@
 #include "workbench.h"
 #ifdef _WIN32
 #include "util/windows_window.h"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include <imgui.h>
@@ -241,6 +246,7 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     preservation_.setHistoryRoot(root / ".zerodeaths" / "history");
     vcs_.setRepositoryRoot(root);
     refreshVcs();
+    refreshWorkspaceFileCache();
     detectedBuildSystems_ = zd::build::detectProjectBuildSystems(root);
     docsetIndex_ = zd::extras::ExtrasToolkit::scanDashDocsets(root / ".zerodeaths" / "docsets");
 
@@ -387,7 +393,32 @@ void IdeShell::refreshVcs() {
     workspaces_ = vcs_.listWorkspaces();
     vcsStatus_ = vcs_.readStatus();
     vcsLog_ = vcs_.readLog(30);
+    vcsGraphLog_ = vcs_.readGraphLog(40);
+    vcsBranches_ = vcs_.listBranches();
     vcsOpLog_ = vcs_.readOpLog(20);
+}
+
+void IdeShell::refreshWorkspaceFileCache() {
+    workspaceFileCache_.clear();
+    if (workspaceRoot_.empty()) return;
+    std::error_code ec;
+    auto it = std::filesystem::recursive_directory_iterator(
+        workspaceRoot_, std::filesystem::directory_options::skip_permission_denied, ec);
+    const auto end = std::filesystem::recursive_directory_iterator();
+    for (; it != end && !ec && workspaceFileCache_.size() < 2000; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (it->is_directory(ec)) {
+            if (name == ".git" || name == ".jj" || name == "build" || name == "target" ||
+                name == "node_modules" || name == ".zerodeaths" || name == "vcpkg_installed") {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (it->is_regular_file(ec)) {
+            workspaceFileCache_.push_back(it->path());
+        }
+    }
+    std::sort(workspaceFileCache_.begin(), workspaceFileCache_.end());
 }
 
 void IdeShell::pollBackgroundState() {
@@ -656,6 +687,58 @@ void IdeShell::pollBackgroundState() {
             if (!tidyDiagnostics_.empty()) {
                 openBottomTab(BottomTab::Problems);
             }
+        }
+    }
+
+    if (lastSingleBuildSid_ != 0 && lastSingleBuildSid_ != lastHandledSingleBuildSid_) {
+        const auto snap = sessions_.snapshot(lastSingleBuildSid_);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledSingleBuildSid_ = lastSingleBuildSid_;
+            if (snap.exitCode == 0 && !pendingSingleBuildExe_.empty()) {
+                const auto exe = pendingSingleBuildExe_;
+                const bool wantDbg = pendingSingleDebug_;
+                pendingSingleBuildExe_.clear();
+                pendingSingleDebug_ = false;
+                if (wantDbg && toolchain_.lldbDap.found) {
+                    if (dap_.launchAdapter(toolchain_.lldbDap.path.string(), {}, workspaceRoot_)) {
+                        debugUseBreakpoints_ = true;
+                        const auto cwd = workspaceRoot_.empty() ? exe.parent_path() : workspaceRoot_;
+                        dap_.initialize("zerodeaths-single", [this, exe, cwd](bool, const nlohmann::json&) {
+                            dap_.launchProgram(exe, {}, cwd, false);
+                        });
+                        openBottomTab(BottomTab::DebugConsole);
+                        statusMessage_ = "Debugging " + exe.filename().string();
+                        pushToast(statusMessage_, ToastKind::Success);
+                    } else {
+                        pushToast("Single-file debug failed: " + dap_.lastError(), ToastKind::Error);
+                    }
+                } else {
+                    launchCommandInTerminal("Run " + exe.filename().string(), exe.string(), {}, false);
+                    statusMessage_ = "Running " + exe.filename().string();
+                }
+            } else {
+                pendingSingleBuildExe_.clear();
+                pendingSingleDebug_ = false;
+                pushToast("Single-file compile failed (exit " + std::to_string(snap.exitCode) + ")",
+                          ToastKind::Error);
+                openBottomTab(BottomTab::Terminal);
+            }
+        }
+    }
+
+    if (lastPreviewSid_ != 0 && lastPreviewSid_ != lastHandledPreviewSid_) {
+        const auto snap = sessions_.snapshot(lastPreviewSid_);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledPreviewSid_ = lastPreviewSid_;
+            std::ostringstream oss;
+            for (std::size_t i = 0; i < snap.lines.size() && i < 1500; ++i) {
+                oss << snap.lines[i] << '\n';
+            }
+            lastPreviewText_ = oss.str();
+            if (lastPreviewText_.empty()) {
+                lastPreviewText_ = "(no output; exit code " + std::to_string(snap.exitCode) + ")";
+            }
+            showCppPreviewModal_ = true;
         }
     }
 }
@@ -1094,15 +1177,233 @@ void IdeShell::launchNewShell() {
         statusMessage_ = "No shell profile found";
         return;
     }
+    const int idx = std::clamp(selectedShellProfileIdx_, 0, static_cast<int>(profiles.size()) - 1);
     zd::process::SessionLaunchSpec spec;
-    spec.label = profiles[0].name;
+    spec.label = profiles[idx].name;
     spec.kind = zd::process::SessionKind::Shell;
-    spec.executable = profiles[0].executable;
-    spec.args = profiles[0].args;
+    spec.executable = profiles[idx].executable;
+    spec.args = profiles[idx].args;
     spec.workingDirectory = workspaceRoot_;
     spec.usePseudoConsole = true;
     selectedSessionId_ = sessions_.start(spec);
     openBottomTab(BottomTab::Terminal);
+}
+
+void IdeShell::launchCommandInTerminal(const std::string& label,
+                                       const std::string& executable,
+                                       const std::vector<std::string>& args,
+                                       bool autoTui) {
+    zd::process::SessionLaunchSpec spec;
+    spec.label = label;
+    spec.kind = zd::process::SessionKind::Tool;
+    spec.executable = executable;
+    spec.args = args;
+    spec.workingDirectory = workspaceRoot_.empty() ? std::filesystem::current_path() : workspaceRoot_;
+    spec.usePseudoConsole = true;
+    selectedSessionId_ = sessions_.start(spec);
+    if (autoTui) terminalTuiMode_ = true;
+    openBottomTab(BottomTab::Terminal);
+}
+
+void IdeShell::runSingleFile(const std::filesystem::path& filePath, bool withSanitizers) {
+    if (filePath.empty()) return;
+    const auto outDir = (workspaceRoot_.empty() ? filePath.parent_path() : workspaceRoot_) / ".zerodeaths" / "run";
+    std::error_code ec;
+    std::filesystem::create_directories(outDir, ec);
+    const auto spec = zd::cpp::CppTools::buildSingleFileSpec(filePath, outDir, withSanitizers, true);
+    if (!spec.error.empty()) {
+        pushToast(spec.error, ToastKind::Error);
+        return;
+    }
+    zd::process::SessionLaunchSpec lspec;
+    lspec.label = "Compile " + filePath.filename().string() + (withSanitizers ? " [ASan]" : "");
+    lspec.kind = zd::process::SessionKind::Build;
+    lspec.executable = spec.compilerExe;
+    lspec.args = spec.compileArgs;
+    lspec.workingDirectory = workspaceRoot_.empty() ? filePath.parent_path() : workspaceRoot_;
+    lspec.usePseudoConsole = false;
+    pendingSingleBuildFile_ = filePath;
+    pendingSingleBuildExe_ = spec.outputExe;
+    pendingSingleDebug_ = false;
+    lastSingleBuildSid_ = sessions_.start(lspec);
+    selectedSessionId_ = lastSingleBuildSid_;
+    openBottomTab(BottomTab::Terminal);
+    statusMessage_ = "Compiling " + filePath.filename().string() + "...";
+}
+
+void IdeShell::debugSingleFile(const std::filesystem::path& filePath) {
+    if (filePath.empty()) return;
+    const auto outDir = (workspaceRoot_.empty() ? filePath.parent_path() : workspaceRoot_) / ".zerodeaths" / "run";
+    std::error_code ec;
+    std::filesystem::create_directories(outDir, ec);
+    const auto spec = zd::cpp::CppTools::buildSingleFileSpec(filePath, outDir, false, true);
+    if (!spec.error.empty()) {
+        pushToast(spec.error, ToastKind::Error);
+        return;
+    }
+    zd::process::SessionLaunchSpec lspec;
+    lspec.label = "Compile [DBG] " + filePath.filename().string();
+    lspec.kind = zd::process::SessionKind::Build;
+    lspec.executable = spec.compilerExe;
+    lspec.args = spec.compileArgs;
+    lspec.workingDirectory = workspaceRoot_.empty() ? filePath.parent_path() : workspaceRoot_;
+    lspec.usePseudoConsole = false;
+    pendingSingleBuildFile_ = filePath;
+    pendingSingleBuildExe_ = spec.outputExe;
+    pendingSingleDebug_ = true;
+    lastSingleBuildSid_ = sessions_.start(lspec);
+    selectedSessionId_ = lastSingleBuildSid_;
+    openBottomTab(BottomTab::Terminal);
+    statusMessage_ = "Compiling for debug: " + filePath.filename().string() + "...";
+}
+
+void IdeShell::previewCppTransform(const std::filesystem::path& filePath, bool assembly) {
+    const auto compiler = zd::lsp::findExecutable("clang++").value_or(
+        zd::lsp::findExecutable("g++").value_or(std::filesystem::path{}));
+    if (compiler.empty()) {
+        pushToast("No C++ compiler found for preview (install clang++ or g++).", ToastKind::Error);
+        return;
+    }
+    zd::process::SessionLaunchSpec lspec;
+    lspec.label = (assembly ? "ASM " : "PP ") + filePath.filename().string();
+    lspec.kind = zd::process::SessionKind::Tool;
+    lspec.executable = compiler.string();
+    lspec.args = assembly ? zd::cpp::CppTools::buildAssemblyArgs(filePath)
+                          : zd::cpp::CppTools::buildPreprocessArgs(filePath);
+    lspec.workingDirectory = workspaceRoot_.empty() ? filePath.parent_path() : workspaceRoot_;
+    lspec.usePseudoConsole = false;
+    lastPreviewTitle_ = std::string(assembly ? "Assembly (-S -O2): " : "Preprocessed (-E): ") +
+                        filePath.filename().string();
+    lastPreviewSid_ = sessions_.start(lspec);
+    statusMessage_ = "Generating " + lastPreviewTitle_;
+}
+
+void IdeShell::switchHeaderSourceActive(const std::filesystem::path& fromFile) {
+    std::filesystem::path target = fromFile;
+    if (target.empty()) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            target = api->path();
+        }
+    }
+    if (target.empty()) {
+        pushToast("No active C/C++ file to switch.", ToastKind::Info);
+        return;
+    }
+    if (auto pair = zd::cpp::CppTools::switchHeaderSource(target, workspaceRoot_)) {
+        openFileAtLocation(*pair, 1, 1);
+    } else {
+        pushToast("No matching header/source found for " + target.filename().string(), ToastKind::Warning);
+    }
+}
+
+void IdeShell::openCommitDiff(const std::string& commitId) {
+    activeCommitDiffId_ = commitId;
+    activeDiffRelPath_.clear();
+    const auto res = vcs_.readCommitDiff(commitId);
+    activeCommitDiffText_ = res.ok ? res.stdoutText : (res.stderrText.empty() ? "Failed to read commit diff" : res.stderrText);
+    openBottomTab(BottomTab::Diff);
+}
+
+void IdeShell::renderFileContextMenu(const std::filesystem::path& fullPath) {
+    if (fullPath.empty()) return;
+    const bool isCpp = zd::cpp::CppTools::isCppSource(fullPath);
+    const bool isHdr = zd::cpp::CppTools::isCppHeader(fullPath);
+
+    if (ImGui::MenuItem("Open")) {
+        openFileAtLocation(fullPath, 1, 1);
+    }
+    if (isCpp || isHdr) {
+        ImGui::Separator();
+        if (isCpp && ImGui::MenuItem("Run File Individually")) {
+            runSingleFile(fullPath, false);
+        }
+        if (isCpp && ImGui::MenuItem("Run File w/ ASan + UBSan")) {
+            runSingleFile(fullPath, true);
+        }
+        if (isCpp && ImGui::MenuItem("Debug File Individually (lldb-dap)")) {
+            debugSingleFile(fullPath);
+        }
+        if (ImGui::MenuItem("Switch Header / Source (Alt+O)")) {
+            switchHeaderSourceActive(fullPath);
+        }
+        if (isCpp && ImGui::MenuItem("View Assembly (-S -O2)")) {
+            previewCppTransform(fullPath, true);
+        }
+        if (isCpp && ImGui::MenuItem("View Preprocessed (-E)")) {
+            previewCppTransform(fullPath, false);
+        }
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Format (clang-format)")) {
+        openFileAtLocation(fullPath, 1, 1);
+        triggerFormatActiveFile();
+    }
+    if (ImGui::MenuItem("Lint (clang-tidy)")) {
+        openFileAtLocation(fullPath, 1, 1);
+        triggerTidyActiveFile();
+    }
+    if (ImGui::MenuItem("View Git Diff")) {
+        std::error_code ec;
+        const auto rel = workspaceRoot_.empty() ? fullPath.filename()
+                                                : std::filesystem::relative(fullPath, workspaceRoot_, ec);
+        openDiffForFile(rel.generic_string());
+    }
+    ImGui::Separator();
+    if (auto irExe = zd::lsp::findExecutable("ir")) {
+        if (ImGui::MenuItem("Open in ir edit (TUI)")) {
+            launchCommandInTerminal("ir edit " + fullPath.filename().string(),
+                                    irExe->string(), {"edit", fullPath.string()}, true);
+        }
+        if (ImGui::MenuItem("Inspect in ir hexview (TUI)")) {
+            launchCommandInTerminal("ir hexview " + fullPath.filename().string(),
+                                    irExe->string(), {"hexview", fullPath.string()}, true);
+        }
+        ImGui::Separator();
+    }
+    if (ImGui::MenuItem("Open Terminal Here")) {
+        zd::process::SessionLaunchSpec spec;
+        auto profiles = zd::process::SessionManager::discoverShellProfiles();
+        if (!profiles.empty()) {
+            spec.label = "Shell (" + fullPath.parent_path().filename().string() + ")";
+            spec.kind = zd::process::SessionKind::Shell;
+            spec.executable = profiles[0].executable;
+            spec.args = profiles[0].args;
+            spec.workingDirectory = fullPath.parent_path();
+            spec.usePseudoConsole = true;
+            selectedSessionId_ = sessions_.start(spec);
+            openBottomTab(BottomTab::Terminal);
+        }
+    }
+    if (ImGui::MenuItem("Copy Full Path")) {
+        ImGui::SetClipboardText(fullPath.string().c_str());
+        pushToast("Copied full path", ToastKind::Info);
+    }
+    if (ImGui::MenuItem("Copy Relative Path")) {
+        std::error_code ec;
+        const auto rel = workspaceRoot_.empty() ? fullPath.filename()
+                                                : std::filesystem::relative(fullPath, workspaceRoot_, ec);
+        ImGui::SetClipboardText(rel.generic_string().c_str());
+        pushToast("Copied relative path", ToastKind::Info);
+    }
+#ifdef _WIN32
+    if (ImGui::MenuItem("Reveal in File Explorer")) {
+        std::string arg = "/select,\"" + fullPath.string() + "\"";
+        ShellExecuteA(nullptr, "open", "explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+    }
+#endif
+    ImGui::Separator();
+    if (ImGui::MenuItem("Delete File (WAL backup first)")) {
+        const std::string cur = readFileText(fullPath);
+        if (!cur.empty()) preservation_.atomicSave(fullPath, cur, "pre-delete-backup");
+        std::error_code ec;
+        if (std::filesystem::remove(fullPath, ec)) {
+            refreshWorkspaceFileCache();
+            if (workbench_.fileExplorer) workbench_.fileExplorer->fileTree.refreshFileTree();
+            pushToast("Deleted " + fullPath.filename().string() + " (WAL backed up)", ToastKind::Warning);
+        } else {
+            pushToast("Delete failed: " + ec.message(), ToastKind::Error);
+        }
+    }
 }
 
 void IdeShell::openDiffForFile(const std::string& relativePath) {
@@ -1188,6 +1489,21 @@ void IdeShell::render() {
     }
 
     renderAboutModal();
+    if (showCppPreviewModal_) {
+        ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin(lastPreviewTitle_.empty() ? "C++ Preview" : lastPreviewTitle_.c_str(), &showCppPreviewModal_)) {
+            if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(lastPreviewText_.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%zu bytes)", lastPreviewText_.size());
+            ImGui::Separator();
+            ImGui::InputTextMultiline("##zd_cpp_preview_txt",
+                                      const_cast<char*>(lastPreviewText_.c_str()),
+                                      lastPreviewText_.size() + 1,
+                                      ImVec2(-1, -1),
+                                      ImGuiInputTextFlags_ReadOnly);
+        }
+        ImGui::End();
+    }
     renderCommandPaletteModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
@@ -1646,7 +1962,12 @@ void IdeShell::renderSidebarDrawer() {
 
 void IdeShell::renderSidebarExplorer() {
     ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "EXPLORER");
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 52.0f);
+    ImGui::SameLine(std::max(80.0f, ImGui::GetContentRegionAvail().x - 104.0f));
+    if (ImGui::SmallButton(useEnhancedExplorer_ ? "Ned" : "ZD")) {
+        useEnhancedExplorer_ = !useEnhancedExplorer_;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Zero Deaths right-click tree vs Ned tree");
+    ImGui::SameLine();
     if (ImGui::SmallButton("Open...")) {
         if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
     }
@@ -1658,6 +1979,7 @@ void IdeShell::renderSidebarExplorer() {
         auto sr = preservation_.atomicSave(target, "", "new-file");
         if (sr.ok) {
             if (workbench_.fileExplorer) workbench_.fileExplorer->fileTree.refreshFileTree();
+            refreshWorkspaceFileCache();
             openFileAtLocation(target, 1, 1);
             pushToast("Created " + std::string(newFileBuf_), ToastKind::Success);
             newFileBuf_[0] = '\0';
@@ -1666,9 +1988,51 @@ void IdeShell::renderSidebarExplorer() {
         }
     }
     ImGui::Separator();
-    if (workbench_.fileExplorer) {
-        workbench_.fileExplorer->renderFileExplorer(-1.0f);
+
+    if (!useEnhancedExplorer_) {
+        if (workbench_.fileExplorer) workbench_.fileExplorer->renderFileExplorer(-1.0f);
+        return;
     }
+
+    if (ImGui::SmallButton("Refresh##exp_ref")) {
+        refreshWorkspaceFileCache();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("H/S")) switchHeaderSourceActive();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Switch Header/Source (Alt+O)");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Run File")) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            runSingleFile(api->path(), false);
+        }
+    }
+
+    if (ImGui::BeginChild("##zd_exp_tree", ImVec2(0, 0), false)) {
+        if (workspaceFileCache_.empty()) {
+            ImGui::TextDisabled("No workspace files. Click 'Open...'.");
+        }
+        std::error_code ec;
+        for (const auto& fp : workspaceFileCache_) {
+            const std::string rel = workspaceRoot_.empty()
+                                        ? fp.filename().string()
+                                        : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
+            const bool isCpp = zd::cpp::CppTools::isCppSource(fp);
+            const bool isHdr = zd::cpp::CppTools::isCppHeader(fp);
+            if (isCpp) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.80f, 1.0f, 1.0f));
+            else if (isHdr) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.65f, 1.0f, 1.0f));
+
+            if (ImGui::Selectable((rel + "##ef_" + rel).c_str())) {
+                openFileAtLocation(fp, 1, 1);
+            }
+            if (isCpp || isHdr) ImGui::PopStyleColor();
+
+            if (ImGui::BeginPopupContextItem(("##ef_ctx_" + rel).c_str())) {
+                renderFileContextMenu(fp);
+                ImGui::EndPopup();
+            }
+        }
+    }
+    ImGui::EndChild();
 }
 
 void IdeShell::renderSidebarBuild() {
@@ -1718,157 +2082,462 @@ void IdeShell::renderSidebarBuild() {
 }
 
 void IdeShell::renderSidebarVcs() {
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "WORKSPACE STUDIO");
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 54.0f);
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "GIT STUDIO");
+    ImGui::SameLine(std::max(80.0f, ImGui::GetContentRegionAvail().x - 54.0f));
     if (ImGui::SmallButton("Refresh")) refreshVcs();
     ImGui::Separator();
 
+    const bool hasJj = (vcs_.repoKind() == zd::vcs::RepoKind::ColocatedJjGit ||
+                        vcs_.repoKind() == zd::vcs::RepoKind::JjOnly) && vcs_.isJjAvailable();
     ImGui::Text("Mode: %s", zd::vcs::repoKindLabel(vcs_.repoKind()));
     if (vcs_.repoKind() == zd::vcs::RepoKind::GitOnly && vcs_.isJjAvailable()) {
-        if (ImGui::SmallButton("Init Colocated jj")) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Init jj")) {
             auto r = vcs_.initColocatedJj();
             statusMessage_ = r.ok ? "Initialized colocated jj + Git" : r.stderrText;
             refreshVcs();
         }
     }
 
-    ImGui::Separator();
-    ImGui::InputTextMultiline("##zd_commit_msg", commitMsgBuf_, sizeof(commitMsgBuf_), ImVec2(-1, 48));
-    const bool hasJj = (vcs_.repoKind() == zd::vcs::RepoKind::ColocatedJjGit ||
-                        vcs_.repoKind() == zd::vcs::RepoKind::JjOnly) && vcs_.isJjAvailable();
-    if (ImGui::Button(hasJj ? "Describe (jj)" : "Commit All") && commitMsgBuf_[0] != '\0') {
-        auto r = vcs_.commitOrDescribe(commitMsgBuf_);
-        if (r.ok) {
-            pushToast(hasJj ? "Change described" : "Committed changes", ToastKind::Success);
-            statusMessage_ = hasJj ? "jj describe OK" : "git commit OK";
-            commitMsgBuf_[0] = '\0';
-        } else {
-            pushToast(r.stderrText.empty() ? "VCS commit failed" : r.stderrText, ToastKind::Error);
-            statusMessage_ = r.stderrText;
-        }
-        refreshVcs();
-    }
-    if (hasJj) {
+    if (vcs_.isGitAvailable() && vcs_.repoKind() != zd::vcs::RepoKind::None) {
+        auto gitExe = zd::lsp::findExecutable("git").value_or("git").string();
+        if (ImGui::SmallButton("Fetch")) launchCommandInTerminal("git fetch", gitExe, {"fetch", "--all", "--prune"});
         ImGui::SameLine();
-        if (ImGui::Button("New Change")) {
-            auto r = vcs_.newChange(commitMsgBuf_);
-            if (r.ok) {
-                pushToast("Started new jj change", ToastKind::Info);
-                commitMsgBuf_[0] = '\0';
-            } else {
-                pushToast(r.stderrText, ToastKind::Error);
-            }
-            refreshVcs();
-        }
+        if (ImGui::SmallButton("Pull")) launchCommandInTerminal("git pull", gitExe, {"pull", "--rebase"});
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Push")) launchCommandInTerminal("git push", gitExe, {"push"});
     }
 
-    ImGui::Separator();
-    if (ImGui::CollapsingHeader("Changes & Review", ImGuiTreeNodeFlags_DefaultOpen)) {
-        for (const auto& st : vcsStatus_) {
-            ImVec4 col = st.conflicted ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f) : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
-            ImGui::TextColored(col, "[%s] %s", st.code.c_str(), st.path.c_str());
-            if (ImGui::SmallButton(("Diff##" + st.path).c_str())) openDiffForFile(st.path);
-            ImGui::SameLine();
-            if (ImGui::SmallButton(("Edit##" + st.path).c_str())) openFileAtLocation(vcs_.root() / st.path, 1, 1);
-            ImGui::SameLine();
-            if (ImGui::SmallButton(("Revert##" + st.path).c_str())) {
-                const auto full = vcs_.root() / st.path;
-                const std::string cur = readFileText(full);
-                if (!cur.empty()) {
-                    preservation_.atomicSave(full, cur, "pre-revert-backup");
-                }
-                auto rr = vcs_.discardFile(st.path);
-                if (rr.ok) {
-                    pushToast("Reverted " + st.path, ToastKind::Warning);
+    if (ImGui::BeginTabBar("##zd_vcs_studio_tabs")) {
+        if (ImGui::BeginTabItem("Changes")) {
+            ImGui::InputTextMultiline("##zd_commit_msg", commitMsgBuf_, sizeof(commitMsgBuf_), ImVec2(-1, 46));
+            if (ImGui::Button(hasJj ? "Describe (jj)" : "Commit") && commitMsgBuf_[0] != '\0') {
+                auto r = vcs_.commitOrDescribe(commitMsgBuf_);
+                if (r.ok) {
+                    pushToast(hasJj ? "Change described" : "Committed changes", ToastKind::Success);
+                    commitMsgBuf_[0] = '\0';
                 } else {
-                    pushToast(rr.stderrText.empty() ? "Revert failed" : rr.stderrText, ToastKind::Error);
+                    pushToast(r.stderrText.empty() ? "VCS commit failed" : r.stderrText, ToastKind::Error);
                 }
                 refreshVcs();
             }
-        }
-        if (vcsStatus_.empty()) ImGui::TextDisabled("Clean working copy.");
-    }
-
-    if (ImGui::CollapsingHeader("Parallel Workspaces")) {
-        for (const auto& ws : workspaces_) {
-            ImGui::BulletText("%s [%s]", ws.name.c_str(), zd::vcs::workspaceRoleLabel(ws.role));
-            if (ImGui::SmallButton(("Open##" + ws.name).c_str())) setWorkspaceRoot(ws.path);
-            if (!ws.isPrimary) {
+            if (hasJj) {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(("Forget##" + ws.name).c_str())) {
-                    vcs_.removeWorkspace(ws);
+                if (ImGui::Button("New")) {
+                    auto r = vcs_.newChange(commitMsgBuf_);
+                    if (r.ok) { pushToast("New jj change", ToastKind::Info); commitMsgBuf_[0] = '\0'; }
+                    else pushToast(r.stderrText, ToastKind::Error);
+                    refreshVcs();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Squash")) {
+                    auto r = vcs_.jjSquash();
+                    pushToast(r.ok ? "jj squash OK" : r.stderrText, r.ok ? ToastKind::Success : ToastKind::Error);
                     refreshVcs();
                 }
             }
-        }
-        ImGui::InputText("New Name", newWsName_, sizeof(newWsName_));
-        const char* roles[] = {"Primary", "Feature", "Bugfix", "Agent"};
-        ImGui::Combo("Role", &newWsRole_, roles, 4);
-        if (ImGui::Button("Create Isolated") && newWsName_[0] != '\0') {
-            auto r = vcs_.createWorkspace(newWsName_, vcs_.root().parent_path() / newWsName_,
-                                          static_cast<zd::vcs::WorkspaceRole>(newWsRole_));
-            statusMessage_ = r.ok ? "Created workspace" : r.stderrText;
-            newWsName_[0] = '\0';
-            refreshVcs();
-        }
-    }
+            if (vcs_.isGitAvailable() && !hasJj) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Stage All")) { vcs_.stageAll(); refreshVcs(); }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Unstage All")) { vcs_.unstageAll(); refreshVcs(); }
+            }
 
-    if (ImGui::CollapsingHeader("History / Undo")) {
-        if (vcs_.isJjAvailable() && ImGui::SmallButton("Undo Last jj Op")) {
-            vcs_.undoLastOperation();
-            refreshVcs();
+            ImGui::Separator();
+            if (vcsStatus_.empty()) {
+                ImGui::TextDisabled("Clean working copy.");
+            }
+            for (const auto& st : vcsStatus_) {
+                ImVec4 col = st.conflicted ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
+                           : st.staged     ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
+                                           : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
+                ImGui::TextColored(col, "[%s]%s %s", st.code.c_str(), st.staged ? "*" : "", st.path.c_str());
+                if (vcs_.isGitAvailable()) {
+                    if (st.staged) {
+                        if (ImGui::SmallButton(("Unstage##us_" + st.path).c_str())) { vcs_.unstageFile(st.path); refreshVcs(); }
+                    } else {
+                        if (ImGui::SmallButton(("Stage##st_" + st.path).c_str())) { vcs_.stageFile(st.path); refreshVcs(); }
+                    }
+                    ImGui::SameLine();
+                }
+                if (ImGui::SmallButton(("Diff##" + st.path).c_str())) openDiffForFile(st.path);
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Edit##" + st.path).c_str())) openFileAtLocation(vcs_.root() / st.path, 1, 1);
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Revert##" + st.path).c_str())) {
+                    const auto full = vcs_.root() / st.path;
+                    const std::string cur = readFileText(full);
+                    if (!cur.empty()) preservation_.atomicSave(full, cur, "pre-revert-backup");
+                    auto rr = vcs_.discardFile(st.path);
+                    pushToast(rr.ok ? ("Reverted " + st.path) : rr.stderrText,
+                              rr.ok ? ToastKind::Warning : ToastKind::Error);
+                    refreshVcs();
+                }
+            }
+            ImGui::EndTabItem();
         }
-        for (const auto& e : vcsLog_) {
-            ImGui::TextDisabled("%s", e.id.c_str());
+
+        if (ImGui::BeginTabItem("Graph")) {
+            static const ImU32 kLaneCols[] = {
+                IM_COL32(224, 72, 86, 255),
+                IM_COL32(95, 215, 130, 255),
+                IM_COL32(100, 175, 248, 255),
+                IM_COL32(240, 195, 78, 255),
+                IM_COL32(195, 145, 245, 255),
+            };
+            const auto& entries = vcsGraphLog_.empty() ? vcsLog_ : vcsGraphLog_;
+            std::vector<std::string> lanes;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (ImGui::BeginChild("##zd_vcs_graph", ImVec2(0, 0), false)) {
+                for (std::size_t row = 0; row < entries.size(); ++row) {
+                    const auto& e = entries[row];
+                    int lane = -1;
+                    for (int li = 0; li < static_cast<int>(lanes.size()); ++li) {
+                        if (lanes[li] == e.id) { lane = li; break; }
+                    }
+                    if (lane < 0) {
+                        lane = static_cast<int>(lanes.size());
+                        lanes.push_back(e.id);
+                    }
+                    const ImVec2 sp = ImGui::GetCursorScreenPos();
+                    const float rowH = 22.0f;
+                    const float laneW = 11.0f;
+                    const int maxLanes = std::min<int>(5, std::max<int>(1, static_cast<int>(lanes.size())));
+                    const float graphW = 8.0f + laneW * static_cast<float>(maxLanes);
+
+                    for (int li = 0; li < maxLanes; ++li) {
+                        const float lx = sp.x + 6.0f + li * laneW;
+                        dl->AddLine(ImVec2(lx, sp.y), ImVec2(lx, sp.y + rowH),
+                                    kLaneCols[li % 5], li == lane ? 2.0f : 1.0f);
+                    }
+                    const float cx = sp.x + 6.0f + std::min(lane, 4) * laneW;
+                    const float cy = sp.y + rowH * 0.5f;
+                    dl->AddCircleFilled(ImVec2(cx, cy), e.isWorkingCopy ? 4.5f : 3.5f, kLaneCols[lane % 5]);
+
+                    if (!e.parents.empty()) {
+                        lanes[lane] = e.parents[0];
+                        for (std::size_t pi = 1; pi < e.parents.size() && lanes.size() < 5; ++pi) {
+                            lanes.push_back(e.parents[pi]);
+                        }
+                    } else {
+                        lanes.erase(lanes.begin() + lane);
+                    }
+
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + graphW + 4.0f);
+                    std::string lbl = e.id + " " + e.summary;
+                    if (!e.refs.empty()) lbl = "[" + e.refs + "] " + lbl;
+                    if (ImGui::Selectable((lbl + "##gr_" + e.id).c_str(), activeCommitDiffId_ == e.id,
+                                          0, ImVec2(0, rowH - 2.0f))) {
+                        openCommitDiff(e.id);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("%s\nAuthor: %s\nDate: %s\nClick to inspect diff",
+                                          e.summary.c_str(), e.author.c_str(), e.timestamp.c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Branches")) {
+            ImGui::SetNextItemWidth(-64.0f);
+            ImGui::InputTextWithHint("##zd_new_br", "New branch...", newBranchBuf_, sizeof(newBranchBuf_));
             ImGui::SameLine();
-            ImGui::TextWrapped("%s", e.summary.c_str());
+            if (ImGui::SmallButton("Create") && newBranchBuf_[0] != '\0') {
+                auto r = vcs_.createBranch(newBranchBuf_);
+                pushToast(r.ok ? ("Switched to " + std::string(newBranchBuf_)) : r.stderrText,
+                          r.ok ? ToastKind::Success : ToastKind::Error);
+                newBranchBuf_[0] = '\0';
+                refreshVcs();
+            }
+            ImGui::Separator();
+            for (const auto& b : vcsBranches_) {
+                if (b.isCurrent) {
+                    ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "* %s", b.name.c_str());
+                } else {
+                    if (ImGui::Selectable((b.name + "##br_" + b.name).c_str())) {
+                        auto r = vcs_.checkoutBranch(b.name);
+                        pushToast(r.ok ? ("Checked out " + b.name) : r.stderrText,
+                                  r.ok ? ToastKind::Success : ToastKind::Error);
+                        refreshVcs();
+                    }
+                }
+            }
+            ImGui::Separator();
+            ImGui::TextDisabled("Stash");
+            ImGui::InputTextWithHint("##zd_stash_msg", "Stash message...", stashMsgBuf_, sizeof(stashMsgBuf_));
+            if (ImGui::SmallButton("Stash Push")) {
+                auto r = vcs_.stashPush(stashMsgBuf_);
+                pushToast(r.ok ? "Stashed working changes" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
+                stashMsgBuf_[0] = '\0';
+                refreshVcs();
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Stash Pop")) {
+                auto r = vcs_.stashPop();
+                pushToast(r.ok ? "Popped stash" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
+                refreshVcs();
+            }
+            ImGui::EndTabItem();
         }
+
+        if (ImGui::BeginTabItem("Spaces")) {
+            for (const auto& ws : workspaces_) {
+                ImGui::BulletText("%s [%s]", ws.name.c_str(), zd::vcs::workspaceRoleLabel(ws.role));
+                if (ImGui::SmallButton(("Open##" + ws.name).c_str())) setWorkspaceRoot(ws.path);
+                if (!ws.isPrimary) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(("Forget##" + ws.name).c_str())) {
+                        vcs_.removeWorkspace(ws);
+                        refreshVcs();
+                    }
+                }
+            }
+            ImGui::Separator();
+            ImGui::InputText("Name", newWsName_, sizeof(newWsName_));
+            const char* roles[] = {"Primary", "Feature", "Bugfix", "Agent"};
+            ImGui::Combo("Role", &newWsRole_, roles, 4);
+            if (ImGui::Button("Create Isolated") && newWsName_[0] != '\0') {
+                auto r = vcs_.createWorkspace(newWsName_, vcs_.root().parent_path() / newWsName_,
+                                              static_cast<zd::vcs::WorkspaceRole>(newWsRole_));
+                statusMessage_ = r.ok ? "Created workspace" : r.stderrText;
+                newWsName_[0] = '\0';
+                refreshVcs();
+            }
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Undo")) {
+            if (vcs_.isJjAvailable() && ImGui::SmallButton("Undo Last jj Op")) {
+                vcs_.undoLastOperation();
+                refreshVcs();
+            }
+            for (const auto& op : vcsOpLog_) {
+                ImGui::TextDisabled("%s", op.opId.c_str());
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s", op.description.c_str());
+            }
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 }
 
 void IdeShell::renderSidebarIntel() {
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "SEARCH & INTEL");
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "SEARCH, C++ & INTEL");
     ImGui::Separator();
 
-    ImGui::TextDisabled("ast-grep Structural Search");
-    ImGui::InputText("Pattern", patternBuf_, sizeof(patternBuf_));
-    ImGui::InputText("Replace", replaceBuf_, sizeof(replaceBuf_));
-    if (ImGui::Button("Search AST") && patternBuf_[0] != '\0') {
-        std::string err;
-        astMatches_ = astGrep_.search(workspaceRoot_, patternBuf_, "cpp", &err);
-        statusMessage_ = err.empty() ? ("ast-grep: " + std::to_string(astMatches_.size()) + " match(es)") : err;
-    }
-    if (!astMatches_.empty() && replaceBuf_[0] != '\0') {
-        ImGui::SameLine();
-        if (ImGui::Button("Apply Rewrite (Atomic)")) {
-            int applied = 0;
-            for (const auto& m : astMatches_) {
-                auto res = zd::intel::AstGrepClient::applyReplacementAtomic(m, replaceBuf_, preservation_);
-                if (res.ok) ++applied;
+    if (ImGui::BeginTabBar("##zd_intel_tabs")) {
+        if (ImGui::BeginTabItem("Search")) {
+            auto makeOpts = [&]() {
+                zd::search::SearchOptions o;
+                o.query = searchQueryBuf_;
+                o.caseSensitive = searchCaseSensitive_;
+                o.wholeWord = searchWholeWord_;
+                o.useRegex = searchUseRegex_;
+                o.multiline = searchMultiline_;
+                o.includeGlobs = searchIncludeBuf_;
+                return o;
+            };
+
+            if (searchMultiline_) {
+                ImGui::InputTextMultiline("##zd_sr_q", searchQueryBuf_, sizeof(searchQueryBuf_), ImVec2(-1, 52));
+                ImGui::InputTextMultiline("##zd_sr_r", searchReplaceBuf_, sizeof(searchReplaceBuf_), ImVec2(-1, 52));
+            } else {
+                ImGui::InputTextWithHint("##zd_sr_q", "Search query...", searchQueryBuf_, sizeof(searchQueryBuf_));
+                ImGui::InputTextWithHint("##zd_sr_r", "Replace with...", searchReplaceBuf_, sizeof(searchReplaceBuf_));
             }
-            statusMessage_ = "ast-grep rewrite applied: " + std::to_string(applied) + "/" +
-                             std::to_string(astMatches_.size()) + " (WAL backed up)";
-        }
-    }
-    for (std::size_t i = 0; i < astMatches_.size(); ++i) {
-        const auto& m = astMatches_[i];
-        if (ImGui::Selectable((m.file + ":" + std::to_string(m.line) + "##ag" + std::to_string(i)).c_str())) {
-            openFileAtLocation(m.file, m.line, m.column);
-        }
-        if (ImGui::IsItemHovered() && !m.text.empty()) {
-            ImGui::SetTooltip("%s%s%s", m.text.c_str(),
-                              replaceBuf_[0] ? "\n-> " : "",
-                              replaceBuf_[0] ? replaceBuf_ : "");
-        }
-    }
+            ImGui::InputTextWithHint("##zd_sr_glob", "Include: *.cpp;*.hpp", searchIncludeBuf_, sizeof(searchIncludeBuf_));
+            ImGui::Checkbox("Aa", &searchCaseSensitive_);
+            ImGui::SameLine();
+            ImGui::Checkbox("Word", &searchWholeWord_);
+            ImGui::SameLine();
+            ImGui::Checkbox("Regex", &searchUseRegex_);
+            ImGui::SameLine();
+            ImGui::Checkbox("Multi", &searchMultiline_);
 
-    ImGui::Separator();
-    ImGui::TextDisabled("SCIP Symbol Index (%zu)", scip_.symbolCount());
-    ImGui::InputText("Symbol", scipQueryBuf_, sizeof(scipQueryBuf_));
-    for (const auto& s : scip_.findSymbols(scipQueryBuf_)) {
-        if (ImGui::Selectable((s.displayName + " [" + s.kind + "]##sc" + s.symbol).c_str())) {
-            openFileAtLocation(s.file, s.line, s.column);
+            if (ImGui::Button("Find All") && searchQueryBuf_[0] != '\0') {
+                searchReport_ = zd::search::WorkspaceSearch::search(workspaceRoot_, makeOpts());
+                if (!searchReport_.error.empty()) {
+                    pushToast(searchReport_.error, ToastKind::Error);
+                } else {
+                    statusMessage_ = "Found " + std::to_string(searchReport_.totalMatches) + " match(es) in " +
+                                     std::to_string(searchReport_.files.size()) + " file(s)";
+                }
+            }
+            if (!searchReport_.files.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Replace All")) {
+                    auto rep = zd::search::WorkspaceSearch::replaceAllAtomic(
+                        searchReport_, makeOpts(), searchReplaceBuf_, preservation_);
+                    pushToast(rep.ok
+                                  ? ("Replaced " + std::to_string(rep.replacementsMade) + " match(es) across " +
+                                     std::to_string(rep.filesModified) + " file(s) (WAL backed up)")
+                                  : rep.error,
+                              rep.ok ? ToastKind::Success : ToastKind::Error);
+                    searchReport_ = zd::search::WorkspaceSearch::search(workspaceRoot_, makeOpts());
+                }
+            }
+            if (!searchReport_.error.empty()) {
+                ImGui::TextColored(ImVec4(0.95f, 0.32f, 0.35f, 1.0f), "%s", searchReport_.error.c_str());
+            } else if (searchReport_.filesScanned > 0) {
+                ImGui::TextDisabled("%zu match(es) / %zu file(s) (scanned %zu)",
+                                    searchReport_.totalMatches, searchReport_.files.size(), searchReport_.filesScanned);
+            }
+
+            if (ImGui::BeginChild("##zd_sr_results", ImVec2(0, 175.0f), true)) {
+                for (const auto& f : searchReport_.files) {
+                    const std::string hdr = f.relativePath + " (" + std::to_string(f.matches.size()) + ")##srf_" + f.relativePath;
+                    if (ImGui::TreeNodeEx(hdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                        if (ImGui::SmallButton(("Replace File##rf_" + f.relativePath).c_str())) {
+                            auto rep = zd::search::WorkspaceSearch::replaceInFileAtomic(
+                                f.file, makeOpts(), searchReplaceBuf_, preservation_);
+                            pushToast(rep.ok ? ("Replaced " + std::to_string(rep.replacementsMade) + " in " + f.relativePath)
+                                             : rep.error,
+                                      rep.ok ? ToastKind::Success : ToastKind::Error);
+                            searchReport_ = zd::search::WorkspaceSearch::search(workspaceRoot_, makeOpts());
+                            ImGui::TreePop();
+                            break;
+                        }
+                        for (std::size_t mi = 0; mi < f.matches.size(); ++mi) {
+                            const auto& m = f.matches[mi];
+                            const std::string lbl = std::to_string(m.line) + ": " + m.preview + "##srm_" +
+                                                    f.relativePath + "_" + std::to_string(mi);
+                            if (ImGui::Selectable(lbl.c_str())) {
+                                openFileAtLocation(f.file, m.line, m.column);
+                            }
+                        }
+                        ImGui::TreePop();
+                    }
+                }
+            }
+            ImGui::EndChild();
+
+            if (ImGui::CollapsingHeader("Multiline Edit Pad")) {
+                ImGui::InputTextMultiline("##zd_ml_pad", multilineScratchBuf_, sizeof(multilineScratchBuf_), ImVec2(-1, 84));
+                auto setPad = [&](const std::string& next) {
+                    std::snprintf(multilineScratchBuf_, sizeof(multilineScratchBuf_), "%s", next.c_str());
+                };
+                if (ImGui::SmallButton("Indent")) setPad(zd::search::WorkspaceSearch::transformIndent(multilineScratchBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Dedent")) setPad(zd::search::WorkspaceSearch::transformDedent(multilineScratchBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("// Toggle")) setPad(zd::search::WorkspaceSearch::transformToggleLineComment(multilineScratchBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Sort Uniq")) setPad(zd::search::WorkspaceSearch::transformSortUniqueLines(multilineScratchBuf_));
+                ImGui::InputTextWithHint("##zd_wp", "Prefix", wrapPrefixBuf_, sizeof(wrapPrefixBuf_));
+                ImGui::InputTextWithHint("##zd_ws", "Suffix", wrapSuffixBuf_, sizeof(wrapSuffixBuf_));
+                if (ImGui::SmallButton("Wrap Lines")) {
+                    setPad(zd::search::WorkspaceSearch::transformWrapLines(multilineScratchBuf_, wrapPrefixBuf_, wrapSuffixBuf_));
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Copy Pad")) ImGui::SetClipboardText(multilineScratchBuf_);
+            }
+            ImGui::EndTabItem();
         }
+
+        if (ImGui::BeginTabItem("C/C++")) {
+            std::filesystem::path activeFile;
+            if (auto* api = workbench_.activeApi(); api && api->hasPath()) activeFile = api->path();
+            if (!activeFile.empty()) {
+                ImGui::TextDisabled("%s", activeFile.filename().string().c_str());
+                if (ImGui::SmallButton("H/S")) switchHeaderSourceActive(activeFile);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Run")) runSingleFile(activeFile, false);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("ASan")) runSingleFile(activeFile, true);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Dbg")) debugSingleFile(activeFile);
+                if (ImGui::SmallButton("View ASM (-S -O2)")) previewCppTransform(activeFile, true);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Preproc (-E)")) previewCppTransform(activeFile, false);
+
+                const std::string src = readFileText(activeFile);
+                if (ImGui::CollapsingHeader("Symbol Outline", ImGuiTreeNodeFlags_DefaultOpen)) {
+                    for (const auto& sym : zd::cpp::CppTools::parseOutline(src)) {
+                        if (ImGui::Selectable(("[" + sym.kind + "] " + sym.name + " :" + std::to_string(sym.line)).c_str())) {
+                            openFileAtLocation(activeFile, sym.line, 1);
+                        }
+                    }
+                }
+                if (ImGui::CollapsingHeader("Includes")) {
+                    for (const auto& inc : zd::cpp::CppTools::parseIncludes(src)) {
+                        const std::string txt = (inc.isSystem ? "<" : "\"") + inc.header + (inc.isSystem ? ">" : "\"");
+                        if (ImGui::Selectable((txt + " :" + std::to_string(inc.line)).c_str())) {
+                            openFileAtLocation(activeFile, inc.line, 1);
+                        }
+                    }
+                }
+            } else {
+                ImGui::TextDisabled("Open a C/C++ file for Outline, Includes & Single-File Run.");
+            }
+
+            ImGui::Separator();
+            if (ImGui::CollapsingHeader("New C++ Class Pair")) {
+                ImGui::InputTextWithHint("Class", "MyWidget", newClassNameBuf_, sizeof(newClassNameBuf_));
+                ImGui::InputTextWithHint("Namespace", "zd::ui", newClassNsBuf_, sizeof(newClassNsBuf_));
+                ImGui::InputTextWithHint("Dir", "src", newClassDirBuf_, sizeof(newClassDirBuf_));
+                if (ImGui::Button("Create .hpp + .cpp") && newClassNameBuf_[0] != '\0' && !workspaceRoot_.empty()) {
+                    std::filesystem::path hpp, cpp;
+                    std::string err;
+                    if (zd::cpp::CppTools::createClassPair(workspaceRoot_ / newClassDirBuf_, newClassNameBuf_,
+                                                           newClassNsBuf_, preservation_, hpp, cpp, &err)) {
+                        refreshWorkspaceFileCache();
+                        openFileAtLocation(hpp, 1, 1);
+                        pushToast("Created " + hpp.filename().string() + " + " + cpp.filename().string(),
+                                  ToastKind::Success);
+                        newClassNameBuf_[0] = '\0';
+                    } else {
+                        pushToast(err, ToastKind::Error);
+                    }
+                }
+            }
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("AST/SCIP")) {
+            ImGui::TextDisabled("ast-grep Structural Search");
+            ImGui::InputText("Pattern", patternBuf_, sizeof(patternBuf_));
+            ImGui::InputText("Replace", replaceBuf_, sizeof(replaceBuf_));
+            if (ImGui::Button("Search AST") && patternBuf_[0] != '\0') {
+                std::string err;
+                astMatches_ = astGrep_.search(workspaceRoot_, patternBuf_, "cpp", &err);
+                statusMessage_ = err.empty() ? ("ast-grep: " + std::to_string(astMatches_.size()) + " match(es)") : err;
+            }
+            if (!astMatches_.empty() && replaceBuf_[0] != '\0') {
+                ImGui::SameLine();
+                if (ImGui::Button("Apply Rewrite")) {
+                    int applied = 0;
+                    for (const auto& m : astMatches_) {
+                        auto res = zd::intel::AstGrepClient::applyReplacementAtomic(m, replaceBuf_, preservation_);
+                        if (res.ok) ++applied;
+                    }
+                    statusMessage_ = "ast-grep rewrite applied: " + std::to_string(applied) + "/" +
+                                     std::to_string(astMatches_.size());
+                }
+            }
+            for (std::size_t i = 0; i < astMatches_.size(); ++i) {
+                const auto& m = astMatches_[i];
+                if (ImGui::Selectable((m.file + ":" + std::to_string(m.line) + "##ag" + std::to_string(i)).c_str())) {
+                    openFileAtLocation(m.file, m.line, m.column);
+                }
+                if (ImGui::IsItemHovered() && !m.text.empty()) {
+                    ImGui::SetTooltip("%s%s%s", m.text.c_str(), replaceBuf_[0] ? "\n-> " : "", replaceBuf_[0] ? replaceBuf_ : "");
+                }
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("SCIP Symbol Index (%zu)", scip_.symbolCount());
+            ImGui::InputText("Symbol", scipQueryBuf_, sizeof(scipQueryBuf_));
+            for (const auto& s : scip_.findSymbols(scipQueryBuf_)) {
+                if (ImGui::Selectable((s.displayName + " [" + s.kind + "]##sc" + s.symbol).c_str())) {
+                    openFileAtLocation(s.file, s.line, s.column);
+                }
+            }
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
     }
 }
 
@@ -2373,56 +3042,266 @@ void IdeShell::renderBottomDrawer() {
 }
 
 void IdeShell::renderBottomTerminal() {
-    if (ImGui::SmallButton("+ New Shell")) launchNewShell();
+    const auto profiles = zd::process::SessionManager::discoverShellProfiles();
+    if (!profiles.empty()) {
+        selectedShellProfileIdx_ = std::clamp(selectedShellProfileIdx_, 0, static_cast<int>(profiles.size()) - 1);
+        ImGui::SetNextItemWidth(115.0f);
+        if (ImGui::BeginCombo("##zd_shell_prof", profiles[selectedShellProfileIdx_].name.c_str())) {
+            for (int i = 0; i < static_cast<int>(profiles.size()); ++i) {
+                if (ImGui::Selectable(profiles[i].name.c_str(), i == selectedShellProfileIdx_)) {
+                    selectedShellProfileIdx_ = i;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+    }
+    if (ImGui::SmallButton("+ Shell")) launchNewShell();
+    ImGui::SameLine();
+    if (terminalTuiMode_) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
+    if (ImGui::SmallButton("TUI Mode")) terminalTuiMode_ = !terminalTuiMode_;
+    if (terminalTuiMode_) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Interactive VT/xterm screen & full key capture (auto-enables on alt-screen apps like ir)");
+    }
+
+    if (auto irExe = zd::lsp::findExecutable("ir")) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("ir pmon")) launchCommandInTerminal("ir pmon", irExe->string(), {"pmon"}, true);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("ir nettop")) launchCommandInTerminal("ir nettop", irExe->string(), {"nettop"}, true);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("ir fm")) launchCommandInTerminal("ir fm", irExe->string(), {"fm"}, true);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("ir gitv")) launchCommandInTerminal("ir gitv", irExe->string(), {"gitv"}, true);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("ir sysinfo")) launchCommandInTerminal("ir sysinfo", irExe->string(), {"sysinfo"}, true);
+    }
+
     const auto list = sessions_.listSnapshots();
     for (const auto& s : list) {
-        ImGui::SameLine();
         const bool sel = (s.id == selectedSessionId_);
         if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.29f, 0.38f, 1.0f));
         if (ImGui::SmallButton(("#" + std::to_string(s.id) + " " + s.label).c_str())) selectedSessionId_ = s.id;
         if (sel) ImGui::PopStyleColor();
-    }
-    if (selectedSessionId_ != 0) {
-        auto snap = sessions_.snapshot(selectedSessionId_);
         ImGui::SameLine();
-        ImGui::TextDisabled("  [%s | exit=%d]", sessionStateLabel(snap.state), snap.exitCode);
-        if (snap.state == zd::process::SessionState::Running) {
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Kill")) sessions_.terminate(snap.id);
-        }
-        if (ImGui::BeginChild("##zd_term_log", ImVec2(0, -28.0f), true)) {
-            for (const auto& line : snap.lines) {
-                const auto segs = zd::process::AnsiParser::parseLine(line);
-                if (segs.empty()) {
-                    ImGui::TextUnformatted("");
-                    continue;
+    }
+    ImGui::NewLine();
+
+    terminalTuiFocused_ = false;
+    if (selectedSessionId_ == 0) {
+        ImGui::TextDisabled("Click '+ Shell', launch an 'ir' TUI tool, or run Configure / Build / Test.");
+        return;
+    }
+
+    auto snap = sessions_.snapshot(selectedSessionId_);
+    auto scr = sessions_.screenSnapshot(selectedSessionId_);
+    const bool useTui = terminalTuiMode_ || scr.altScreen;
+
+    ImGui::TextDisabled("[%s | exit=%d | %s%s]",
+                        sessionStateLabel(snap.state), snap.exitCode,
+                        useTui ? "TUI" : "Log",
+                        scr.altScreen ? "/ALT" : "");
+    if (snap.state == zd::process::SessionState::Running) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Kill")) sessions_.terminate(snap.id);
+        if (useTui) {
+            auto keyBtn = [&](const char* lbl, zd::process::TermKeyEvent ev) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(lbl)) {
+                    ev.appCursorKeys = scr.appCursorKeys;
+                    sessions_.writeInput(snap.id, zd::process::TerminalScreen::encodeKeyEvent(ev));
                 }
-                for (std::size_t si = 0; si < segs.size(); ++si) {
-                    const auto& seg = segs[si];
-                    if (si > 0) ImGui::SameLine(0.0f, 0.0f);
-                    if (seg.hasColor) ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImU32>(seg.rgba));
-                    ImGui::TextUnformatted(seg.text.c_str());
-                    if (seg.hasColor) ImGui::PopStyleColor();
+            };
+            keyBtn("Ctrl+C", {zd::process::TermKey::Char, 'c', true});
+            keyBtn("Ctrl+S", {zd::process::TermKey::Char, 's', true});
+            keyBtn("Ctrl+Q", {zd::process::TermKey::Char, 'q', true});
+            keyBtn("Ctrl+Z", {zd::process::TermKey::Char, 'z', true});
+            keyBtn("Ctrl+Y", {zd::process::TermKey::Char, 'y', true});
+            keyBtn("Ctrl+F", {zd::process::TermKey::Char, 'f', true});
+            keyBtn("Ctrl+G", {zd::process::TermKey::Char, 'g', true});
+            keyBtn("Esc", {zd::process::TermKey::Escape, 0});
+            keyBtn("Tab", {zd::process::TermKey::Tab, 0});
+            keyBtn("q", {zd::process::TermKey::Char, 'q'});
+        }
+    }
+
+    if (useTui) {
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const float cellW = std::max(6.5f, ImGui::CalcTextSize("M").x);
+        const float cellH = std::max(13.0f, ImGui::GetTextLineHeight());
+        const int targetCols = std::clamp(static_cast<int>(avail.x / cellW), 24, 240);
+        const int targetRows = std::clamp(static_cast<int>(std::max(60.0f, avail.y - 4.0f) / cellH), 6, 80);
+        if (snap.state == zd::process::SessionState::Running &&
+            (targetCols != scr.cols || targetRows != scr.rows)) {
+            sessions_.resize(snap.id, targetCols, targetRows);
+            scr = sessions_.screenSnapshot(snap.id);
+        }
+
+        if (ImGui::BeginChild("##zd_tui_grid", ImVec2(0, 0), true,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+            const ImVec2 origin = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 boxSize(avail.x - 16.0f, std::max(60.0f, avail.y - 12.0f));
+            ImGui::InvisibleButton("##zd_tui_focus", boxSize);
+            const bool focused = ImGui::IsItemActive() || ImGui::IsItemFocused() ||
+                                 (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows));
+            if (ImGui::IsItemClicked()) {
+                ImGui::SetKeyboardFocusHere(-1);
+            }
+            terminalTuiFocused_ = focused;
+
+            // Subtle border indicating live keyboard capture
+            dl->AddRectFilled(origin, ImVec2(origin.x + boxSize.x, origin.y + boxSize.y), IM_COL32(12, 14, 20, 255));
+            if (focused) {
+                dl->AddRect(origin, ImVec2(origin.x + boxSize.x, origin.y + boxSize.y), kCrimson, 2.0f, 0, 1.5f);
+            }
+
+            // Render cell grid with truecolor/256-color fg/bg & inverse video
+            for (int r = 0; r < scr.rows; ++r) {
+                const float y = origin.y + static_cast<float>(r) * cellH;
+                for (int c = 0; c < scr.cols; ++c) {
+                    const auto& cell = scr.cells[static_cast<std::size_t>(r * scr.cols + c)];
+                    const float x = origin.x + static_cast<float>(c) * cellW;
+                    ImU32 fg = cell.inverse ? cell.bg : cell.fg;
+                    ImU32 bg = cell.inverse ? cell.fg : cell.bg;
+                    if (bg != IM_COL32(12, 14, 20, 255)) {
+                        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + cellW, y + cellH), bg);
+                    }
+                    if (!cell.utf8.empty() && cell.utf8 != " ") {
+                        dl->AddText(ImVec2(x, y), fg, cell.utf8.c_str());
+                    }
+                    if (cell.underline) {
+                        dl->AddLine(ImVec2(x, y + cellH - 1.0f), ImVec2(x + cellW, y + cellH - 1.0f), fg);
+                    }
                 }
             }
-            if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+            if (scr.cursorVisible && scr.cursorRow >= 0 && scr.cursorRow < scr.rows &&
+                scr.cursorCol >= 0 && scr.cursorCol < scr.cols) {
+                const float cx = origin.x + static_cast<float>(scr.cursorCol) * cellW;
+                const float cy = origin.y + static_cast<float>(scr.cursorRow) * cellH;
+                dl->AddRectFilled(ImVec2(cx, cy), ImVec2(cx + cellW, cy + cellH),
+                                  focused ? IM_COL32(234, 228, 215, 130) : IM_COL32(142, 138, 128, 80));
+            }
+
+            // Capture ALL interactive keypresses for TUI apps (ir edit, nettop, pmon, fm, gitv, etc.)
+            if (focused && snap.state == zd::process::SessionState::Running) {
+                ImGuiIO& io = ImGui::GetIO();
+                const bool ctrl = io.KeyCtrl;
+                const bool shift = io.KeyShift;
+                const bool alt = io.KeyAlt;
+
+                auto send = [&](zd::process::TermKey k, std::uint32_t cp = 0) {
+                    zd::process::TermKeyEvent ev;
+                    ev.key = k;
+                    ev.codepoint = cp;
+                    ev.ctrl = ctrl;
+                    ev.shift = shift;
+                    ev.alt = alt;
+                    ev.appCursorKeys = scr.appCursorKeys;
+                    const std::string bytes = zd::process::TerminalScreen::encodeKeyEvent(ev);
+                    if (!bytes.empty()) sessions_.writeInput(snap.id, bytes);
+                };
+
+                // Clipboard paste on Ctrl+V
+                if (ctrl && !alt && ImGui::IsKeyPressed(ImGuiKey_V, false)) {
+                    if (const char* clip = ImGui::GetClipboardText()) {
+                        sessions_.writeInput(snap.id, clip);
+                    }
+                } else {
+                    static const struct { ImGuiKey imgui; zd::process::TermKey term; } kMap[] = {
+                        {ImGuiKey_Enter, zd::process::TermKey::Enter},
+                        {ImGuiKey_KeypadEnter, zd::process::TermKey::Enter},
+                        {ImGuiKey_Escape, zd::process::TermKey::Escape},
+                        {ImGuiKey_Tab, zd::process::TermKey::Tab},
+                        {ImGuiKey_Backspace, zd::process::TermKey::Backspace},
+                        {ImGuiKey_Delete, zd::process::TermKey::Delete},
+                        {ImGuiKey_Insert, zd::process::TermKey::Insert},
+                        {ImGuiKey_UpArrow, zd::process::TermKey::Up},
+                        {ImGuiKey_DownArrow, zd::process::TermKey::Down},
+                        {ImGuiKey_LeftArrow, zd::process::TermKey::Left},
+                        {ImGuiKey_RightArrow, zd::process::TermKey::Right},
+                        {ImGuiKey_Home, zd::process::TermKey::Home},
+                        {ImGuiKey_End, zd::process::TermKey::End},
+                        {ImGuiKey_PageUp, zd::process::TermKey::PageUp},
+                        {ImGuiKey_PageDown, zd::process::TermKey::PageDown},
+                        {ImGuiKey_F1, zd::process::TermKey::F1},
+                        {ImGuiKey_F2, zd::process::TermKey::F2},
+                        {ImGuiKey_F3, zd::process::TermKey::F3},
+                        {ImGuiKey_F4, zd::process::TermKey::F4},
+                        {ImGuiKey_F5, zd::process::TermKey::F5},
+                        {ImGuiKey_F6, zd::process::TermKey::F6},
+                        {ImGuiKey_F7, zd::process::TermKey::F7},
+                        {ImGuiKey_F8, zd::process::TermKey::F8},
+                        {ImGuiKey_F9, zd::process::TermKey::F9},
+                        {ImGuiKey_F10, zd::process::TermKey::F10},
+                        {ImGuiKey_F11, zd::process::TermKey::F11},
+                        {ImGuiKey_F12, zd::process::TermKey::F12},
+                    };
+                    for (const auto& km : kMap) {
+                        if (ImGui::IsKeyPressed(km.imgui, true)) {
+                            send(km.term);
+                        }
+                    }
+
+                    // Ctrl+A..Z control codes (Ctrl+C, Ctrl+S, Ctrl+Q, Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+F, Ctrl+G...)
+                    if (ctrl) {
+                        for (int k = 0; k < 26; ++k) {
+                            const ImGuiKey ik = static_cast<ImGuiKey>(ImGuiKey_A + k);
+                            if (ImGui::IsKeyPressed(ik, true)) {
+                                send(zd::process::TermKey::Char, static_cast<std::uint32_t>('a' + k));
+                            }
+                        }
+                    } else {
+                        for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
+                            const std::uint32_t cp = io.InputQueueCharacters[i];
+                            if (cp >= 0x20) {
+                                send(zd::process::TermKey::Char, cp);
+                            }
+                        }
+                    }
+                    io.InputQueueCharacters.resize(0);
+                }
+            }
         }
         ImGui::EndChild();
-        if (snap.state == zd::process::SessionState::Running) {
-            ImGui::SetNextItemWidth(-60.0f);
-            if (ImGui::InputText("##zd_term_in", sessionInputBuf_, sizeof(sessionInputBuf_),
-                                 ImGuiInputTextFlags_EnterReturnsTrue)) {
-                sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\n");
-                sessionInputBuf_[0] = '\0';
+        return;
+    }
+
+    if (ImGui::BeginChild("##zd_term_log", ImVec2(0, -28.0f), true)) {
+        for (const auto& line : snap.lines) {
+            const auto segs = zd::process::AnsiParser::parseLine(line);
+            if (segs.empty()) {
+                ImGui::TextUnformatted("");
+                continue;
             }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Send")) {
-                sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\n");
-                sessionInputBuf_[0] = '\0';
+            for (std::size_t si = 0; si < segs.size(); ++si) {
+                const auto& seg = segs[si];
+                if (si > 0) ImGui::SameLine(0.0f, 0.0f);
+                if (seg.hasColor) ImGui::PushStyleColor(ImGuiCol_Text, static_cast<ImU32>(seg.rgba));
+                ImGui::TextUnformatted(seg.text.c_str());
+                if (seg.hasColor) ImGui::PopStyleColor();
             }
         }
-    } else {
-        ImGui::TextDisabled("Click '+ New Shell' or run Configure / Build / Test.");
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+    }
+    ImGui::EndChild();
+    if (snap.state == zd::process::SessionState::Running) {
+        ImGui::SetNextItemWidth(-120.0f);
+        if (ImGui::InputText("##zd_term_in", sessionInputBuf_, sizeof(sessionInputBuf_),
+                             ImGuiInputTextFlags_EnterReturnsTrue)) {
+            sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\r\n");
+            sessionInputBuf_[0] = '\0';
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Send")) {
+            sessions_.writeInput(snap.id, std::string(sessionInputBuf_) + "\r\n");
+            sessionInputBuf_[0] = '\0';
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Ctrl+C")) {
+            sessions_.writeInput(snap.id, "\x03");
+        }
     }
 }
 
@@ -2483,7 +3362,32 @@ void IdeShell::renderBottomProblems() {
 }
 
 void IdeShell::renderBottomDiff() {
-    ImGui::Text("File: %s", activeDiffRelPath_.empty() ? "(select a file in Workspace Studio)" : activeDiffRelPath_.c_str());
+    if (!activeCommitDiffId_.empty() && activeDiffRelPath_.empty()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "Commit: %s", activeCommitDiffId_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Copy Diff")) ImGui::SetClipboardText(activeCommitDiffText_.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear")) { activeCommitDiffId_.clear(); activeCommitDiffText_.clear(); }
+        if (ImGui::BeginChild("##zd_commit_diff_scroll", ImVec2(0, 0), true)) {
+            std::istringstream iss(activeCommitDiffText_);
+            std::string line;
+            while (std::getline(iss, line)) {
+                if (!line.empty() && line[0] == '+' && (line.size() < 2 || line[1] != '+')) {
+                    ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "%s", line.c_str());
+                } else if (!line.empty() && line[0] == '-' && (line.size() < 2 || line[1] != '-')) {
+                    ImGui::TextColored(ImVec4(0.95f, 0.32f, 0.35f, 1.0f), "%s", line.c_str());
+                } else if (line.rfind("@@", 0) == 0 || line.rfind("diff --git", 0) == 0) {
+                    ImGui::TextColored(ImVec4(0.48f, 0.76f, 1.0f, 1.0f), "%s", line.c_str());
+                } else {
+                    ImGui::TextUnformatted(line.c_str());
+                }
+            }
+        }
+        ImGui::EndChild();
+        return;
+    }
+
+    ImGui::Text("File: %s", activeDiffRelPath_.empty() ? "(select a file in Git Studio)" : activeDiffRelPath_.c_str());
     ImGui::SameLine();
     int mode = static_cast<int>(diffMode_);
     bool modeChanged = ImGui::RadioButton("Line", &mode, 0);
@@ -2907,18 +3811,52 @@ void IdeShell::handleShortcuts() {
     const ImGuiIO& io = ImGui::GetIO();
     const bool ctrl = io.KeyCtrl;
     const bool shift = io.KeyShift;
+    const bool alt = io.KeyAlt;
 
-    // Ctrl+Shift+P: Command Palette
-    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-        showCmdPalette_ = !showCmdPalette_;
-        return;
-    }
-    // Ctrl+`: Toggle Bottom Drawer / Terminal
+    // Ctrl+`: Toggle Bottom Drawer / Terminal (always allowed so user can exit TUI drawer)
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_GraveAccent, false)) {
         if (bottomOpen_ && activeBottom_ == BottomTab::Terminal) {
             bottomOpen_ = false;
         } else {
             openBottomTab(BottomTab::Terminal);
+        }
+        return;
+    }
+    // Yield all IDE shortcuts while interactive TUI terminal has keyboard focus
+    if (terminalTuiFocused_) {
+        return;
+    }
+    // Ctrl+Shift+P: Unified Command Palette
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+        showCmdPalette_ = !showCmdPalette_;
+        if (showCmdPalette_) {
+            paletteNeedsFocus_ = true;
+            paletteSelectedIdx_ = 0;
+        }
+        return;
+    }
+    // Ctrl+Shift+F: Workspace Search & Replace
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_F, false)) {
+        activeSidebar_ = SidebarView::Intel;
+        sidebarOpen_ = true;
+        return;
+    }
+    // Ctrl+Shift+G: Git Studio
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_G, false)) {
+        activeSidebar_ = SidebarView::Vcs;
+        sidebarOpen_ = true;
+        refreshVcs();
+        return;
+    }
+    // Alt+O: Switch Header / Source (.cpp <-> .hpp)
+    if (alt && !ctrl && ImGui::IsKeyPressed(ImGuiKey_O, false)) {
+        switchHeaderSourceActive();
+        return;
+    }
+    // Ctrl+Shift+R: Run active single C/C++ file
+    if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            runSingleFile(api->path(), false);
         }
         return;
     }
@@ -3478,19 +4416,161 @@ void IdeShell::renderBottomNotifications() {
 
 void IdeShell::renderCommandPaletteModal() {
     if (!showCmdPalette_) return;
-    ImGui::SetNextWindowSize(ImVec2(480.0f, 340.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Command Palette", &showCmdPalette_)) {
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 400.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Command Palette (Unified)", &showCmdPalette_)) {
         ImGui::End();
         return;
     }
-    ImGui::InputText("##zd_cmd_filter", cmdFilterBuf_, sizeof(cmdFilterBuf_));
+    if (paletteNeedsFocus_) {
+        ImGui::SetKeyboardFocusHere();
+        paletteNeedsFocus_ = false;
+    }
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##zd_cmd_filter", "Search commands, files, C++ tools, Git, TUI apps...",
+                             cmdFilterBuf_, sizeof(cmdFilterBuf_));
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        showCmdPalette_ = false;
+        ImGui::End();
+        return;
+    }
     ImGui::Separator();
+
+    struct PaletteItem {
+        std::string category;
+        std::string label;
+        std::string shortcut;
+        std::function<void()> run;
+    };
+
+    std::string q = cmdFilterBuf_;
+    std::transform(q.begin(), q.end(), q.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto matches = [&](const std::string& cat, const std::string& lbl) {
+        if (q.empty()) return true;
+        std::string hay = cat + " " + lbl;
+        std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return hay.find(q) != std::string::npos;
+    };
+
+    std::vector<PaletteItem> items;
+    auto add = [&](std::string cat, std::string lbl, std::string sc, std::function<void()> fn) {
+        if (matches(cat, lbl)) items.push_back({std::move(cat), std::move(lbl), std::move(sc), std::move(fn)});
+    };
+
+    // Build & Debug
+    add("Build", "Configure (CMake)", "", [&]() { triggerConfigure(); });
+    add("Build", "Build Project", "Ctrl+Shift+B", [&]() { triggerBuild(); });
+    add("Build", "Build & Run Target", "", [&]() { triggerBuildAndRun(); });
+    add("Build", "Run Selected Target", "Ctrl+F5", [&]() { triggerRunSelectedTarget(); });
+    add("Build", "Run CTest", "", [&]() { triggerTest(); });
+    add("Debug", "Start Debugging (With Breakpoints)", "F5", [&]() { triggerStartDebugging(true); });
+    add("Debug", "Start Debugging (No Breakpoints)", "", [&]() { triggerStartDebugging(false); });
+    add("Debug", "Stop Debugging", "Shift+F5", [&]() { triggerStopDebugging(); });
+    add("Debug", "Toggle Breakpoint at Caret", "F9", [&]() { toggleBreakpointAtCaret(); });
+
+    // C/C++
+    add("C++", "Switch Header / Source", "Alt+O", [&]() { switchHeaderSourceActive(); });
+    add("C++", "Run Active Single File", "Ctrl+Shift+R", [&]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) runSingleFile(api->path(), false);
+    });
+    add("C++", "Run Active Single File (ASan + UBSan)", "", [&]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) runSingleFile(api->path(), true);
+    });
+    add("C++", "Debug Active Single File (lldb-dap)", "", [&]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) debugSingleFile(api->path());
+    });
+    add("C++", "View Assembly (-S -O2)", "", [&]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) previewCppTransform(api->path(), true);
+    });
+    add("C++", "View Preprocessed (-E)", "", [&]() {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) previewCppTransform(api->path(), false);
+    });
+    add("C++", "Format Active File (clang-format)", "", [&]() { triggerFormatActiveFile(); });
+    add("C++", "Lint Active File (clang-tidy)", "", [&]() { triggerTidyActiveFile(); });
+
+    // Git Studio
+    add("Git", "Open Git Studio", "Ctrl+Shift+G", [&]() { selectSidebar(SidebarView::Vcs); refreshVcs(); });
+    add("Git", "Refresh Status, Graph & Branches", "", [&]() { refreshVcs(); });
+    add("Git", "Stage All", "", [&]() { vcs_.stageAll(); refreshVcs(); });
+    add("Git", "Unstage All", "", [&]() { vcs_.unstageAll(); refreshVcs(); });
+    add("Git", "Undo Last jj Operation", "", [&]() { vcs_.undoLastOperation(); refreshVcs(); });
+    if (auto gitExe = zd::lsp::findExecutable("git")) {
+        add("Git", "Fetch All", "", [this, gitExe]() { launchCommandInTerminal("git fetch", gitExe->string(), {"fetch", "--all", "--prune"}); });
+        add("Git", "Pull --rebase", "", [this, gitExe]() { launchCommandInTerminal("git pull", gitExe->string(), {"pull", "--rebase"}); });
+        add("Git", "Push", "", [this, gitExe]() { launchCommandInTerminal("git push", gitExe->string(), {"push"}); });
+    }
+
+    // Views
+    add("View", "Explorer", "", [&]() { selectSidebar(SidebarView::Explorer); });
+    add("View", "Search & Replace", "Ctrl+Shift+F", [&]() { activeSidebar_ = SidebarView::Intel; sidebarOpen_ = true; });
+    add("View", "Terminal / Sessions", "Ctrl+`", [&]() { openBottomTab(BottomTab::Terminal); });
+    add("View", "Problems", "", [&]() { openBottomTab(BottomTab::Problems); });
+    add("View", "Diff & Merge", "", [&]() { openBottomTab(BottomTab::Diff); });
+    add("View", "Tests & Sanitizers", "", [&]() { openBottomTab(BottomTab::Tests); });
+    add("View", "Pulse Notifications", "", [&]() { openBottomTab(BottomTab::Notifications); });
+    add("View", "Foundry & Resolve (Extensions / Conflicts)", "", [&]() { selectSidebar(SidebarView::Extensions); });
+    add("View", "Settings", "", [&]() { showSettings_ = true; });
+    add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
+
+    // Terminal & ir TUI Apps
+    add("Terminal", "New Shell Session", "", [&]() { launchNewShell(); });
+    add("Terminal", "Toggle TUI Mode", "", [&]() { terminalTuiMode_ = !terminalTuiMode_; openBottomTab(BottomTab::Terminal); });
+    if (auto irExe = zd::lsp::findExecutable("ir")) {
+        for (const char* tool : {"pmon", "nettop", "fm", "gitv", "gitinfo", "sysinfo", "envv", "dua", "dbview", "request"}) {
+            std::string t = tool;
+            add("TUI", "ir " + t, "", [this, irExe, t]() { launchCommandInTerminal("ir " + t, irExe->string(), {t}, true); });
+        }
+        add("TUI", "ir edit (active file)", "", [this, irExe]() {
+            if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+                launchCommandInTerminal("ir edit", irExe->string(), {"edit", api->path()}, true);
+            }
+        });
+    }
+
+    // Plugin commands
     for (const auto& c : plugins_.searchCommands(cmdFilterBuf_)) {
-        if (ImGui::Selectable(("[" + c.category + "] " + c.title + "##cp_" + c.id).c_str())) {
-            plugins_.executeCommand(c.id);
-            showCmdPalette_ = false;
+        items.push_back({c.category, c.title, "", [this, id = c.id]() { plugins_.executeCommand(id); }});
+    }
+
+    // Workspace files (cap to keep palette fast)
+    std::error_code ec;
+    int fileHits = 0;
+    for (const auto& fp : workspaceFileCache_) {
+        if (fileHits >= 30) break;
+        const std::string rel = workspaceRoot_.empty() ? fp.filename().string()
+                                                       : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
+        if (matches("file", rel)) {
+            items.push_back({"File", rel, "", [this, fp]() { openFileAtLocation(fp, 1, 1); }});
+            ++fileHits;
         }
     }
+
+    if (!items.empty()) {
+        paletteSelectedIdx_ = std::clamp(paletteSelectedIdx_, 0, static_cast<int>(items.size()) - 1);
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, true)) {
+            paletteSelectedIdx_ = (paletteSelectedIdx_ + 1) % static_cast<int>(items.size());
+        } else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true)) {
+            paletteSelectedIdx_ = (paletteSelectedIdx_ - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size());
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Enter, false)) {
+            items[paletteSelectedIdx_].run();
+            showCmdPalette_ = false;
+            ImGui::End();
+            return;
+        }
+    }
+
+    if (ImGui::BeginChild("##zd_cp_list", ImVec2(0, 0), false)) {
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            const auto& it = items[i];
+            std::string row = "[" + it.category + "] " + it.label;
+            if (!it.shortcut.empty()) row += "    (" + it.shortcut + ")";
+            if (ImGui::Selectable((row + "##cp_" + std::to_string(i)).c_str(), i == paletteSelectedIdx_)) {
+                it.run();
+                showCmdPalette_ = false;
+            }
+        }
+        if (items.empty()) ImGui::TextDisabled("No matching commands or files.");
+    }
+    ImGui::EndChild();
     ImGui::End();
 }
 
