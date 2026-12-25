@@ -31,6 +31,8 @@
 
 namespace {
 
+unsigned int gTitlebarLogoTexture = 0;
+
 std::filesystem::path findIconFile(const std::filesystem::path& exeDir, const char* filename) {
     const std::vector<std::filesystem::path> candidates = {
         exeDir / "resources" / "icons" / filename,
@@ -70,6 +72,11 @@ void applyGlfwWindowIcons(GLFWwindow* window, const std::filesystem::path& exeDi
 }
 
 } // namespace
+
+// Referenced by the build-time branded custom Windows title bar in workbench.cpp
+unsigned int zdGetTitlebarLogoTexture() {
+    return gTitlebarLogoTexture;
+}
 
 int main(int argc, char** argv) {
     const std::filesystem::path exeDir =
@@ -148,6 +155,7 @@ int main(int argc, char** argv) {
     zd::ui::WelcomeScreen welcome;
     if (const auto logoPath = findIconFile(exeDir, "zerodeaths.png"); !logoPath.empty()) {
         welcome.loadLogo(logoPath);
+        gTitlebarLogoTexture = welcome.logoTexture();
     }
 
     zd::process::SessionManager sessions;
@@ -162,18 +170,52 @@ int main(int argc, char** argv) {
     mcp.registerBuiltinIdeTools(scip, cmakeProvider, vcs);
     zd::ai::AcpSessionManager acp;
     zd::ext::PluginRegistry plugins;
-    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", []() {
-        return true;
-    }});
-    plugins.registerCommand({"zd.welcome", "Show Welcome Screen", "View", [&]() {
-        welcome.visible = true;
-        return true;
-    }});
-
     zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs,
                              astGrep, scip, aiRouter, mcp, acp, plugins);
     panels.showWelcomePtr = &welcome.visible;
     panels.logoTexture = welcome.logoTexture();
+
+    // Wire Command Palette actions to live IDE panels & workflows
+    plugins.registerCommand({"zd.build.panel", "Open Build & Targets", "Build", [&]() {
+        welcome.visible = false; panels.showBuild = true; return true;
+    }});
+    plugins.registerCommand({"zd.sessions.panel", "Open Sessions / Output", "Terminal", [&]() {
+        welcome.visible = false; panels.showSessions = true; return true;
+    }});
+    plugins.registerCommand({"zd.vcs.studio", "Open Workspace Studio (jj + Git)", "VCS", [&]() {
+        welcome.visible = false; panels.openVcsStudio(); return true;
+    }});
+    plugins.registerCommand({"zd.vcs.diff", "Open Diff & Merge Viewer", "VCS", [&]() {
+        welcome.visible = false; panels.openDiffViewer(); return true;
+    }});
+    plugins.registerCommand({"zd.intel.panel", "Open Intelligence, Profiling & Tests", "Intel", [&]() {
+        welcome.visible = false; panels.openQualityPanel(); return true;
+    }});
+    plugins.registerCommand({"zd.ai.panel", "Open AI Agents (ACP / MCP)", "AI", [&]() {
+        welcome.visible = false; panels.openAiPanel(); return true;
+    }});
+    plugins.registerCommand({"zd.extras.panel", "Open Extensions, Docs & Extras", "Extras", [&]() {
+        welcome.visible = false; panels.openExtrasPanel(); return true;
+    }});
+    plugins.registerCommand({"zd.diagnostics.panel", "Open Diagnostics & History", "Build", [&]() {
+        welcome.visible = false; panels.showDiagnostics = true; return true;
+    }});
+    plugins.registerCommand({"zd.debug.panel", "Open Debug (lldb-dap)", "Debug", [&]() {
+        welcome.visible = false; panels.showDebug = true; return true;
+    }});
+    plugins.registerCommand({"zd.toolchain.panel", "Open Toolchain Status", "View", [&]() {
+        welcome.visible = false; panels.showToolchain = true; return true;
+    }});
+    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", [&]() {
+        panels.refreshToolchain();
+        if (!workbench.projectRoot.empty()) {
+            panels.setWorkspaceRoot(workbench.projectRoot);
+        }
+        return true;
+    }});
+    plugins.registerCommand({"zd.welcome", "Show Welcome Screen", "View", [&]() {
+        welcome.visible = true; return true;
+    }});
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
@@ -194,6 +236,7 @@ int main(int argc, char** argv) {
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         workbench.tick();
+        panels.pollBackgroundState();
 
         // Keep Ned's internal welcome screen suppressed in favor of Zero Deaths'
         workbench.showWelcome = false;

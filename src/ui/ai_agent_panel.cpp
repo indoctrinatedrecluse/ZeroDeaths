@@ -19,6 +19,8 @@ void AiAgentPanel::render() {
     if (!showPanel) {
         return;
     }
+    ImGui::SetNextWindowPos(ImVec2(84.0f, 108.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(700.0f, 500.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("AI Agents (ACP / MCP)", &showPanel)) {
         ImGui::End();
         return;

@@ -22,6 +22,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,8 @@ class IdePanels {
 
     void setWorkspaceRoot(const std::filesystem::path& root);
     void refreshToolchain();
+    void pollBackgroundState();
+    void openFileAtLocation(const std::filesystem::path& file, int line1, int col1);
     void render();
 
     bool showBuild = false;
@@ -59,6 +62,7 @@ class IdePanels {
     unsigned int logoTexture = 0;
 
     void openVcsStudio() { vcsPanel_.showStudio = true; }
+    void openDiffViewer() { vcsPanel_.showDiffViewer = true; }
     void openQualityPanel() { qualityPanel_.showPanel = true; }
     void openAiPanel() { aiPanel_.showPanel = true; }
     void openExtrasPanel() { extrasPanel_.showPanel = true; }
@@ -83,14 +87,18 @@ class IdePanels {
     QualityIntelPanel qualityPanel_;
     AiAgentPanel aiPanel_;
     ExtrasPanel extrasPanel_;
+    zd::ext::PluginRegistry& plugins_;
 
     std::filesystem::path workspaceRoot_;
     zd::lsp::ToolchainReport toolchain_;
     int selectedPresetIndex_ = 0;
     int selectedTargetIndex_ = 0;
     std::uint64_t selectedSessionId_ = 0;
+    std::uint64_t lastHandledConfigureSid_ = 0;
+    std::uint64_t lastHandledBuildSid_ = 0;
     char sessionInputBuf_[512]{};
     std::string statusMessage_;
+    mutable std::mutex dapEventsMutex_;
     std::vector<std::string> dapEvents_;
 };
 

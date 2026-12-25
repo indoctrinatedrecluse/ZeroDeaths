@@ -9,11 +9,32 @@ endif()
 
 file(MAKE_DIRECTORY "${OUT_DIR}")
 
-# 1. Brand workbench.cpp
+# 1. Brand workbench.cpp (title text + skull icon in custom Windows title bar)
 file(READ "${NED_ROOT}/workbench.cpp" _wb)
 string(REPLACE "\"Ned Text Editor\"" "\"Zero Deaths\"" _wb "${_wb}")
 string(REPLACE "\"TextEditor\"" "\"Zero Deaths\"" _wb "${_wb}")
 string(REPLACE "\"NedEditorDock\"" "\"ZeroDeathsEditorDock\"" _wb "${_wb}")
+
+# Draw the Zero Deaths skull emblem left of the title text in the custom caption strip
+set(_zd_old_title_block "	const char *title = \"Zero Deaths\";
+	const ImVec2 ts = ImGui::CalcTextSize(title);
+	const float titleX = fs * 0.7f;
+	ImGui::SetCursorPos(ImVec2(titleX, (h - ts.y) * 0.5f));
+	ImGui::TextUnformatted(title);")
+set(_zd_new_title_block "	extern unsigned int zdGetTitlebarLogoTexture();
+	const char *title = \"Zero Deaths\";
+	const ImVec2 ts = ImGui::CalcTextSize(title);
+	float titleX = fs * 0.55f;
+	if (const unsigned int zdTex = zdGetTitlebarLogoTexture(); zdTex != 0)
+	{
+		const float iconSide = std::max(16.0f, h - 8.0f);
+		ImGui::SetCursorPos(ImVec2(titleX, (h - iconSide) * 0.5f));
+		ImGui::Image((ImTextureID)(intptr_t)zdTex, ImVec2(iconSide, iconSide));
+		titleX += iconSide + fs * 0.35f;
+	}
+	ImGui::SetCursorPos(ImVec2(titleX, (h - ts.y) * 0.5f));
+	ImGui::TextUnformatted(title);")
+string(REPLACE "${_zd_old_title_block}" "${_zd_new_title_block}" _wb "${_wb}")
 file(WRITE "${OUT_DIR}/workbench.cpp" "${_wb}")
 
 # 2. Brand util/welcome.cpp (fallback if ever toggled on)

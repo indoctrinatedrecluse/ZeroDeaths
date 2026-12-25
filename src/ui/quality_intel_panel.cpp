@@ -20,6 +20,8 @@ void QualityIntelPanel::render() {
     if (!showPanel) {
         return;
     }
+    ImGui::SetNextWindowPos(ImVec2(60.0f, 96.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 480.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Intelligence, Profiling & Tests", &showPanel)) {
         ImGui::End();
         return;

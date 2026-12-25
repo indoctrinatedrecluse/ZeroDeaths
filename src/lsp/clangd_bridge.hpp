@@ -27,6 +27,11 @@ struct ToolchainReport {
     ToolStatus lldbDap;
     ToolStatus jj;
     ToolStatus git;
+    ToolStatus diffmantic;
+    ToolStatus difftastic;
+    ToolStatus astGrep;
+    ToolStatus tracyCapture;
+    ToolStatus semgrep;
 
     std::vector<ToolStatus> all() const;
 };

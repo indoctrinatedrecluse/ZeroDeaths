@@ -236,6 +236,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_phase5_tests tests/phase5_tests.cpp)
   target_link_libraries(zerodeaths_phase5_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_phase5_tests COMMAND zerodeaths_phase5_tests)
+
+  add_executable(zerodeaths_hardening_tests tests/hardening_tests.cpp)
+  target_link_libraries(zerodeaths_hardening_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_hardening_tests COMMAND zerodeaths_hardening_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

@@ -49,6 +49,19 @@ std::vector<std::filesystem::path> platformExtraSearchDirs() {
     }
     if (const char* localApp = std::getenv("LOCALAPPDATA")) {
         dirs.push_back(std::filesystem::path(localApp) / "Microsoft" / "WinGet" / "Links");
+        const auto wingetPkgs = std::filesystem::path(localApp) / "Microsoft" / "WinGet" / "Packages";
+        std::error_code ec;
+        if (std::filesystem::is_directory(wingetPkgs, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(wingetPkgs, ec)) {
+                if (entry.is_directory()) {
+                    dirs.push_back(entry.path());
+                }
+            }
+        }
+    }
+    if (const char* userProfile = std::getenv("USERPROFILE")) {
+        dirs.push_back(std::filesystem::path(userProfile) / ".local" / "bin");
+        dirs.push_back(std::filesystem::path(userProfile) / ".cargo" / "bin");
     }
 #else
     dirs.emplace_back("/usr/bin");
@@ -75,7 +88,8 @@ ToolStatus probe(const std::string& id,
 } // namespace
 
 std::vector<ToolStatus> ToolchainReport::all() const {
-    return {cmake, ninja, ctest, clangd, clangFormat, clangTidy, lldbDap, jj, git};
+    return {cmake, ninja, ctest, clangd, clangFormat, clangTidy, lldbDap,
+            jj, git, diffmantic, difftastic, astGrep, tracyCapture, semgrep};
 }
 
 std::optional<std::filesystem::path> findExecutable(const std::string& executableName,
@@ -115,6 +129,11 @@ ToolchainReport discoverToolchain() {
     r.lldbDap = probe("lldb-dap", "lldb-dap", "lldb-dap", extra);
     r.jj = probe("jj", "Jujutsu (jj)", "jj", extra);
     r.git = probe("git", "Git", "git", extra);
+    r.diffmantic = probe("diffm", "diffmantic (AST diff)", "diffm", extra);
+    r.difftastic = probe("difft", "difftastic", "difft", extra);
+    r.astGrep = probe("sg", "ast-grep (sg)", "sg", extra);
+    r.tracyCapture = probe("tracy-capture", "Tracy Capture", "tracy-capture", extra);
+    r.semgrep = probe("semgrep", "Semgrep", "semgrep", extra);
     return r;
 }
 

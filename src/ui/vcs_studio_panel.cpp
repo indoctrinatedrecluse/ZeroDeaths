@@ -91,6 +91,8 @@ void VcsStudioPanel::render() {
 }
 
 void VcsStudioPanel::renderStudioWindow() {
+    ImGui::SetNextWindowPos(ImVec2(32.0f, 84.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Workspace Studio (jj + Git)", &showStudio)) {
         ImGui::End();
         return;
@@ -127,6 +129,12 @@ void VcsStudioPanel::renderStudioWindow() {
                 ImGui::SameLine();
                 if (ImGui::SmallButton(("Diff##" + st.path).c_str())) {
                     openDiffForFile(st.path);
+                }
+                if (onOpenFile_) {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(("Edit##" + st.path).c_str())) {
+                        onOpenFile_(vcs_.root() / st.path, 1, 1);
+                    }
                 }
             }
             ImGui::EndTabItem();
@@ -204,6 +212,8 @@ void VcsStudioPanel::renderStudioWindow() {
 }
 
 void VcsStudioPanel::renderDiffWindow() {
+    ImGui::SetNextWindowPos(ImVec2(604.0f, 84.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Diff & Merge Viewer", &showDiffViewer)) {
         ImGui::End();
         return;

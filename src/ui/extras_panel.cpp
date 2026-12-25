@@ -21,6 +21,8 @@ void ExtrasPanel::render() {
     if (!showPanel) {
         return;
     }
+    ImGui::SetNextWindowPos(ImVec2(108.0f, 120.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 440.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Extensions, Docs & Extras", &showPanel)) {
         ImGui::End();
         return;

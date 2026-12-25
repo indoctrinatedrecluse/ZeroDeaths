@@ -362,11 +362,13 @@ Before pinning dependencies in Phase 0:
 - [x] Defaulted `-DZD_ENABLE_TERMINAL=OFF` in [CMakeLists.txt](CMakeLists.txt) and [CMakePresets.json](CMakePresets.json) so ZeroDeaths ships under pure **Apache-2.0** without Ned's nested `ImGui-Terminal` (`1a6733b`, **BUSL-1.1** non-commercial until 2030-04-27). Replaced by our native ConPTY/PTY session manager in Phase 1.
 - [ ] Install/configure optional external toolchains not yet on `PATH`: LLVM (`clang-cl`, `clangd`, `lldb-dap`) and Jujutsu (`jj`).
 
-### Build Quickstart (Windows x64)
+### Build & Run Quickstart (Windows x64)
 
 ```powershell
 git submodule update --init --recursive --depth 1
-powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
+.\scripts\build.ps1 -Run          # Build Debug and launch Zero Deaths
+.\scripts\build.ps1 -Test -Run    # Build, run all 6 CTest suites, and launch
+.\scripts\build.ps1 -Config release -Run
 ```
 
 ### Phase 1 Status (Complete)

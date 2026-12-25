@@ -394,6 +394,21 @@ bool CMakeProjectProvider::loadFileApiReply(const std::filesystem::path& buildDi
     return true;
 }
 
+std::vector<CompilerDiagnostic> CMakeProjectProvider::diagnostics() const {
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    return diagnostics_;
+}
+
+void CMakeProjectProvider::clearDiagnostics() {
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    diagnostics_.clear();
+}
+
+void CMakeProjectProvider::appendDiagnostic(CompilerDiagnostic diag) {
+    std::lock_guard<std::mutex> lock(diagnosticsMutex_);
+    diagnostics_.push_back(std::move(diag));
+}
+
 zd::core::ProviderResult CMakeProjectProvider::configure(const zd::core::BuildProfile& preset) {
     zd::core::ProviderResult res;
     if (root_.empty()) {
@@ -412,7 +427,7 @@ zd::core::ProviderResult CMakeProjectProvider::configure(const zd::core::BuildPr
         return res;
     }
 
-    diagnostics_.clear();
+    clearDiagnostics();
     zd::process::SessionLaunchSpec spec;
     spec.label = "CMake Configure (" + preset.name + ")";
     spec.kind = zd::process::SessionKind::Build;
@@ -427,9 +442,10 @@ zd::core::ProviderResult CMakeProjectProvider::configure(const zd::core::BuildPr
 
     const auto sid = sessions_->start(spec, [this](std::uint64_t, const std::string& line) {
         if (auto d = parseDiagnosticLine(line)) {
-            diagnostics_.push_back(std::move(*d));
+            appendDiagnostic(std::move(*d));
         }
     });
+    lastConfigureSessionId_ = sid;
     res.ok = sid != 0;
     res.message = res.ok ? ("Started configure session #" + std::to_string(sid))
                          : "Failed to start configure session";
@@ -467,7 +483,7 @@ zd::core::ProcessHandle CMakeProjectProvider::build(const zd::core::BuildRequest
     if (!sessions_ || root_.empty()) {
         return {};
     }
-    diagnostics_.clear();
+    clearDiagnostics();
     zd::process::SessionLaunchSpec spec;
     spec.label = "Build (" + req.profile.name + ")";
     spec.kind = zd::process::SessionKind::Build;
@@ -492,9 +508,10 @@ zd::core::ProcessHandle CMakeProjectProvider::build(const zd::core::BuildRequest
     zd::core::ProcessHandle handle;
     handle.sessionId = sessions_->start(spec, [this](std::uint64_t, const std::string& line) {
         if (auto d = parseDiagnosticLine(line)) {
-            diagnostics_.push_back(std::move(*d));
+            appendDiagnostic(std::move(*d));
         }
     });
+    lastBuildSessionId_ = handle.sessionId;
     return handle;
 }
 

@@ -7,6 +7,7 @@
 #include "process/session_manager.hpp"
 
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -55,8 +56,12 @@ class CMakeProjectProvider final : public zd::core::ProjectProvider {
     const std::filesystem::path& root() const { return root_; }
     const std::vector<CMakePresetInfo>& presets() const { return presets_; }
     const std::filesystem::path& activeBuildDir() const { return activeBuildDir_; }
-    const std::vector<CompilerDiagnostic>& diagnostics() const { return diagnostics_; }
-    void clearDiagnostics() { diagnostics_.clear(); }
+    /// Thread-safe snapshot of parsed compiler/linker diagnostics.
+    std::vector<CompilerDiagnostic> diagnostics() const;
+    void clearDiagnostics();
+    void appendDiagnostic(CompilerDiagnostic diag);
+    std::uint64_t lastConfigureSessionId() const { return lastConfigureSessionId_; }
+    std::uint64_t lastBuildSessionId() const { return lastBuildSessionId_; }
 
     /// Writes CMake File API v1 query files into `<buildDir>/.cmake/api/v1/query/client-zerodeaths/`.
     static bool writeFileApiQuery(const std::filesystem::path& buildDir, std::string& errorOut);
@@ -81,7 +86,10 @@ class CMakeProjectProvider final : public zd::core::ProjectProvider {
     std::vector<CMakePresetInfo> presets_;
     std::vector<zd::core::BuildTarget> targets_;
     std::unordered_map<std::string, std::vector<std::filesystem::path>> sourcesByTarget_;
+    mutable std::mutex diagnosticsMutex_;
     std::vector<CompilerDiagnostic> diagnostics_;
+    std::uint64_t lastConfigureSessionId_ = 0;
+    std::uint64_t lastBuildSessionId_ = 0;
 };
 
 } // namespace zd::build

@@ -21,6 +21,7 @@ namespace zd::ui {
 class VcsStudioPanel {
   public:
     using WorkspaceOpenCallback = std::function<void(const std::filesystem::path& path)>;
+    using OpenFileCallback = std::function<void(const std::filesystem::path& file, int line1, int col1)>;
 
     VcsStudioPanel(zd::vcs::WorkspaceManager& vcs,
                    zd::preservation::PreservationService& preservation);
@@ -28,6 +29,7 @@ class VcsStudioPanel {
     void setWorkspaceRoot(const std::filesystem::path& root);
     void setDiffTools(std::filesystem::path diffmanticExe, std::filesystem::path difftasticExe);
     void setOnOpenWorkspace(WorkspaceOpenCallback cb) { onOpenWorkspace_ = std::move(cb); }
+    void setOnOpenFile(OpenFileCallback cb) { onOpenFile_ = std::move(cb); }
     void refresh();
     void render();
 
@@ -42,6 +44,7 @@ class VcsStudioPanel {
     zd::vcs::WorkspaceManager& vcs_;
     zd::preservation::PreservationService& preservation_;
     WorkspaceOpenCallback onOpenWorkspace_;
+    OpenFileCallback onOpenFile_;
 
     std::filesystem::path diffmanticExe_;
     std::filesystem::path difftasticExe_;

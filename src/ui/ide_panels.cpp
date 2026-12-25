@@ -48,39 +48,84 @@ IdePanels::IdePanels(Workbench& workbench,
       astGrep_(astGrep),
       qualityPanel_(astGrep, scip, preservation, sessions),
       aiPanel_(aiRouter, mcp, acp, vcs),
-      extrasPanel_(plugins) {
+      extrasPanel_(plugins),
+      plugins_(plugins) {
     vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
         setWorkspaceRoot(path);
+        plugins_.emitHook({"onProjectOpen", path.string()});
     });
-    qualityPanel_.setOnOpenLocation([this](const std::filesystem::path& file, int line1, int col1) {
-        if (!workbench_.fileExplorer) {
-            return;
-        }
-        std::filesystem::path resolved = file;
-        if (resolved.is_relative() && !workspaceRoot_.empty()) {
-            resolved = (workspaceRoot_ / resolved).lexically_normal();
-        }
-        const int row0 = std::max(0, line1 - 1);
-        const int col0 = std::max(0, col1 - 1);
-        workbench_.fileExplorer->loadFileContent(resolved.string(), [this, row0, col0]() {
-            if (auto* api = workbench_.activeApi()) {
-                api->requestCursorCenter(row0, col0);
-                api->requestFocus();
-            }
-        });
-        statusMessage_ = "Opened " + resolved.filename().string() + ":" + std::to_string(line1);
-    });
+    auto openLoc = [this](const std::filesystem::path& file, int line1, int col1) {
+        openFileAtLocation(file, line1, col1);
+    };
+    vcsPanel_.setOnOpenFile(openLoc);
+    qualityPanel_.setOnOpenLocation(openLoc);
     refreshToolchain();
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
         std::string line = "[DAP event] " + eventName;
         if (body.contains("reason") && body["reason"].is_string()) {
             line += " (" + body["reason"].get<std::string>() + ")";
         }
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
         dapEvents_.push_back(std::move(line));
         if (dapEvents_.size() > 200) {
             dapEvents_.erase(dapEvents_.begin());
         }
     });
+}
+
+void IdePanels::openFileAtLocation(const std::filesystem::path& file, int line1, int col1) {
+    if (!workbench_.fileExplorer || file.empty()) {
+        return;
+    }
+    std::filesystem::path resolved = file;
+    if (resolved.is_relative() && !workspaceRoot_.empty()) {
+        resolved = (workspaceRoot_ / resolved).lexically_normal();
+    }
+    const int row0 = std::max(0, line1 - 1);
+    const int col0 = std::max(0, col1 - 1);
+    workbench_.fileExplorer->loadFileContent(resolved.string(), [this, row0, col0]() {
+        if (auto* api = workbench_.activeApi()) {
+            api->requestCursorCenter(row0, col0);
+            api->requestFocus();
+        }
+    });
+    statusMessage_ = "Opened " + resolved.filename().string() + ":" + std::to_string(line1);
+}
+
+void IdePanels::pollBackgroundState() {
+    // Auto-refresh CMake File API + .clangd when a configure/build session finishes
+    const auto cfgSid = cmake_.lastConfigureSessionId();
+    if (cfgSid != 0 && cfgSid != lastHandledConfigureSid_) {
+        const auto snap = sessions_.snapshot(cfgSid);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledConfigureSid_ = cfgSid;
+            if (snap.exitCode == 0 && !cmake_.activeBuildDir().empty()) {
+                std::string err;
+                cmake_.loadFileApiReply(cmake_.activeBuildDir(), err);
+                if (auto cdb = cmake_.compilationDatabase()) {
+                    std::string msg;
+                    zd::lsp::ensureClangdConfig(workspaceRoot_, cdb->parent_path(), msg);
+                }
+                statusMessage_ = "Configure complete — targets & .clangd refreshed";
+            } else {
+                statusMessage_ = "Configure exited with code " + std::to_string(snap.exitCode);
+            }
+            plugins_.emitHook({"onBuildComplete", "configure:" + std::to_string(snap.exitCode)});
+        }
+    }
+
+    const auto bldSid = cmake_.lastBuildSessionId();
+    if (bldSid != 0 && bldSid != lastHandledBuildSid_) {
+        const auto snap = sessions_.snapshot(bldSid);
+        if (snap.state == zd::process::SessionState::Exited) {
+            lastHandledBuildSid_ = bldSid;
+            statusMessage_ = (snap.exitCode == 0)
+                                 ? "Build succeeded"
+                                 : ("Build failed (exit " + std::to_string(snap.exitCode) + ")");
+            vcsPanel_.refresh();
+            plugins_.emitHook({"onBuildComplete", "build:" + std::to_string(snap.exitCode)});
+        }
+    }
 }
 
 void IdePanels::refreshToolchain() {
@@ -93,16 +138,15 @@ void IdePanels::refreshToolchain() {
     const std::string gitExe = toolchain_.git.found ? toolchain_.git.path.string() : "git";
     vcs_.setTools(jjExe, gitExe, toolchain_.jj.found, toolchain_.git.found);
 
-    std::filesystem::path diffmanticExe;
-    if (auto p = zd::lsp::findExecutable("diffm")) diffmanticExe = *p;
-    else if (auto p2 = zd::lsp::findExecutable("diffmantic")) diffmanticExe = *p2;
-    std::filesystem::path difftasticExe;
-    if (auto p = zd::lsp::findExecutable("difft")) difftasticExe = *p;
-    vcsPanel_.setDiffTools(diffmanticExe, difftasticExe);
-
-    if (auto p = zd::lsp::findExecutable("ast-grep")) astGrep_.setExecutable(*p);
-    else if (auto p2 = zd::lsp::findExecutable("sg")) astGrep_.setExecutable(*p2);
-    if (auto p = zd::lsp::findExecutable("tracy-capture")) qualityPanel_.setTracyCaptureExe(*p);
+    vcsPanel_.setDiffTools(
+        toolchain_.diffmantic.found ? toolchain_.diffmantic.path : std::filesystem::path{},
+        toolchain_.difftastic.found ? toolchain_.difftastic.path : std::filesystem::path{});
+    if (toolchain_.astGrep.found) {
+        astGrep_.setExecutable(toolchain_.astGrep.path);
+    }
+    if (toolchain_.tracyCapture.found) {
+        qualityPanel_.setTracyCaptureExe(toolchain_.tracyCapture.path);
+    }
 }
 
 void IdePanels::setWorkspaceRoot(const std::filesystem::path& root) {
@@ -221,6 +265,8 @@ void IdePanels::renderAboutModal() {
 }
 
 void IdePanels::renderBuildPanel() {
+    ImGui::SetNextWindowPos(ImVec2(24.0f, 76.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Build & Targets", &showBuild)) {
         ImGui::End();
         return;
@@ -302,6 +348,8 @@ void IdePanels::renderBuildPanel() {
 }
 
 void IdePanels::renderSessionsPanel() {
+    ImGui::SetNextWindowPos(ImVec2(24.0f, 448.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 300.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Sessions / Output", &showSessions)) {
         ImGui::End();
         return;
@@ -377,6 +425,8 @@ void IdePanels::renderSessionsPanel() {
 }
 
 void IdePanels::renderDiagnosticsPanel() {
+    ImGui::SetNextWindowPos(ImVec2(460.0f, 76.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(640.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Diagnostics & History", &showDiagnostics)) {
         ImGui::End();
         return;
@@ -427,6 +477,8 @@ void IdePanels::renderDiagnosticsPanel() {
 }
 
 void IdePanels::renderDebugPanel() {
+    ImGui::SetNextWindowPos(ImVec2(800.0f, 76.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(460.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Debug (lldb-dap)", &showDebug)) {
         ImGui::End();
         return;
@@ -454,7 +506,12 @@ void IdePanels::renderDebugPanel() {
     }
 
     ImGui::Separator();
-    for (const auto& ev : dapEvents_) {
+    std::vector<std::string> evSnapshot;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        evSnapshot = dapEvents_;
+    }
+    for (const auto& ev : evSnapshot) {
         ImGui::TextUnformatted(ev.c_str());
     }
 
@@ -462,6 +519,8 @@ void IdePanels::renderDebugPanel() {
 }
 
 void IdePanels::renderToolchainPanel() {
+    ImGui::SetNextWindowPos(ImVec2(460.0f, 76.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 440.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Toolchain Status", &showToolchain)) {
         ImGui::End();
         return;
