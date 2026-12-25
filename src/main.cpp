@@ -200,8 +200,14 @@ int main(int argc, char** argv) {
     // Wire Command Palette commands directly into the consolidated shell
     plugins.registerCommand({"zd.build.configure", "CMake: Configure Project", "Build", [&]() { shell.triggerConfigure(); return true; }});
     plugins.registerCommand({"zd.build.build", "CMake: Build", "Build", [&]() { shell.triggerBuild(); return true; }});
+    plugins.registerCommand({"zd.build.run_and_build", "CMake: Build & Run", "Build", [&]() { shell.triggerBuildAndRun(); return true; }});
     plugins.registerCommand({"zd.build.test", "CTest: Run Tests", "Build", [&]() { shell.triggerTest(); return true; }});
-    plugins.registerCommand({"zd.build.run", "Run Executable Target", "Build", [&]() { shell.triggerRunSelectedTarget(); return true; }});
+    plugins.registerCommand({"zd.build.run", "Run Without Debugging", "Build", [&]() { shell.triggerRunSelectedTarget(); return true; }});
+    plugins.registerCommand({"zd.debug.with_bp", "Debug: Start (With Breakpoints)", "Debug", [&]() { shell.triggerStartDebugging(true); return true; }});
+    plugins.registerCommand({"zd.debug.no_bp", "Debug: Start (No Breakpoints)", "Debug", [&]() { shell.triggerStartDebugging(false); return true; }});
+    plugins.registerCommand({"zd.debug.stop", "Debug: Stop", "Debug", [&]() { shell.triggerStopDebugging(); return true; }});
+    plugins.registerCommand({"zd.debug.add_bp", "Debug: Add Breakpoint at Caret", "Debug", [&]() { shell.addBreakpointAtCaret(); return true; }});
+    plugins.registerCommand({"zd.view.debug_console", "View: Debug Console & Watch", "Debug", [&]() { shell.openBottomTab(zd::ui::BottomTab::DebugConsole); return true; }});
     plugins.registerCommand({"zd.term.new", "Terminal: New Shell Session", "Terminal", [&]() { shell.launchNewShell(); return true; }});
     plugins.registerCommand({"zd.view.explorer", "View: Explorer", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Explorer); return true; }});
     plugins.registerCommand({"zd.view.build", "View: Build & Targets", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Build); return true; }});

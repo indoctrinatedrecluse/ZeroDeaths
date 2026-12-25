@@ -84,10 +84,41 @@ IdeShell::IdeShell(Workbench& workbench,
         if (body.contains("reason") && body["reason"].is_string()) {
             line += " (" + body["reason"].get<std::string>() + ")";
         }
-        std::lock_guard<std::mutex> lock(dapEventsMutex_);
-        dapEvents_.push_back(std::move(line));
-        if (dapEvents_.size() > 200) {
-            dapEvents_.erase(dapEvents_.begin());
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            dapEvents_.push_back(line);
+            if (dapEvents_.size() > 200) dapEvents_.erase(dapEvents_.begin());
+
+            if (eventName == "output" && body.contains("output") && body["output"].is_string()) {
+                debugConsoleLines_.push_back(body["output"].get<std::string>());
+                if (debugConsoleLines_.size() > 500) debugConsoleLines_.erase(debugConsoleLines_.begin());
+            }
+        }
+
+        if (eventName == "initialized") {
+            if (debugUseBreakpoints_) {
+                syncAllBreakpoints();
+            }
+            dap_.configurationDone();
+        } else if (eventName == "stopped") {
+            const std::int64_t tid = body.value("threadId", static_cast<std::int64_t>(0));
+            {
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                debugPaused_ = true;
+                activeThreadId_ = tid;
+            }
+            refreshDebugStoppedState(tid);
+        } else if (eventName == "continued") {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            debugPaused_ = false;
+        } else if (eventName == "terminated" || eventName == "exited") {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            debugPaused_ = false;
+            debugThreads_.clear();
+            debugFrames_.clear();
+            debugScopes_.clear();
+            debugVariables_.clear();
+            statusMessage_ = "Debug session ended";
         }
     });
 }
@@ -178,7 +209,12 @@ void IdeShell::pollBackgroundState() {
             lastHandledBuildSid_ = bldSid;
             if (snap.exitCode == 0) {
                 statusMessage_ = "Build succeeded";
+                if (pendingRunAfterBuild_) {
+                    pendingRunAfterBuild_ = false;
+                    triggerRunSelectedTarget();
+                }
             } else {
+                pendingRunAfterBuild_ = false;
                 statusMessage_ = "Build failed (exit " + std::to_string(snap.exitCode) + ")";
                 openBottomTab(BottomTab::Problems);
             }
@@ -248,6 +284,11 @@ void IdeShell::triggerBuild() {
     openBottomTab(BottomTab::Terminal);
 }
 
+void IdeShell::triggerBuildAndRun() {
+    pendingRunAfterBuild_ = true;
+    triggerBuild();
+}
+
 void IdeShell::triggerTest() {
     const auto& presets = cmake_.presets();
     zd::core::TestRequest req;
@@ -261,21 +302,219 @@ void IdeShell::triggerTest() {
     openBottomTab(BottomTab::Terminal);
 }
 
-void IdeShell::triggerRunSelectedTarget() {
-    const auto targets = cmake_.targets();
-    for (const auto& t : targets) {
-        if (t.type == "EXECUTABLE" && t.artifactPath) {
-            zd::core::RunRequest req;
-            req.target = t;
-            req.workingDirectory = workspaceRoot_;
-            auto h = cmake_.run(req);
-            selectedSessionId_ = h.sessionId;
-            statusMessage_ = "Running " + t.name;
-            openBottomTab(BottomTab::Terminal);
-            return;
+std::vector<zd::core::BuildTarget> IdeShell::executableTargets() const {
+    std::vector<zd::core::BuildTarget> out;
+    for (const auto& t : cmake_.targets()) {
+        if (t.type == "EXECUTABLE") {
+            out.push_back(t);
         }
     }
-    statusMessage_ = "No executable target discovered — run Configure first";
+    return out;
+}
+
+int IdeShell::activeExecutableTargetIndex() const {
+    const auto all = cmake_.targets();
+    if (selectedTargetIndex_ >= 0 && selectedTargetIndex_ < static_cast<int>(all.size()) &&
+        all[selectedTargetIndex_].type == "EXECUTABLE") {
+        const auto& targetId = all[selectedTargetIndex_].id;
+        const auto exes = executableTargets();
+        for (int i = 0; i < static_cast<int>(exes.size()); ++i) {
+            if (exes[i].id == targetId) return i;
+        }
+    }
+    return 0;
+}
+
+void IdeShell::triggerRunSelectedTarget() {
+    const auto exes = executableTargets();
+    if (exes.empty()) {
+        statusMessage_ = "No executable target discovered — run Configure first";
+        return;
+    }
+    const int idx = std::clamp(activeExecutableTargetIndex(), 0, static_cast<int>(exes.size()) - 1);
+    const auto& t = exes[idx];
+    if (!t.artifactPath) {
+        statusMessage_ = "Target '" + t.name + "' has no artifact path — build first";
+        return;
+    }
+    zd::core::RunRequest req;
+    req.target = t;
+    req.workingDirectory = workspaceRoot_;
+    auto h = cmake_.run(req);
+    selectedSessionId_ = h.sessionId;
+    statusMessage_ = "Running " + t.name + " (no debugger)";
+    openBottomTab(BottomTab::Terminal);
+}
+
+void IdeShell::addBreakpointAtCaret() {
+    auto* api = workbench_.activeApi();
+    if (!api || !api->hasPath()) {
+        statusMessage_ = "No active file open for breakpoint";
+        return;
+    }
+    int row0 = 0, col0 = 0;
+    api->getCaret(row0, col0);
+    zd::debug::Breakpoint bp;
+    bp.file = api->path();
+    bp.line = row0 + 1;
+    bp.enabled = true;
+    breakpoints_.push_back(bp);
+    if (dap_.isRunning() && debugUseBreakpoints_) {
+        syncAllBreakpoints();
+    }
+    statusMessage_ = "Breakpoint added at " + std::filesystem::path(bp.file).filename().string() +
+                     ":" + std::to_string(bp.line);
+}
+
+void IdeShell::syncAllBreakpoints() {
+    if (!dap_.isRunning()) {
+        return;
+    }
+    std::unordered_map<std::string, std::vector<zd::debug::Breakpoint>> byFile;
+    for (const auto& bp : breakpoints_) {
+        byFile[bp.file].push_back(bp);
+    }
+    for (const auto& [file, list] : byFile) {
+        dap_.setBreakpoints(file, list);
+    }
+}
+
+void IdeShell::refreshDebugStoppedState(std::int64_t threadId) {
+    dap_.requestThreads([this, threadId](bool ok, const nlohmann::json& resp) {
+        if (!ok) return;
+        auto threads = zd::debug::DapClient::parseThreadsResponse(resp);
+        std::int64_t chosenTid = threadId;
+        if (chosenTid == 0 && !threads.empty()) {
+            chosenTid = threads.front().id;
+        }
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            debugThreads_ = std::move(threads);
+            activeThreadId_ = chosenTid;
+        }
+        if (chosenTid != 0) {
+            dap_.requestStackTrace(chosenTid, [this](bool stOk, const nlohmann::json& stResp) {
+                if (!stOk) return;
+                auto frames = zd::debug::DapClient::parseStackTraceResponse(stResp);
+                std::int64_t topFrameId = 0;
+                if (!frames.empty()) {
+                    topFrameId = frames.front().id;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                    debugFrames_ = std::move(frames);
+                    activeFrameId_ = topFrameId;
+                }
+                if (topFrameId != 0) {
+                    refreshScopesAndWatches(topFrameId);
+                }
+            });
+        }
+    });
+}
+
+void IdeShell::refreshScopesAndWatches(std::int64_t frameId) {
+    dap_.requestScopes(frameId, [this](bool ok, const nlohmann::json& resp) {
+        if (!ok) return;
+        auto scopes = zd::debug::DapClient::parseScopesResponse(resp);
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            debugScopes_ = scopes;
+        }
+        for (const auto& sc : scopes) {
+            if (sc.variablesReference > 0 && !sc.expensive) {
+                const auto ref = sc.variablesReference;
+                dap_.requestVariables(ref, [this, ref](bool vok, const nlohmann::json& vresp) {
+                    if (!vok) return;
+                    auto vars = zd::debug::DapClient::parseVariablesResponse(vresp);
+                    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                    debugVariables_[ref] = std::move(vars);
+                });
+            }
+        }
+    });
+
+    std::vector<std::string> exprs;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        exprs = watchExpressions_;
+        watchResults_.resize(exprs.size());
+    }
+    for (std::size_t i = 0; i < exprs.size(); ++i) {
+        const std::string expr = exprs[i];
+        dap_.evaluateExpression(expr, frameId, "watch", [this, i, expr](bool ok, const nlohmann::json& resp) {
+            auto entry = zd::debug::DapClient::parseEvaluateResponse(expr, ok, resp);
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            if (i < watchResults_.size()) {
+                watchResults_[i] = std::move(entry);
+            }
+        });
+    }
+}
+
+void IdeShell::triggerStartDebugging(bool useBreakpoints) {
+    if (!toolchain_.lldbDap.found) {
+        statusMessage_ = "lldb-dap not found — install LLVM";
+        activeSidebar_ = SidebarView::Debug;
+        sidebarOpen_ = true;
+        return;
+    }
+    const auto exes = executableTargets();
+    if (exes.empty()) {
+        statusMessage_ = "No executable target — run Configure first";
+        return;
+    }
+    const int idx = std::clamp(activeExecutableTargetIndex(), 0, static_cast<int>(exes.size()) - 1);
+    const auto& target = exes[idx];
+    if (!target.artifactPath) {
+        statusMessage_ = "Target '" + target.name + "' has no artifact path — build first";
+        return;
+    }
+
+    debugUseBreakpoints_ = useBreakpoints;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        debugPaused_ = false;
+        debugThreads_.clear();
+        debugFrames_.clear();
+        debugScopes_.clear();
+        debugVariables_.clear();
+        debugConsoleLines_.clear();
+        debugConsoleLines_.push_back(
+            std::string("[Zero Deaths] Launching ") + target.name +
+            (useBreakpoints ? " (with breakpoints)" : " (no breakpoints)"));
+    }
+
+    if (!dap_.launchAdapter(toolchain_.lldbDap.path.string(), {}, workspaceRoot_)) {
+        statusMessage_ = dap_.lastError();
+        return;
+    }
+
+    const auto programPath = *target.artifactPath;
+    const auto cwd = workspaceRoot_;
+    const bool stopOnEntry = debugStopOnEntry_;
+    dap_.initialize("zerodeaths", [this, programPath, cwd, stopOnEntry](bool, const nlohmann::json&) {
+        dap_.launchProgram(programPath, {}, cwd, stopOnEntry);
+    });
+
+    activeSidebar_ = SidebarView::Debug;
+    sidebarOpen_ = true;
+    openBottomTab(BottomTab::DebugConsole);
+    statusMessage_ = "Debugging " + target.name + (useBreakpoints ? " [BP]" : " [No BP]");
+}
+
+void IdeShell::triggerStopDebugging() {
+    if (dap_.isRunning()) {
+        dap_.disconnect(true);
+        dap_.stopAdapter();
+    }
+    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+    debugPaused_ = false;
+    debugThreads_.clear();
+    debugFrames_.clear();
+    debugScopes_.clear();
+    debugVariables_.clear();
+    statusMessage_ = "Debug stopped";
 }
 
 void IdeShell::launchNewShell() {
@@ -493,7 +732,14 @@ void IdeShell::renderTitleBar() {
         if (ImGui::BeginPopup("##m_build")) {
             if (ImGui::MenuItem("Configure (CMake)")) triggerConfigure();
             if (ImGui::MenuItem("Build")) triggerBuild();
-            if (ImGui::MenuItem("Run Executable")) triggerRunSelectedTarget();
+            if (ImGui::MenuItem("Build & Run Selected Target")) triggerBuildAndRun();
+            if (ImGui::MenuItem("Run Without Debugging")) triggerRunSelectedTarget();
+            ImGui::Separator();
+            if (ImGui::MenuItem("Debug (With Breakpoints)")) triggerStartDebugging(true);
+            if (ImGui::MenuItem("Debug (No Breakpoints)")) triggerStartDebugging(false);
+            if (ImGui::MenuItem("Add Breakpoint at Caret")) addBreakpointAtCaret();
+            if (ImGui::MenuItem("Stop Debugging")) triggerStopDebugging();
+            ImGui::Separator();
             if (ImGui::MenuItem("Run CTest")) triggerTest();
             ImGui::EndPopup();
         }
@@ -549,15 +795,18 @@ void IdeShell::renderTitleBar() {
             if (tbIcon("##qb_bld", "Build", [&](ImVec2 c, bool hov) {
                     icons::drawBuild(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
                 })) triggerBuild();
-            if (tbIcon("##qb_run", "Run Executable", [&](ImVec2 c, bool hov) {
+            if (tbIcon("##qb_run", "Run Without Debugging (Selected Target)", [&](ImVec2 c, bool hov) {
                     icons::drawPlay(dl, c, 14.0f, hov ? kCrimsonHot : kCrimson);
                 })) triggerRunSelectedTarget();
             if (tbIcon("##qb_tst", "Run Tests (CTest)", [&](ImVec2 c, bool hov) {
                     icons::drawTestFlask(dl, c, 15.0f, hov ? kOkGreen : kAsh, 1.5f);
                 })) triggerTest();
-            if (tbIcon("##qb_dbg", "Debug (lldb-dap)", [&](ImVec2 c, bool hov) {
-                    icons::drawDebug(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
-                })) { activeSidebar_ = SidebarView::Debug; sidebarOpen_ = true; }
+            if (tbIcon("##qb_dbg", "Debug With Breakpoints (lldb-dap)", [&](ImVec2 c, bool hov) {
+                    icons::drawDebug(dl, c, 15.0f, hov ? kCrimsonHot : (dap_.isRunning() ? kOkGreen : kBone), 1.5f);
+                })) {
+                if (dap_.isRunning()) { activeSidebar_ = SidebarView::Debug; sidebarOpen_ = true; openBottomTab(BottomTab::DebugConsole); }
+                else triggerStartDebugging(true);
+            }
         }
 
         // Right-side layout toggles (Sidebar, NEW Terminal >_, Settings)
@@ -820,7 +1069,12 @@ void IdeShell::renderSidebarBuild() {
     if (ImGui::Button("Build")) triggerBuild();
     ImGui::SameLine();
     if (ImGui::Button("Test")) triggerTest();
-    if (ImGui::Button("Run Executable")) triggerRunSelectedTarget();
+    if (ImGui::Button("Build & Run")) triggerBuildAndRun();
+    ImGui::SameLine();
+    if (ImGui::Button("Run")) triggerRunSelectedTarget();
+    if (ImGui::Button("Debug (BP)")) triggerStartDebugging(true);
+    ImGui::SameLine();
+    if (ImGui::Button("Debug (No BP)")) triggerStartDebugging(false);
 
     ImGui::Separator();
     const auto targets = cmake_.targets();
@@ -929,28 +1183,133 @@ void IdeShell::renderSidebarIntel() {
 void IdeShell::renderSidebarDebug() {
     ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "DEBUG (lldb-dap)");
     ImGui::Separator();
+
+    // Executable target selector
+    const auto exes = executableTargets();
+    if (!exes.empty()) {
+        const int curExe = std::clamp(activeExecutableTargetIndex(), 0, static_cast<int>(exes.size()) - 1);
+        if (ImGui::BeginCombo("Target", exes[curExe].name.c_str())) {
+            const auto all = cmake_.targets();
+            for (const auto& exe : exes) {
+                if (ImGui::Selectable(exe.name.c_str(), exe.id == exes[curExe].id)) {
+                    for (int i = 0; i < static_cast<int>(all.size()); ++i) {
+                        if (all[i].id == exe.id) { selectedTargetIndex_ = i; break; }
+                    }
+                }
+            }
+            ImGui::EndCombo();
+        }
+    } else {
+        ImGui::TextDisabled("No executable targets — run Configure.");
+    }
+
+    ImGui::Checkbox("Stop on Entry", &debugStopOnEntry_);
     if (!toolchain_.lldbDap.found) {
         ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.25f, 1.0f), "lldb-dap not found.");
     } else if (!dap_.isRunning()) {
-        if (ImGui::Button("Start lldb-dap")) {
-            if (dap_.launchAdapter(toolchain_.lldbDap.path.string())) {
-                dap_.initialize();
-                statusMessage_ = "lldb-dap started";
-            } else {
-                statusMessage_ = dap_.lastError();
-            }
+        if (ImGui::Button("Debug (BP)")) triggerStartDebugging(true);
+        ImGui::SameLine();
+        if (ImGui::Button("Debug (No BP)")) triggerStartDebugging(false);
+        ImGui::SameLine();
+        if (ImGui::Button("Run")) triggerRunSelectedTarget();
+    } else {
+        std::int64_t tid = 0;
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            tid = activeThreadId_;
         }
-    } else if (ImGui::Button("Disconnect")) {
-        dap_.disconnect(true);
-        dap_.stopAdapter();
+        if (ImGui::SmallButton("Cont")) dap_.continueExecution(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Pause")) dap_.pause(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Over")) dap_.stepOver(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Into")) dap_.stepInto(tid);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Out")) dap_.stepOut(tid);
+        if (ImGui::SmallButton("Stop")) triggerStopDebugging();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Restart")) {
+            const bool bp = debugUseBreakpoints_;
+            triggerStopDebugging();
+            triggerStartDebugging(bp);
+        }
     }
+
+    // Breakpoints section
     ImGui::Separator();
-    std::vector<std::string> evSnap;
+    if (ImGui::CollapsingHeader("Breakpoints", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::SmallButton("+ At Caret")) addBreakpointAtCaret();
+        ImGui::InputText("File", bpFileBuf_, sizeof(bpFileBuf_));
+        ImGui::InputInt("Line", &bpLineInput_);
+        if (bpLineInput_ < 1) bpLineInput_ = 1;
+        ImGui::InputText("Cond", bpCondBuf_, sizeof(bpCondBuf_));
+        if (ImGui::SmallButton("+ Add BP") && bpFileBuf_[0] != '\0') {
+            breakpoints_.push_back({bpFileBuf_, bpLineInput_, true, false, bpCondBuf_});
+            if (dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+            bpCondBuf_[0] = '\0';
+        }
+        int removeIdx = -1;
+        bool changed = false;
+        for (std::size_t i = 0; i < breakpoints_.size(); ++i) {
+            auto& bp = breakpoints_[i];
+            if (ImGui::Checkbox(("##bpe" + std::to_string(i)).c_str(), &bp.enabled)) changed = true;
+            ImGui::SameLine();
+            const std::string lbl = std::filesystem::path(bp.file).filename().string() + ":" + std::to_string(bp.line);
+            if (ImGui::Selectable((lbl + "##bpj" + std::to_string(i)).c_str(), false, 0, ImVec2(140.0f, 0.0f))) {
+                openFileAtLocation(bp.file, bp.line, 1);
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("x##bpr" + std::to_string(i)).c_str())) removeIdx = static_cast<int>(i);
+        }
+        if (removeIdx >= 0) {
+            breakpoints_.erase(breakpoints_.begin() + removeIdx);
+            changed = true;
+        }
+        if (changed && dap_.isRunning() && debugUseBreakpoints_) syncAllBreakpoints();
+    }
+
+    // Threads & Call Stack
+    std::vector<zd::debug::ThreadInfo> threads;
+    std::vector<zd::debug::StackFrameInfo> frames;
+    std::int64_t curTid = 0, curFid = 0;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
-        evSnap = dapEvents_;
+        threads = debugThreads_;
+        frames = debugFrames_;
+        curTid = activeThreadId_;
+        curFid = activeFrameId_;
     }
-    for (const auto& ev : evSnap) ImGui::TextUnformatted(ev.c_str());
+
+    if (ImGui::CollapsingHeader("Threads & Call Stack", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (!threads.empty()) {
+            for (const auto& t : threads) {
+                if (ImGui::Selectable(("Thread #" + std::to_string(t.id) + " " + t.name).c_str(), t.id == curTid)) {
+                    {
+                        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                        activeThreadId_ = t.id;
+                    }
+                    refreshDebugStoppedState(t.id);
+                }
+            }
+        }
+        for (const auto& f : frames) {
+            const std::string label = f.name + "  (" +
+                                      std::filesystem::path(f.sourcePath).filename().string() +
+                                      ":" + std::to_string(f.line) + ")";
+            if (ImGui::Selectable((label + "##fr" + std::to_string(f.id)).c_str(), f.id == curFid)) {
+                {
+                    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                    activeFrameId_ = f.id;
+                }
+                if (!f.sourcePath.empty() && f.line > 0) {
+                    openFileAtLocation(f.sourcePath, f.line, f.column);
+                }
+                refreshScopesAndWatches(f.id);
+            }
+        }
+        if (frames.empty()) ImGui::TextDisabled("Not paused.");
+    }
 }
 
 void IdeShell::renderSidebarAi() {
@@ -1072,6 +1431,7 @@ void IdeShell::renderBottomDrawer() {
         const std::string probLabel = "Problems (" + std::to_string(diagCount) + ")";
         tabBtn("Terminal / Sessions", BottomTab::Terminal);
         tabBtn(probLabel.c_str(), BottomTab::Problems);
+        tabBtn("Debug & Watch", BottomTab::DebugConsole);
         tabBtn("Diff & Merge", BottomTab::Diff);
         tabBtn("Tests & Sanitizers", BottomTab::Tests);
 
@@ -1082,6 +1442,7 @@ void IdeShell::renderBottomDrawer() {
         switch (activeBottom_) {
         case BottomTab::Terminal: renderBottomTerminal(); break;
         case BottomTab::Problems: renderBottomProblems(); break;
+        case BottomTab::DebugConsole: renderBottomDebugConsole(); break;
         case BottomTab::Diff: renderBottomDiff(); break;
         case BottomTab::Tests: renderBottomTests(); break;
         }
@@ -1223,6 +1584,136 @@ void IdeShell::renderBottomTests() {
                 openFileAtLocation(f.file, f.line, f.column);
             }
         }
+    }
+}
+
+void IdeShell::renderBottomDebugConsole() {
+    std::vector<zd::debug::ScopeInfo> scopes;
+    std::unordered_map<std::int64_t, std::vector<zd::debug::VariableInfo>> vars;
+    std::vector<zd::debug::WatchEntry> watches;
+    std::vector<std::string> consoleLines;
+    std::int64_t frameId = 0;
+    {
+        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+        scopes = debugScopes_;
+        vars = debugVariables_;
+        watches = watchResults_;
+        consoleLines = debugConsoleLines_;
+        frameId = activeFrameId_;
+    }
+
+    if (ImGui::BeginTable("##zd_dbg_split", 3, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+        // Column 1: Locals / Scopes & Variables
+        ImGui::TableNextColumn();
+        ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "VARIABLES / LOCALS");
+        ImGui::Separator();
+        for (const auto& sc : scopes) {
+            if (ImGui::TreeNodeEx(sc.name.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                auto it = vars.find(sc.variablesReference);
+                if (it != vars.end()) {
+                    for (const auto& v : it->second) {
+                        if (v.variablesReference > 0) {
+                            if (ImGui::TreeNode((v.name + " = " + v.value + "##v" + std::to_string(v.variablesReference)).c_str())) {
+                                if (!vars.count(v.variablesReference) && dap_.isRunning()) {
+                                    const auto ref = v.variablesReference;
+                                    dap_.requestVariables(ref, [this, ref](bool ok, const nlohmann::json& resp) {
+                                        if (!ok) return;
+                                        auto children = zd::debug::DapClient::parseVariablesResponse(resp);
+                                        std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                                        debugVariables_[ref] = std::move(children);
+                                    });
+                                } else {
+                                    for (const auto& ch : vars[v.variablesReference]) {
+                                        ImGui::BulletText("%s: %s (%s)", ch.name.c_str(), ch.value.c_str(), ch.type.c_str());
+                                    }
+                                }
+                                ImGui::TreePop();
+                            }
+                        } else {
+                            ImGui::BulletText("%s = %s  [%s]", v.name.c_str(), v.value.c_str(), v.type.c_str());
+                        }
+                    }
+                } else if (sc.variablesReference > 0 && dap_.isRunning()) {
+                    ImGui::TextDisabled("(expand to load)");
+                }
+                ImGui::TreePop();
+            }
+        }
+        if (scopes.empty()) ImGui::TextDisabled("Pause at a breakpoint or step to inspect locals.");
+
+        // Column 2: Watch Expressions
+        ImGui::TableNextColumn();
+        ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "WATCH EXPRESSIONS");
+        ImGui::Separator();
+        ImGui::SetNextItemWidth(-48.0f);
+        if (ImGui::InputText("##zd_watch_in", watchInputBuf_, sizeof(watchInputBuf_),
+                             ImGuiInputTextFlags_EnterReturnsTrue) && watchInputBuf_[0] != '\0') {
+            {
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                watchExpressions_.push_back(watchInputBuf_);
+                watchResults_.push_back({watchInputBuf_, "<pending>", "", false});
+            }
+            watchInputBuf_[0] = '\0';
+            if (dap_.isRunning() && frameId > 0) refreshScopesAndWatches(frameId);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("+ Add") && watchInputBuf_[0] != '\0') {
+            {
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                watchExpressions_.push_back(watchInputBuf_);
+                watchResults_.push_back({watchInputBuf_, "<pending>", "", false});
+            }
+            watchInputBuf_[0] = '\0';
+            if (dap_.isRunning() && frameId > 0) refreshScopesAndWatches(frameId);
+        }
+        int rmWatch = -1;
+        for (std::size_t i = 0; i < watches.size(); ++i) {
+            const auto& w = watches[i];
+            ImVec4 col = w.error ? ImVec4(0.95f, 0.35f, 0.35f, 1.0f) : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
+            ImGui::TextColored(col, "%s = %s", w.expression.c_str(), w.value.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("x##wr" + std::to_string(i)).c_str())) rmWatch = static_cast<int>(i);
+        }
+        if (rmWatch >= 0) {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            if (static_cast<std::size_t>(rmWatch) < watchExpressions_.size())
+                watchExpressions_.erase(watchExpressions_.begin() + rmWatch);
+            if (static_cast<std::size_t>(rmWatch) < watchResults_.size())
+                watchResults_.erase(watchResults_.begin() + rmWatch);
+        }
+
+        // Column 3: Debug Console REPL
+        ImGui::TableNextColumn();
+        ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "DEBUG CONSOLE");
+        ImGui::Separator();
+        if (ImGui::BeginChild("##zd_dbg_con", ImVec2(0, -28.0f), false)) {
+            for (const auto& l : consoleLines) ImGui::TextUnformatted(l.c_str());
+        }
+        ImGui::EndChild();
+        ImGui::SetNextItemWidth(-48.0f);
+        if (ImGui::InputText("##zd_repl", debugReplBuf_, sizeof(debugReplBuf_),
+                             ImGuiInputTextFlags_EnterReturnsTrue) && debugReplBuf_[0] != '\0') {
+            const std::string expr = debugReplBuf_;
+            debugReplBuf_[0] = '\0';
+            if (dap_.isRunning()) {
+                dap_.evaluateExpression(expr, frameId, "repl", [this, expr](bool ok, const nlohmann::json& resp) {
+                    auto res = zd::debug::DapClient::parseEvaluateResponse(expr, ok, resp);
+                    std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                    debugConsoleLines_.push_back("> " + expr + "  =>  " + res.value);
+                });
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Eval") && debugReplBuf_[0] != '\0' && dap_.isRunning()) {
+            const std::string expr = debugReplBuf_;
+            debugReplBuf_[0] = '\0';
+            dap_.evaluateExpression(expr, frameId, "repl", [this, expr](bool ok, const nlohmann::json& resp) {
+                auto res = zd::debug::DapClient::parseEvaluateResponse(expr, ok, resp);
+                std::lock_guard<std::mutex> lock(dapEventsMutex_);
+                debugConsoleLines_.push_back("> " + expr + "  =>  " + res.value);
+            });
+        }
+        ImGui::EndTable();
     }
 }
 

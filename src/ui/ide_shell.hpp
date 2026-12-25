@@ -27,6 +27,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class Workbench;
@@ -48,7 +49,8 @@ enum class BottomTab {
     Terminal,
     Problems,
     Diff,
-    Tests
+    Tests,
+    DebugConsole
 };
 
 struct ShellRect {
@@ -98,9 +100,14 @@ class IdeShell {
     void toggleSidebar() { sidebarOpen_ = !sidebarOpen_; }
     void toggleBottomDrawer() { bottomOpen_ = !bottomOpen_; }
     void triggerBuild();
+    void triggerBuildAndRun();
     void triggerConfigure();
     void triggerTest();
     void triggerRunSelectedTarget();
+    void triggerStartDebugging(bool useBreakpoints);
+    void triggerStopDebugging();
+    void addBreakpointAtCaret();
+    void syncAllBreakpoints();
     void launchNewShell();
     void refreshVcs();
     void openDiffForFile(const std::string& relativePath);
@@ -131,6 +138,11 @@ class IdeShell {
     void renderBottomProblems();
     void renderBottomDiff();
     void renderBottomTests();
+    void renderBottomDebugConsole();
+    void refreshDebugStoppedState(std::int64_t threadId);
+    void refreshScopesAndWatches(std::int64_t frameId);
+    std::vector<zd::core::BuildTarget> executableTargets() const;
+    int activeExecutableTargetIndex() const;
 
     Workbench& workbench_;
     WelcomeScreen& welcome_;
@@ -171,7 +183,31 @@ class IdeShell {
     std::uint64_t selectedSessionId_ = 0;
     std::uint64_t lastHandledConfigureSid_ = 0;
     std::uint64_t lastHandledBuildSid_ = 0;
+    bool pendingRunAfterBuild_ = false;
+    bool debugUseBreakpoints_ = true;
+    bool debugStopOnEntry_ = false;
+    bool debugPaused_ = false;
+    std::int64_t activeThreadId_ = 0;
+    std::int64_t activeFrameId_ = 0;
+    std::string activeLaunchArgs_;
     char sessionInputBuf_[512]{};
+
+    // Debug state (breakpoints, call stack, locals/variables, watch expressions, console)
+    char bpFileBuf_[260]{};
+    int bpLineInput_ = 1;
+    char bpCondBuf_[128]{};
+    char watchInputBuf_[256]{};
+    char debugReplBuf_[512]{};
+    std::vector<zd::debug::Breakpoint> breakpoints_;
+    std::vector<std::string> watchExpressions_;
+    mutable std::mutex dapEventsMutex_;
+    std::vector<std::string> dapEvents_;
+    std::vector<std::string> debugConsoleLines_;
+    std::vector<zd::debug::ThreadInfo> debugThreads_;
+    std::vector<zd::debug::StackFrameInfo> debugFrames_;
+    std::vector<zd::debug::ScopeInfo> debugScopes_;
+    std::unordered_map<std::int64_t, std::vector<zd::debug::VariableInfo>> debugVariables_;
+    std::vector<zd::debug::WatchEntry> watchResults_;
 
     // VCS / Diff state
     std::vector<zd::vcs::WorkspaceInfo> workspaces_;
@@ -213,10 +249,6 @@ class IdeShell {
     char dumpPathBuf_[260]{};
     char semgrepJsonBuf_[1024]{};
     std::vector<zd::extras::SemgrepFinding> semgrepFindings_;
-
-    // Thread-safe DAP events
-    mutable std::mutex dapEventsMutex_;
-    std::vector<std::string> dapEvents_;
 };
 
 } // namespace zd::ui

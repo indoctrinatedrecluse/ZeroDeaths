@@ -244,6 +244,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_hardening_tests tests/hardening_tests.cpp)
   target_link_libraries(zerodeaths_hardening_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_hardening_tests COMMAND zerodeaths_hardening_tests)
+
+  add_executable(zerodeaths_debug_tests tests/debug_tests.cpp)
+  target_link_libraries(zerodeaths_debug_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_debug_tests COMMAND zerodeaths_debug_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

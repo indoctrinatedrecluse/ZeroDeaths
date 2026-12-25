@@ -20,8 +20,14 @@ namespace zd::debug {
 struct Breakpoint {
     std::string file;
     int line = 0; // 1-based
+    bool enabled = true;
     bool verified = false;
     std::string condition;
+};
+
+struct ThreadInfo {
+    std::int64_t id = 0;
+    std::string name;
 };
 
 struct StackFrameInfo {
@@ -30,6 +36,26 @@ struct StackFrameInfo {
     std::string sourcePath;
     int line = 0;
     int column = 0;
+};
+
+struct ScopeInfo {
+    std::string name;
+    std::int64_t variablesReference = 0;
+    bool expensive = false;
+};
+
+struct VariableInfo {
+    std::string name;
+    std::string value;
+    std::string type;
+    std::int64_t variablesReference = 0;
+};
+
+struct WatchEntry {
+    std::string expression;
+    std::string value;
+    std::string type;
+    bool error = false;
 };
 
 /// Minimal Debug Adapter Protocol (DAP) client over stdio (`Content-Length:` framed JSON),
@@ -51,6 +77,19 @@ class DapClient {
     /// Incrementally extracts all complete JSON messages from `buffer`, leaving any partial tail.
     static std::vector<nlohmann::json> decodeFrames(std::string& buffer, std::string* errorOut = nullptr);
 
+    /// Builds `setBreakpoints` arguments containing only enabled breakpoints.
+    static nlohmann::json buildSetBreakpointsArgs(const std::string& file,
+                                                  const std::vector<Breakpoint>& bps);
+
+    /// Typed response parsers for live Threads, Call Stack, Scopes, Variables, and Watch views.
+    static std::vector<ThreadInfo> parseThreadsResponse(const nlohmann::json& response);
+    static std::vector<StackFrameInfo> parseStackTraceResponse(const nlohmann::json& response);
+    static std::vector<ScopeInfo> parseScopesResponse(const nlohmann::json& response);
+    static std::vector<VariableInfo> parseVariablesResponse(const nlohmann::json& response);
+    static WatchEntry parseEvaluateResponse(const std::string& expression,
+                                            bool success,
+                                            const nlohmann::json& response);
+
     void setEventCallback(EventCallback cb);
 
     bool launchAdapter(const std::string& adapterExecutable,
@@ -64,17 +103,29 @@ class DapClient {
                     const nlohmann::json& arguments,
                     ResponseCallback onResponse = {});
 
-    int initialize(const std::string& clientId = "zerodeaths");
+    int initialize(const std::string& clientId = "zerodeaths", ResponseCallback onResponse = {});
     int launchProgram(const std::filesystem::path& program,
                       const std::vector<std::string>& args = {},
-                      const std::filesystem::path& cwd = {});
-    int setBreakpoints(const std::string& file, const std::vector<Breakpoint>& bps);
-    int configurationDone();
+                      const std::filesystem::path& cwd = {},
+                      bool stopOnEntry = false,
+                      ResponseCallback onResponse = {});
+    int setBreakpoints(const std::string& file,
+                       const std::vector<Breakpoint>& bps,
+                       ResponseCallback onResponse = {});
+    int configurationDone(ResponseCallback onResponse = {});
     int continueExecution(std::int64_t threadId = 0);
+    int pause(std::int64_t threadId = 0);
     int stepOver(std::int64_t threadId);
     int stepInto(std::int64_t threadId);
+    int stepOut(std::int64_t threadId);
     int requestThreads(ResponseCallback onResponse);
-    int requestStackTrace(std::int64_t threadId, ResponseCallback onResponse);
+    int requestStackTrace(std::int64_t threadId, ResponseCallback onResponse, int levels = 40);
+    int requestScopes(std::int64_t frameId, ResponseCallback onResponse);
+    int requestVariables(std::int64_t variablesReference, ResponseCallback onResponse);
+    int evaluateExpression(const std::string& expression,
+                           std::int64_t frameId,
+                           const std::string& context,
+                           ResponseCallback onResponse);
     int disconnect(bool terminateDebuggee = true);
 
   private:

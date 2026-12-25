@@ -100,7 +100,7 @@ std::vector<json> DapClient::decodeFrames(std::string& buffer, std::string* erro
 
         const std::size_t bodyStart = headerEnd + 4;
         if (buffer.size() - bodyStart < contentLength) {
-            break; // Wait for more bytes
+            break;
         }
 
         const std::string body = buffer.substr(bodyStart, contentLength);
@@ -113,6 +113,126 @@ std::vector<json> DapClient::decodeFrames(std::string& buffer, std::string* erro
         }
     }
     return messages;
+}
+
+json DapClient::buildSetBreakpointsArgs(const std::string& file, const std::vector<Breakpoint>& bps) {
+    json bpArr = json::array();
+    for (const auto& bp : bps) {
+        if (!bp.enabled) {
+            continue;
+        }
+        json entry = {{"line", bp.line}};
+        if (!bp.condition.empty()) {
+            entry["condition"] = bp.condition;
+        }
+        bpArr.push_back(std::move(entry));
+    }
+    return {
+        {"source", {{"path", file}}},
+        {"breakpoints", std::move(bpArr)},
+    };
+}
+
+std::vector<ThreadInfo> DapClient::parseThreadsResponse(const json& response) {
+    std::vector<ThreadInfo> out;
+    if (!response.is_object() || !response.contains("body") || !response["body"].is_object()) {
+        return out;
+    }
+    const auto& body = response["body"];
+    if (!body.contains("threads") || !body["threads"].is_array()) {
+        return out;
+    }
+    for (const auto& t : body["threads"]) {
+        if (!t.is_object()) continue;
+        ThreadInfo info;
+        info.id = t.value("id", static_cast<std::int64_t>(0));
+        info.name = t.value("name", "Thread " + std::to_string(info.id));
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+std::vector<StackFrameInfo> DapClient::parseStackTraceResponse(const json& response) {
+    std::vector<StackFrameInfo> out;
+    if (!response.is_object() || !response.contains("body") || !response["body"].is_object()) {
+        return out;
+    }
+    const auto& body = response["body"];
+    if (!body.contains("stackFrames") || !body["stackFrames"].is_array()) {
+        return out;
+    }
+    for (const auto& f : body["stackFrames"]) {
+        if (!f.is_object()) continue;
+        StackFrameInfo sf;
+        sf.id = f.value("id", static_cast<std::int64_t>(0));
+        sf.name = f.value("name", std::string{"<frame>"});
+        sf.line = f.value("line", 0);
+        sf.column = f.value("column", 1);
+        if (f.contains("source") && f["source"].is_object()) {
+            sf.sourcePath = f["source"].value("path", f["source"].value("name", std::string{}));
+        }
+        out.push_back(std::move(sf));
+    }
+    return out;
+}
+
+std::vector<ScopeInfo> DapClient::parseScopesResponse(const json& response) {
+    std::vector<ScopeInfo> out;
+    if (!response.is_object() || !response.contains("body") || !response["body"].is_object()) {
+        return out;
+    }
+    const auto& body = response["body"];
+    if (!body.contains("scopes") || !body["scopes"].is_array()) {
+        return out;
+    }
+    for (const auto& s : body["scopes"]) {
+        if (!s.is_object()) continue;
+        ScopeInfo si;
+        si.name = s.value("name", std::string{"Scope"});
+        si.variablesReference = s.value("variablesReference", static_cast<std::int64_t>(0));
+        si.expensive = s.value("expensive", false);
+        out.push_back(std::move(si));
+    }
+    return out;
+}
+
+std::vector<VariableInfo> DapClient::parseVariablesResponse(const json& response) {
+    std::vector<VariableInfo> out;
+    if (!response.is_object() || !response.contains("body") || !response["body"].is_object()) {
+        return out;
+    }
+    const auto& body = response["body"];
+    if (!body.contains("variables") || !body["variables"].is_array()) {
+        return out;
+    }
+    for (const auto& v : body["variables"]) {
+        if (!v.is_object()) continue;
+        VariableInfo vi;
+        vi.name = v.value("name", std::string{});
+        vi.value = v.value("value", std::string{});
+        vi.type = v.value("type", std::string{});
+        vi.variablesReference = v.value("variablesReference", static_cast<std::int64_t>(0));
+        out.push_back(std::move(vi));
+    }
+    return out;
+}
+
+WatchEntry DapClient::parseEvaluateResponse(const std::string& expression,
+                                            bool success,
+                                            const json& response) {
+    WatchEntry entry;
+    entry.expression = expression;
+    if (!success) {
+        entry.error = true;
+        entry.value = response.value("message", std::string{"<error>"});
+        return entry;
+    }
+    if (response.is_object() && response.contains("body") && response["body"].is_object()) {
+        const auto& body = response["body"];
+        entry.value = body.value("result", std::string{});
+        entry.type = body.value("type", std::string{});
+    }
+    return entry;
 }
 
 void DapClient::setEventCallback(EventCallback cb) {
@@ -195,7 +315,7 @@ bool DapClient::launchAdapter(const std::string& adapterExecutable,
 }
 
 void DapClient::stopAdapter() {
-    const bool wasRunning = running_.exchange(false);
+    running_.store(false);
 #ifdef _WIN32
     if (processHandle_) {
         TerminateProcess(static_cast<HANDLE>(processHandle_), 0);
@@ -209,12 +329,10 @@ void DapClient::stopAdapter() {
     if (threadHandle_) { CloseHandle(static_cast<HANDLE>(threadHandle_)); threadHandle_ = nullptr; }
     if (processHandle_) { CloseHandle(static_cast<HANDLE>(processHandle_)); processHandle_ = nullptr; }
 #else
-    (void)wasRunning;
     if (readerThread_.joinable()) {
         readerThread_.join();
     }
 #endif
-    (void)wasRunning;
     std::lock_guard<std::mutex> stateLock(stateMutex_);
     pending_.clear();
 }
@@ -302,49 +420,46 @@ int DapClient::sendRequest(const std::string& command,
 #endif
 }
 
-int DapClient::initialize(const std::string& clientId) {
+int DapClient::initialize(const std::string& clientId, ResponseCallback onResponse) {
     return sendRequest("initialize", {
         {"clientID", clientId},
-        {"clientName", "ZeroDeaths"},
+        {"clientName", "Zero Deaths"},
         {"adapterID", "lldb-dap"},
         {"linesStartAt1", true},
         {"columnsStartAt1", true},
         {"pathFormat", "path"},
-    });
+    }, std::move(onResponse));
 }
 
 int DapClient::launchProgram(const std::filesystem::path& program,
                              const std::vector<std::string>& args,
-                             const std::filesystem::path& cwd) {
+                             const std::filesystem::path& cwd,
+                             bool stopOnEntry,
+                             ResponseCallback onResponse) {
     return sendRequest("launch", {
         {"program", program.string()},
         {"args", args},
         {"cwd", cwd.empty() ? program.parent_path().string() : cwd.string()},
-        {"stopOnEntry", false},
-    });
+        {"stopOnEntry", stopOnEntry},
+    }, std::move(onResponse));
 }
 
-int DapClient::setBreakpoints(const std::string& file, const std::vector<Breakpoint>& bps) {
-    json bpArr = json::array();
-    for (const auto& bp : bps) {
-        json entry = {{"line", bp.line}};
-        if (!bp.condition.empty()) {
-            entry["condition"] = bp.condition;
-        }
-        bpArr.push_back(std::move(entry));
-    }
-    return sendRequest("setBreakpoints", {
-        {"source", {{"path", file}}},
-        {"breakpoints", std::move(bpArr)},
-    });
+int DapClient::setBreakpoints(const std::string& file,
+                              const std::vector<Breakpoint>& bps,
+                              ResponseCallback onResponse) {
+    return sendRequest("setBreakpoints", buildSetBreakpointsArgs(file, bps), std::move(onResponse));
 }
 
-int DapClient::configurationDone() {
-    return sendRequest("configurationDone", json::object());
+int DapClient::configurationDone(ResponseCallback onResponse) {
+    return sendRequest("configurationDone", json::object(), std::move(onResponse));
 }
 
 int DapClient::continueExecution(std::int64_t threadId) {
     return sendRequest("continue", {{"threadId", threadId}});
+}
+
+int DapClient::pause(std::int64_t threadId) {
+    return sendRequest("pause", {{"threadId", threadId}});
 }
 
 int DapClient::stepOver(std::int64_t threadId) {
@@ -355,12 +470,35 @@ int DapClient::stepInto(std::int64_t threadId) {
     return sendRequest("stepIn", {{"threadId", threadId}});
 }
 
+int DapClient::stepOut(std::int64_t threadId) {
+    return sendRequest("stepOut", {{"threadId", threadId}});
+}
+
 int DapClient::requestThreads(ResponseCallback onResponse) {
     return sendRequest("threads", json::object(), std::move(onResponse));
 }
 
-int DapClient::requestStackTrace(std::int64_t threadId, ResponseCallback onResponse) {
-    return sendRequest("stackTrace", {{"threadId", threadId}}, std::move(onResponse));
+int DapClient::requestStackTrace(std::int64_t threadId, ResponseCallback onResponse, int levels) {
+    return sendRequest("stackTrace", {{"threadId", threadId}, {"levels", levels}}, std::move(onResponse));
+}
+
+int DapClient::requestScopes(std::int64_t frameId, ResponseCallback onResponse) {
+    return sendRequest("scopes", {{"frameId", frameId}}, std::move(onResponse));
+}
+
+int DapClient::requestVariables(std::int64_t variablesReference, ResponseCallback onResponse) {
+    return sendRequest("variables", {{"variablesReference", variablesReference}}, std::move(onResponse));
+}
+
+int DapClient::evaluateExpression(const std::string& expression,
+                                  std::int64_t frameId,
+                                  const std::string& context,
+                                  ResponseCallback onResponse) {
+    json args = {{"expression", expression}, {"context", context}};
+    if (frameId > 0) {
+        args["frameId"] = frameId;
+    }
+    return sendRequest("evaluate", std::move(args), std::move(onResponse));
 }
 
 int DapClient::disconnect(bool terminateDebuggee) {
