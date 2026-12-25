@@ -25,6 +25,27 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_
   )
 endif()
 
+if(WIN32)
+  set(_zd_pkg_res_name "zd-resolve.exe")
+else()
+  set(_zd_pkg_res_name "zd-resolve")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}")
+  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}"
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}")
+  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}"
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/plugins/"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}/plugins"
+  )
+endif()
+
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/"
   DESTINATION "${CMAKE_INSTALL_BINDIR}/resources/icons"
 )

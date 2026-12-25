@@ -3,6 +3,7 @@
 /dist/
 /out/
 /sidecar/zd-ai/target/
+/sidecar/zd-resolve/target/
 /CMakeBuild/
 vcpkg_installed/
 CMakeUserPresets.json

@@ -243,6 +243,8 @@ int main(int argc, char** argv) {
     plugins.registerCommand({"zd.view.ai", "View: AI Agents (ACP / MCP)", "AI", [&]() { shell.selectSidebar(zd::ui::SidebarView::Ai); return true; }});
     plugins.registerCommand({"zd.view.extras", "View: Docs & Extras", "Extras", [&]() { shell.selectSidebar(zd::ui::SidebarView::Extras); return true; }});
     plugins.registerCommand({"zd.view.toolchain", "View: Toolchain Status", "View", [&]() { shell.selectSidebar(zd::ui::SidebarView::Toolchain); return true; }});
+    plugins.registerCommand({"zd.view.extensions", "View: Foundry & Resolve (Extensions / Conflicts)", "Extensions", [&]() { shell.selectSidebar(zd::ui::SidebarView::Extensions); return true; }});
+    plugins.registerCommand({"zd.view.pulse", "View: Pulse Notifications Center", "View", [&]() { shell.openBottomTab(zd::ui::BottomTab::Notifications); return true; }});
     plugins.registerCommand({"zd.view.problems", "View: Problems", "View", [&]() { shell.openBottomTab(zd::ui::BottomTab::Problems); return true; }});
     plugins.registerCommand({"zd.view.diff", "View: Diff & Merge", "VCS", [&]() { shell.openBottomTab(zd::ui::BottomTab::Diff); return true; }});
     plugins.registerCommand({"zd.view.welcome", "View: Welcome Screen", "View", [&]() { welcome.visible = true; return true; }});

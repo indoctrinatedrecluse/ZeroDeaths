@@ -1,0 +1,14 @@
+# Copyright 2026 ZeroDeaths Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "zd-resolve"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero Deaths conflict resolution & dependency graph sidecar built on petgraph"
+
+[dependencies]
+petgraph = "0.8.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -138,8 +138,10 @@ add_library(zerodeaths_core STATIC
   src/core/ide_state.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
+  src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
+  src/extensions/extension_manager.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
@@ -148,6 +150,8 @@ add_library(zerodeaths_core STATIC
   src/process/ansi_parser.cpp
   src/process/session_manager.cpp
   src/quality/quality_tools.cpp
+  src/resolver/operation_coordinator.cpp
+  src/toolchains/inventory.cpp
   src/vcs/workspace_manager.cpp
 )
 target_include_directories(zerodeaths_core PUBLIC
@@ -247,6 +251,26 @@ elseif(EXISTS "${_zd_ai_sidecar_dbg}")
   )
 endif()
 
+# Optional staging of the Rust petgraph conflict-resolution sidecar (sidecar/zd-resolve)
+if(WIN32)
+  set(_zd_res_bin_name "zd-resolve.exe")
+else()
+  set(_zd_res_bin_name "zd-resolve")
+endif()
+set(_zd_res_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_res_bin_name}")
+set(_zd_res_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_res_bin_name}")
+if(EXISTS "${_zd_res_sidecar_rel}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
+    COMMENT "Staging zd-resolve (release) sidecar next to ZeroDeaths.exe"
+  )
+elseif(EXISTS "${_zd_res_sidecar_dbg}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
+    COMMENT "Staging zd-resolve (debug) sidecar next to ZeroDeaths.exe"
+  )
+endif()
+
 target_link_libraries(ZeroDeaths PRIVATE
   zerodeaths_core
   ned_embed
@@ -294,6 +318,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_bundle_a_tests tests/bundle_a_tests.cpp)
   target_link_libraries(zerodeaths_bundle_a_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_bundle_a_tests COMMAND zerodeaths_bundle_a_tests)
+
+  add_executable(zerodeaths_pulse_foundry_tests tests/pulse_foundry_tests.cpp)
+  target_link_libraries(zerodeaths_pulse_foundry_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_pulse_foundry_tests COMMAND zerodeaths_pulse_foundry_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

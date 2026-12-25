@@ -10,7 +10,9 @@
 #include "build/cmake_project_provider.hpp"
 #include "debug/dap_client.hpp"
 #include "diff/diff_engine.hpp"
+#include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
+#include "extensions/extension_manager.hpp"
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
@@ -18,6 +20,8 @@
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
 #include "quality/quality_tools.hpp"
+#include "resolver/operation_coordinator.hpp"
+#include "toolchains/inventory.hpp"
 #include "ui/welcome_screen.hpp"
 #include "vcs/workspace_manager.hpp"
 
@@ -42,7 +46,8 @@ enum class SidebarView {
     Debug,
     Ai,
     Extras,
-    Toolchain
+    Toolchain,
+    Extensions
 };
 
 enum class BottomTab {
@@ -50,7 +55,8 @@ enum class BottomTab {
     Problems,
     Diff,
     Tests,
-    DebugConsole
+    DebugConsole,
+    Notifications
 };
 
 struct ShellRect {
@@ -161,6 +167,7 @@ class IdeShell {
     void renderSidebarAi();
     void renderSidebarExtras();
     void renderSidebarToolchain();
+    void renderSidebarExtensions();
 
     // Bottom drawer tab renderers
     void renderBottomTerminal();
@@ -168,6 +175,9 @@ class IdeShell {
     void renderBottomDiff();
     void renderBottomTests();
     void renderBottomDebugConsole();
+    void renderBottomNotifications();
+    void runConflictAnalysis();
+    std::filesystem::path findZdResolveSidecar() const;
     void refreshDebugStoppedState(std::int64_t threadId);
     void refreshScopesAndWatches(std::int64_t frameId);
     std::vector<zd::core::BuildTarget> executableTargets() const;
@@ -230,6 +240,16 @@ class IdeShell {
     std::uint64_t lastTestSid_ = 0;
     std::uint64_t lastHandledTestSid_ = 0;
     std::string pendingFormatFile_;
+    int pendingFormatRow_ = 0;
+    int pendingFormatCol_ = 0;
+    char newFileBuf_[128]{};
+    char aiModelOverrideBuf_[128]{};
+    int pulseCategoryFilter_ = -1; // -1 = All
+    zd::events::EventHub pulse_;
+    zd::toolchains::ToolchainInventory toolchainInv_;
+    zd::extensions::ExtensionManager extManager_;
+    zd::extensions::ResolutionPlan lastPlan_;
+    zd::resolver::OperationCoordinator opCoordinator_;
     std::vector<zd::lsp::TidyDiagnostic> tidyDiagnostics_;
     std::vector<zd::quality::TestCaseResult> ctestResults_;
     char commitMsgBuf_[512]{};

@@ -54,6 +54,7 @@ std::string IdeWorkspaceState::toJson(const IdeWorkspaceState& state) {
         }},
         {"ai", {
             {"preferLocal", state.preferLocalAi},
+            {"modelOverride", state.aiModelOverride},
             {"modelRouterJson", state.modelRouterJson},
         }},
         {"preferences", {
@@ -121,6 +122,7 @@ bool IdeWorkspaceState::fromJson(const std::string& jsonText, IdeWorkspaceState&
     if (doc.contains("ai") && doc["ai"].is_object()) {
         const auto& a = doc["ai"];
         out.preferLocalAi = a.value("preferLocal", false);
+        out.aiModelOverride = a.value("modelOverride", std::string{});
         out.modelRouterJson = a.value("modelRouterJson", std::string{});
     }
     if (doc.contains("preferences") && doc["preferences"].is_object()) {

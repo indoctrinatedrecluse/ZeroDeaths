@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -98,6 +99,9 @@ IdeShell::IdeShell(Workbench& workbench,
       acp_(acp),
       plugins_(plugins) {
     refreshToolchain();
+    extManager_.registerBuiltinManifests();
+    toolchainInv_.scan();
+    lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
         std::string line = "[DAP] " + eventName;
         if (body.contains("reason") && body["reason"].is_string()) {
@@ -250,6 +254,23 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
         statusMessage_ = "Workspace: " + root.filename().string();
     }
     loadState();
+    pulse_.loadJournal(root / ".zerodeaths" / "events.jsonl");
+    extManager_.scanExtensionsDir(root / "extensions");
+    extManager_.scanExtensionsDir(root / ".zerodeaths" / "extensions");
+    toolchainInv_.scan();
+    lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
+    {
+        zd::events::PulseEvent ev;
+        ev.source = "ide.workspace";
+        ev.category = zd::events::EventCategory::Activity;
+        ev.severity = zd::events::EventSeverity::Info;
+        ev.code = "WORKSPACE_OPENED";
+        ev.title = "Opened workspace " + root.filename().string();
+        ev.message = root.string();
+        ev.workspace = root.filename().string();
+        ev.dedupKey = "ws.open." + root.filename().string();
+        pulse_.publish(std::move(ev));
+    }
     plugins_.emitHook({"onProjectOpen", root.string()});
 }
 
@@ -276,6 +297,7 @@ void IdeShell::saveState() const {
     st.debugStopOnEntry = debugStopOnEntry_;
     st.formatOnSave = formatOnSave_;
     st.showToasts = showToasts_;
+    st.aiModelOverride = aiModelOverrideBuf_;
     st.breakpoints = breakpoints_;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
@@ -283,6 +305,7 @@ void IdeShell::saveState() const {
     }
     st.modelRouterJson = aiRouter_.toJson();
     zd::core::IdeWorkspaceState::saveToFile(workspaceRoot_ / ".zerodeaths" / "state.json", st);
+    pulse_.saveJournal(workspaceRoot_ / ".zerodeaths" / "events.jsonl");
 }
 
 void IdeShell::loadState() {
@@ -295,10 +318,10 @@ void IdeShell::loadState() {
     bottomOpen_ = st.bottomOpen;
     sidebarW_ = std::clamp(st.sidebarWidth, 180.0f, 640.0f);
     bottomH_ = std::clamp(st.bottomHeight, 120.0f, 520.0f);
-    if (st.activeSidebar >= 0 && st.activeSidebar <= static_cast<int>(SidebarView::Toolchain)) {
+    if (st.activeSidebar >= 0 && st.activeSidebar <= static_cast<int>(SidebarView::Extensions)) {
         activeSidebar_ = static_cast<SidebarView>(st.activeSidebar);
     }
-    if (st.activeBottom >= 0 && st.activeBottom <= static_cast<int>(BottomTab::DebugConsole)) {
+    if (st.activeBottom >= 0 && st.activeBottom <= static_cast<int>(BottomTab::Notifications)) {
         activeBottom_ = static_cast<BottomTab>(st.activeBottom);
     }
     if (!st.activePreset.empty()) {
@@ -324,6 +347,8 @@ void IdeShell::loadState() {
     debugStopOnEntry_ = st.debugStopOnEntry;
     formatOnSave_ = st.formatOnSave;
     showToasts_ = st.showToasts;
+    std::strncpy(aiModelOverrideBuf_, st.aiModelOverride.c_str(), sizeof(aiModelOverrideBuf_) - 1);
+    aiModelOverrideBuf_[sizeof(aiModelOverrideBuf_) - 1] = '\0';
     breakpoints_ = st.breakpoints;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
@@ -486,7 +511,13 @@ void IdeShell::pollBackgroundState() {
                         statusMessage_ = "Formatted " + std::filesystem::path(pendingFormatFile_).filename().string();
                         pushToast(statusMessage_, ToastKind::Success);
                         if (workbench_.fileExplorer) {
-                            workbench_.fileExplorer->loadFileContent(pendingFormatFile_);
+                            const int savedRow = pendingFormatRow_;
+                            const int savedCol = pendingFormatCol_;
+                            workbench_.fileExplorer->loadFileContent(pendingFormatFile_, [this, savedRow, savedCol]() {
+                                if (auto* api = workbench_.activeApi()) {
+                                    api->requestCursorCenter(savedRow, savedCol);
+                                }
+                            });
                         }
                     } else {
                         statusMessage_ = "Format save failed: " + res.error;
@@ -737,6 +768,7 @@ void IdeShell::triggerFormatActiveFile() {
     }
     api->save();
     pendingFormatFile_ = api->path();
+    api->getCaret(pendingFormatRow_, pendingFormatCol_);
     zd::process::SessionLaunchSpec spec;
     spec.label = "clang-format";
     spec.kind = zd::process::SessionKind::Tool;
@@ -1443,6 +1475,11 @@ void IdeShell::renderActivityRail() {
         if (railBtn("##r_tc", y, sidebarOpen_ && activeSidebar_ == SidebarView::Toolchain, "Toolchain Status",
                     [&](ImVec2 c, ImU32 col) { icons::drawWrench(dl, c, 19.0f, col); }))
             selectSidebar(SidebarView::Toolchain);
+        y += 44.0f;
+
+        if (railBtn("##r_ext", y, sidebarOpen_ && activeSidebar_ == SidebarView::Extensions, "Foundry & Resolve (Extensions / Conflicts)",
+                    [&](ImVec2 c, ImU32 col) { icons::drawConfigure(dl, c, 19.0f, lastPlan_.valid ? col : kCrimsonHot, 1.6f); }))
+            selectSidebar(SidebarView::Extensions);
 
         // Pinned bottom icons: Brand-new Terminal prompt icon + Welcome skull
         float by = railH - 96.0f;
@@ -1489,6 +1526,7 @@ void IdeShell::renderSidebarDrawer() {
         case SidebarView::Ai: renderSidebarAi(); break;
         case SidebarView::Extras: renderSidebarExtras(); break;
         case SidebarView::Toolchain: renderSidebarToolchain(); break;
+        case SidebarView::Extensions: renderSidebarExtensions(); break;
         }
     }
     ImGui::End();
@@ -1501,6 +1539,21 @@ void IdeShell::renderSidebarExplorer() {
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 52.0f);
     if (ImGui::SmallButton("Open...")) {
         if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
+    }
+    ImGui::SetNextItemWidth(-48.0f);
+    ImGui::InputTextWithHint("##zd_newfile", "New file path...", newFileBuf_, sizeof(newFileBuf_));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ File") && newFileBuf_[0] != '\0' && !workspaceRoot_.empty()) {
+        const auto target = (workspaceRoot_ / newFileBuf_).lexically_normal();
+        auto sr = preservation_.atomicSave(target, "", "new-file");
+        if (sr.ok) {
+            if (workbench_.fileExplorer) workbench_.fileExplorer->fileTree.refreshFileTree();
+            openFileAtLocation(target, 1, 1);
+            pushToast("Created " + std::string(newFileBuf_), ToastKind::Success);
+            newFileBuf_[0] = '\0';
+        } else {
+            pushToast("Create failed: " + sr.error, ToastKind::Error);
+        }
     }
     ImGui::Separator();
     if (workbench_.fileExplorer) {
@@ -2182,11 +2235,14 @@ void IdeShell::renderBottomDrawer() {
 
         const auto diagCount = collectAllProblems().size();
         const std::string probLabel = "Problems (" + std::to_string(diagCount) + ")";
+        const std::size_t unread = pulse_.unreadCount();
+        const std::string pulseLabel = unread > 0 ? ("Pulse (" + std::to_string(unread) + ")") : "Pulse";
         tabBtn("Terminal / Sessions", BottomTab::Terminal);
         tabBtn(probLabel.c_str(), BottomTab::Problems);
         tabBtn("Debug & Watch", BottomTab::DebugConsole);
         tabBtn("Diff & Merge", BottomTab::Diff);
         tabBtn("Tests & Sanitizers", BottomTab::Tests);
+        tabBtn(pulseLabel.c_str(), BottomTab::Notifications);
 
         ImGui::SetCursorPosX(w - 28.0f);
         if (ImGui::SmallButton("X##zd_close_bot")) bottomOpen_ = false;
@@ -2198,6 +2254,7 @@ void IdeShell::renderBottomDrawer() {
         case BottomTab::DebugConsole: renderBottomDebugConsole(); break;
         case BottomTab::Diff: renderBottomDiff(); break;
         case BottomTab::Tests: renderBottomTests(); break;
+        case BottomTab::Notifications: renderBottomNotifications(); break;
         }
     }
     ImGui::End();
@@ -2437,6 +2494,18 @@ void IdeShell::renderBottomTests() {
                                    "%s", r.passed ? "[PASS]" : "[FAIL]");
                 ImGui::SameLine();
                 ImGui::Text("%s  (%.2fs)", r.name.c_str(), r.timeSeconds);
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Run##ct_" + r.name).c_str()) && toolchain_.ctest.found) {
+                    zd::process::SessionLaunchSpec spec;
+                    spec.label = "CTest:" + r.name;
+                    spec.kind = zd::process::SessionKind::Test;
+                    spec.executable = toolchain_.ctest.path.string();
+                    spec.args = {"--test-dir", cmake_.activeBuildDir().string(), "--output-on-failure", "-R", "^" + r.name + "$"};
+                    spec.workingDirectory = workspaceRoot_;
+                    lastTestSid_ = sessions_.start(spec);
+                    selectedSessionId_ = lastTestSid_;
+                    openBottomTab(BottomTab::Terminal);
+                }
                 if (!r.passed && !r.failureMessage.empty()) {
                     ImGui::SameLine();
                     ImGui::TextDisabled("%s", r.failureMessage.c_str());
@@ -2663,6 +2732,21 @@ void IdeShell::renderStatusBar() {
             openBottomTab(BottomTab::Problems);
         }
 
+        ImGui::SameLine(0.0f, 8.0f);
+        const std::size_t pulseUnread = pulse_.unreadCount();
+        if (pulseUnread > 0) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
+        if (ImGui::SmallButton(("Pulse:" + std::to_string(pulseUnread)).c_str())) {
+            openBottomTab(BottomTab::Notifications);
+        }
+        if (pulseUnread > 0) ImGui::PopStyleColor();
+
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            ImGui::SameLine(0.0f, 8.0f);
+            if (ImGui::SmallButton("Fmt")) triggerFormatActiveFile();
+            ImGui::SameLine(0.0f, 4.0f);
+            if (ImGui::SmallButton("Tidy")) triggerTidyActiveFile();
+        }
+
         ImGui::SameLine(0.0f, 16.0f);
         auto pill = [&](const char* name, bool ok) {
             ImGui::TextColored(ok ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f) : ImVec4(0.55f, 0.54f, 0.50f, 1.0f),
@@ -2877,7 +2961,25 @@ void IdeShell::renderBreakpointConditionModal() {
 }
 
 void IdeShell::pushToast(const std::string& text, ToastKind kind) {
-    if (!showToasts_ || text.empty()) return;
+    if (text.empty()) return;
+    zd::events::EventSeverity sev = zd::events::EventSeverity::Info;
+    if (kind == ToastKind::Success) sev = zd::events::EventSeverity::Success;
+    else if (kind == ToastKind::Warning) sev = zd::events::EventSeverity::Warning;
+    else if (kind == ToastKind::Error) sev = zd::events::EventSeverity::Error;
+    {
+        zd::events::PulseEvent ev;
+        ev.source = "ide.shell";
+        ev.category = (kind == ToastKind::Error) ? zd::events::EventCategory::Problem
+                                                 : zd::events::EventCategory::Activity;
+        ev.severity = sev;
+        ev.title = text;
+        ev.message = text;
+        ev.workspace = workspaceRoot_.filename().string();
+        ev.dedupKey = text;
+        pulse_.publish(std::move(ev));
+    }
+
+    if (!showToasts_) return;
     ToastItem t;
     t.text = text;
     t.kind = kind;
@@ -2958,8 +3060,16 @@ void IdeShell::renderSettingsModal() {
     ImGui::TextDisabled("Default Windows CodeView/PDB; python3.dll auto-discovered.");
 
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI PROVIDERS (ModelRouter)");
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI PROVIDERS (zd-ai / ModelRouter)");
     ImGui::Separator();
+    if (ImGui::InputText("ZD_AI_MODEL override", aiModelOverrideBuf_, sizeof(aiModelOverrideBuf_))) {
+        changed = true;
+#ifdef _WIN32
+        _putenv_s("ZD_AI_MODEL", aiModelOverrideBuf_);
+#else
+        setenv("ZD_AI_MODEL", aiModelOverrideBuf_, 1);
+#endif
+    }
     changed |= ImGui::Checkbox("Prefer Local AI (Ollama / llama.cpp)", &preferLocal_);
     for (const auto& p : aiRouter_.providers()) {
         ImGui::BulletText("%s (%s) — %s", p.displayName.c_str(),
@@ -2982,6 +3092,205 @@ void IdeShell::renderSettingsModal() {
         saveState();
     }
     ImGui::End();
+}
+
+std::filesystem::path IdeShell::findZdResolveSidecar() const {
+#ifdef _WIN32
+    const char* name = "zd-resolve.exe";
+#else
+    const char* name = "zd-resolve";
+#endif
+    const std::vector<std::filesystem::path> candidates = {
+        std::filesystem::current_path() / "build" / "win-x64-debug" / name,
+        std::filesystem::current_path() / "build" / "win-x64-release" / name,
+        workspaceRoot_ / "sidecar" / "zd-resolve" / "target" / "release" / name,
+        workspaceRoot_ / "sidecar" / "zd-resolve" / "target" / "debug" / name,
+        std::filesystem::current_path() / "sidecar" / "zd-resolve" / "target" / "release" / name,
+        std::filesystem::current_path() / "sidecar" / "zd-resolve" / "target" / "debug" / name,
+        std::filesystem::current_path() / name,
+    };
+    std::error_code ec;
+    for (const auto& p : candidates) {
+        if (!p.empty() && std::filesystem::is_regular_file(p, ec)) return p;
+    }
+    return {};
+}
+
+void IdeShell::runConflictAnalysis() {
+    auto lease = opCoordinator_.tryAcquire("resolve.graph", "ui-analyze", zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) {
+        pushToast("Conflict analysis busy — resource leased", ToastKind::Warning);
+        return;
+    }
+    toolchainInv_.scan();
+    lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
+    opCoordinator_.release(lease);
+    {
+        zd::events::PulseEvent ev;
+        ev.source = "resolve";
+        ev.category = zd::events::EventCategory::Extension;
+        ev.severity = lastPlan_.valid ? zd::events::EventSeverity::Success : zd::events::EventSeverity::Error;
+        ev.code = lastPlan_.valid ? "RESOLVE_OK" : "RESOLVE_CONFLICT";
+        ev.title = lastPlan_.rawSummary;
+        ev.message = lastPlan_.rawSummary;
+        ev.workspace = workspaceRoot_.filename().string();
+        ev.correlationId = lastPlan_.planId;
+        ev.actions = {"inspect_extensions"};
+        ev.dedupKey = "resolve.plan";
+        pulse_.publish(std::move(ev));
+    }
+    pushToast(lastPlan_.rawSummary, lastPlan_.valid ? ToastKind::Success : ToastKind::Error);
+}
+
+void IdeShell::renderSidebarExtensions() {
+    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "FOUNDRY & RESOLVE");
+    ImGui::Separator();
+
+    if (ImGui::Button("Analyze Conflicts")) runConflictAnalysis();
+    ImGui::SameLine();
+    if (ImGui::Button("Rescan SDKs")) {
+        toolchainInv_.scan();
+        pushToast("Toolchain inventory updated", ToastKind::Info);
+    }
+
+    ImGui::TextColored(lastPlan_.valid ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
+                                       : ImVec4(0.95f, 0.32f, 0.35f, 1.0f),
+                       "%s", lastPlan_.rawSummary.c_str());
+
+    if (ImGui::CollapsingHeader("Extensions", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const auto& m : extManager_.manifests()) {
+            bool en = (m.state == zd::extensions::LifecycleState::Enabled);
+            if (ImGui::Checkbox((m.displayName + "##ex_" + m.id).c_str(), &en)) {
+                extManager_.setEnabled(m.id, en);
+                runConflictAnalysis();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("[%s]", zd::extensions::extensionKindLabel(m.kind));
+        }
+    }
+
+    if (ImGui::CollapsingHeader("Toolchain Inventory", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const auto& t : toolchainInv_.toolchains()) {
+            ImGui::BulletText("%s %s (%s)", t.compilerFamily.c_str(), t.version.c_str(),
+                              t.complete ? "ready" : "incomplete");
+            if (!t.sdkName.empty()) {
+                ImGui::TextDisabled("    SDK: %s %s  |  %s", t.sdkName.c_str(),
+                                    t.sdkVersion.c_str(), t.linker.c_str());
+            }
+        }
+        for (const auto& pm : toolchainInv_.packageManagers()) {
+            ImGui::TextDisabled("  %s: %s", pm.name.c_str(), pm.found ? "found" : "not found");
+        }
+    }
+
+    if (!lastPlan_.conflicts.empty() && ImGui::CollapsingHeader("Conflicts & Fixes", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const auto& c : lastPlan_.conflicts) {
+            ImVec4 col = (c.severity == "error") ? ImVec4(0.95f, 0.32f, 0.35f, 1.0f)
+                                                 : ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
+            ImGui::TextColored(col, "[%s] %s", c.kind.c_str(), c.summary.c_str());
+            for (const auto& a : c.suggestedActions) {
+                ImGui::TextDisabled("  -> %s", a.c_str());
+            }
+        }
+    }
+
+    // Visual Conflict Graph (ImDrawList)
+    if (!lastPlan_.nodes.empty() && ImGui::CollapsingHeader("Conflict Graph", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const ImVec2 canvasSize(std::max(180.0f, ImGui::GetContentRegionAvail().x), 170.0f);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(origin, ImVec2(origin.x + canvasSize.x, origin.y + canvasSize.y),
+                          IM_COL32(12, 15, 22, 255), 4.0f);
+        dl->AddRect(origin, ImVec2(origin.x + canvasSize.x, origin.y + canvasSize.y), kSteel, 4.0f);
+
+        std::unordered_map<std::string, ImVec2> pos;
+        const std::size_t n = lastPlan_.nodes.size();
+        const float cx = origin.x + canvasSize.x * 0.5f;
+        const float cy = origin.y + canvasSize.y * 0.5f;
+        const float rx = canvasSize.x * 0.36f;
+        const float ry = canvasSize.y * 0.34f;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float ang = (6.2831853f * static_cast<float>(i)) / static_cast<float>(std::max<std::size_t>(1, n));
+            pos[lastPlan_.nodes[i].id] = ImVec2(cx + std::cos(ang) * rx, cy + std::sin(ang) * ry);
+        }
+        for (const auto& e : lastPlan_.edges) {
+            auto itA = pos.find(e.from);
+            auto itB = pos.find(e.to);
+            if (itA == pos.end() || itB == pos.end()) continue;
+            dl->AddLine(itA->second, itB->second, e.conflict ? kCrimsonHot : IM_COL32(100, 114, 136, 180),
+                        e.conflict ? 2.2f : 1.1f);
+        }
+        for (const auto& nd : lastPlan_.nodes) {
+            const ImVec2 p = pos[nd.id];
+            ImU32 fill = nd.hasConflict ? kCrimson : IM_COL32(46, 58, 78, 255);
+            dl->AddCircleFilled(p, 7.0f, fill);
+            dl->AddCircle(p, 7.0f, nd.hasConflict ? kCrimsonHot : kBone, 12, 1.2f);
+            std::string shortLbl = nd.id;
+            const auto dot = shortLbl.rfind('.');
+            if (dot != std::string::npos) shortLbl = shortLbl.substr(dot + 1);
+            if (shortLbl.size() > 10) shortLbl.resize(10);
+            dl->AddText(ImVec2(p.x - 18.0f, p.y + 8.0f), kBone, shortLbl.c_str());
+        }
+        ImGui::Dummy(canvasSize);
+    }
+}
+
+void IdeShell::renderBottomNotifications() {
+    auto filterBtn = [&](const char* label, int val) {
+        const bool active = (pulseCategoryFilter_ == val);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
+        if (ImGui::SmallButton(label)) pulseCategoryFilter_ = val;
+        if (active) ImGui::PopStyleColor();
+        ImGui::SameLine();
+    };
+    filterBtn("All", -1);
+    filterBtn("Problems", static_cast<int>(zd::events::EventCategory::Problem));
+    filterBtn("Extensions", static_cast<int>(zd::events::EventCategory::Extension));
+    filterBtn("Toolchains", static_cast<int>(zd::events::EventCategory::Toolchain));
+    filterBtn("AI", static_cast<int>(zd::events::EventCategory::Ai));
+    filterBtn("Jobs", static_cast<int>(zd::events::EventCategory::Job));
+
+    ImGui::SameLine(0.0f, 16.0f);
+    if (ImGui::SmallButton("Ack All")) pulse_.acknowledgeAll();
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) pulse_.clear();
+
+    const auto list = pulse_.events();
+    if (ImGui::BeginChild("##zd_pulse_list", ImVec2(0, 0), true)) {
+        if (list.empty()) {
+            ImGui::TextDisabled("No notifications recorded.");
+        }
+        for (int i = static_cast<int>(list.size()) - 1; i >= 0; --i) {
+            const auto& ev = list[static_cast<std::size_t>(i)];
+            if (pulseCategoryFilter_ >= 0 && static_cast<int>(ev.category) != pulseCategoryFilter_) continue;
+            ImVec4 col(0.918f, 0.894f, 0.843f, 1.0f);
+            if (ev.severity == zd::events::EventSeverity::Success) col = ImVec4(0.37f, 0.85f, 0.51f, 1.0f);
+            else if (ev.severity == zd::events::EventSeverity::Warning) col = ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
+            else if (ev.severity >= zd::events::EventSeverity::Error) col = ImVec4(0.95f, 0.32f, 0.35f, 1.0f);
+
+            ImGui::TextColored(col, "[%s]%s %s",
+                               zd::events::severityLabel(ev.severity),
+                               ev.acknowledged ? "" : "*",
+                               ev.title.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%s%s)",
+                                ev.source.c_str(),
+                                ev.occurrenceCount > 1 ? (", x" + std::to_string(ev.occurrenceCount)).c_str() : "");
+            if (!ev.resourceFile.empty()) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Open##po_" + ev.id).c_str())) {
+                    openFileAtLocation(ev.resourceFile, std::max(1, ev.resourceLine), 1);
+                }
+            }
+            if (!ev.acknowledged) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(("Ack##pa_" + ev.id).c_str())) {
+                    pulse_.acknowledge(ev.id);
+                }
+            }
+        }
+    }
+    ImGui::EndChild();
 }
 
 void IdeShell::renderCommandPaletteModal() {

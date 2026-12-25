@@ -25,6 +25,7 @@ struct IdeWorkspaceState {
     bool debugStopOnEntry = false;
     bool formatOnSave = false;
     bool showToasts = true;
+    std::string aiModelOverride;
     std::vector<zd::debug::Breakpoint> breakpoints;
     std::vector<std::string> watchExpressions;
     std::string modelRouterJson;

@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const MAX_TOOL_ROUNDS: usize = 6;
+const MAX_HISTORY_CHARS: usize = 24_000;
 
 #[derive(Clone, Debug)]
 struct TurnMessage {
@@ -88,6 +89,7 @@ impl SessionStore {
                 is_user: false,
                 text,
             });
+            compact_history(&mut entry.history, MAX_HISTORY_CHARS);
         }
     }
 
@@ -133,6 +135,61 @@ fn extract_prompt_text(blocks: &[ContentBlock]) -> String {
     parts.join("\n")
 }
 
+fn compact_history(history: &mut Vec<TurnMessage>, max_chars: usize) {
+    let mut total: usize = history.iter().map(|t| t.text.len()).sum();
+    if total <= max_chars || history.len() <= 4 {
+        return;
+    }
+    let mut removed = 0usize;
+    while total > max_chars && history.len() > 4 {
+        let drop_idx = if history[0].text.starts_with("[compacted ") { 1 } else { 0 };
+        if drop_idx >= history.len() { break; }
+        total = total.saturating_sub(history[drop_idx].text.len());
+        history.remove(drop_idx);
+        removed += 1;
+    }
+    if removed > 0 {
+        let marker = format!("[compacted {removed} earlier turn(s) to fit context budget]");
+        if history[0].text.starts_with("[compacted ") {
+            history[0].text = marker;
+        } else {
+            history.insert(0, TurnMessage { is_user: false, text: marker });
+        }
+    }
+}
+
+fn format_write_preview(path: &str, content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let preview: String = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
+    let suffix = if lines.len() > 6 { format!("\n... (+{} more line(s))", lines.len() - 6) } else { String::new() };
+    format!("write_file: {path} ({} bytes, {} lines)\n---\n{}{}", content.len(), lines.len(), preview, suffix)
+}
+
+fn run_shell_impl(cwd: &Path, command: &str) -> std::result::Result<String, String> {
+    #[cfg(windows)]
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", command])
+        .current_dir(cwd)
+        .output();
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("sh")
+        .args(["-c", command])
+        .current_dir(cwd)
+        .output();
+    let out = output.map_err(|e| format!("Failed spawning shell: {e}"))?;
+    let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.trim().is_empty() {
+        if !combined.is_empty() { combined.push('\n'); }
+        combined.push_str(&err);
+    }
+    if combined.len() > 16_384 {
+        combined.truncate(16_384);
+        combined.push_str("\n... [output truncated]");
+    }
+    Ok(format!("[exit={}]\n{}", out.status.code().unwrap_or(-1), combined))
+}
+
 fn build_workspace_tools() -> Vec<Tool> {
     vec![
         Tool::new("list_files")
@@ -174,6 +231,15 @@ fn build_workspace_tools() -> Vec<Tool> {
                     "content": { "type": "string", "description": "Full UTF-8 file contents" }
                 },
                 "required": ["path", "content"]
+            })),
+        Tool::new("run_shell")
+            .with_description("Run a shell command inside the workspace (requires user approval).")
+            .with_schema(json!({
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "Shell command to execute" }
+                },
+                "required": ["command"]
             })),
     ]
 }
@@ -374,7 +440,7 @@ async fn main() -> Result<()> {
                                                 ToolCallUpdate::new(
                                                     call.call_id.clone(),
                                                     ToolCallUpdateFields::new()
-                                                        .title(format!("write_file: {path} ({} bytes)", content.len())),
+                                                        .title(format_write_preview(path, content)),
                                                 ),
                                                 vec![
                                                     PermissionOption::new("allow_once", "Allow Once", PermissionOptionKind::AllowOnce),
@@ -394,6 +460,34 @@ async fn main() -> Result<()> {
                                                     .unwrap_or_else(|e| format!("ERROR: {e}"))
                                             } else {
                                                 "ERROR: User denied write_file permission.".into()
+                                            }
+                                        } else if call.fn_name == "run_shell" {
+                                            let command = call.fn_arguments.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                                            let perm_req = RequestPermissionRequest::new(
+                                                req.session_id.clone(),
+                                                ToolCallUpdate::new(
+                                                    call.call_id.clone(),
+                                                    ToolCallUpdateFields::new()
+                                                        .title(format!("run_shell: {command}")),
+                                                ),
+                                                vec![
+                                                    PermissionOption::new("allow_once", "Allow Once", PermissionOptionKind::AllowOnce),
+                                                    PermissionOption::new("deny", "Deny", PermissionOptionKind::RejectOnce),
+                                                ],
+                                            );
+                                            let approved = match connection.send_request(perm_req).block_task().await {
+                                                Ok(perm_resp) => matches!(
+                                                    perm_resp.outcome,
+                                                    RequestPermissionOutcome::Selected(ref sel)
+                                                        if sel.option_id.0.as_ref() == "allow_once"
+                                                ),
+                                                Err(_) => false,
+                                            };
+                                            if approved {
+                                                run_shell_impl(&cwd, command)
+                                                    .unwrap_or_else(|e| format!("ERROR: {e}"))
+                                            } else {
+                                                "ERROR: User denied run_shell permission.".into()
                                             }
                                         } else {
                                             format!("ERROR: Unknown tool '{}'", call.fn_name)
@@ -522,7 +616,18 @@ mod tests {
     fn build_chat_request_registers_workspace_tools() {
         let req = build_chat_request(&[], true);
         assert_eq!(req.messages.len(), 1);
-        assert_eq!(req.tools.as_ref().map(Vec::len).unwrap_or(0), 5);
+        assert_eq!(req.tools.as_ref().map(Vec::len).unwrap_or(0), 6);
+    }
+
+    #[test]
+    fn compact_history_trims_oldest_turns_under_budget() {
+        let mut h = Vec::new();
+        for i in 0..10 {
+            h.push(TurnMessage { is_user: i % 2 == 0, text: "x".repeat(500) });
+        }
+        compact_history(&mut h, 2200);
+        assert!(h[0].text.starts_with("[compacted "));
+        assert!(h.len() <= 6);
     }
 
     #[test]
