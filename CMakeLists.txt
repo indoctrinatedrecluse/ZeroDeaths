@@ -107,9 +107,11 @@ target_include_directories(ned_embed PUBLIC
 add_library(zerodeaths_core STATIC
   src/build/cmake_project_provider.cpp
   src/debug/dap_client.cpp
+  src/diff/diff_engine.cpp
   src/lsp/clangd_bridge.cpp
   src/preservation/preservation_service.cpp
   src/process/session_manager.cpp
+  src/vcs/workspace_manager.cpp
 )
 target_include_directories(zerodeaths_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -120,6 +122,7 @@ target_include_directories(zerodeaths_core PUBLIC
 add_executable(ZeroDeaths
   src/main.cpp
   src/ui/ide_panels.cpp
+  src/ui/vcs_studio_panel.cpp
   "${ZD_IMGUI_DIR}/imgui.cpp"
   "${ZD_IMGUI_DIR}/imgui_draw.cpp"
   "${ZD_IMGUI_DIR}/imgui_tables.cpp"
@@ -146,6 +149,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_phase1_tests tests/phase1_tests.cpp)
   target_link_libraries(zerodeaths_phase1_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_phase1_tests COMMAND zerodeaths_phase1_tests)
+
+  add_executable(zerodeaths_phase2_tests tests/phase2_tests.cpp)
+  target_link_libraries(zerodeaths_phase2_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_phase2_tests COMMAND zerodeaths_phase2_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

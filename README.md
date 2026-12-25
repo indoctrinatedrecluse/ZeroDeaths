@@ -379,8 +379,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1 -Config debug
 - [x] `clangd_bridge` (`src/lsp/clangd_bridge.{hpp,cpp}`) — toolchain discovery (`cmake`, `ninja`, `ctest`, `clangd`, `clang-format`, `clang-tidy`, `lldb-dap`, `jj`, `git`) and `.clangd` generation.
 - [x] Dockable ImGui panels (`src/ui/ide_panels.{hpp,cpp}`) wired alongside Ned's `Workbench` in [src/main.cpp](src/main.cpp).
 
-### Up Next — Phase 2
+### Phase 2 Status (Complete)
 
-1. Colocated Jujutsu (`jj`) + `libgit2` Workspace Manager (parallel isolated workspaces, operation log & undo timeline).
-2. Side-by-side / inline ImGui diff viewer with 3-way merge conflict resolution.
-3. Optional `diffmantic` JSON AST diff & `difftastic` toggleable diff engines + pre-commit review queue.
+- [x] `WorkspaceManager` (`src/vcs/workspace_manager.{hpp,cpp}`) — colocated `jj` + Git repo detection, `jj git init --colocate`, parallel isolated workspaces (`Primary` / `Feature` / `Bugfix` / `Agent`), operation-log undo timeline, and seamless `git` worktree/status/log fallback when `jj` is not installed.
+- [x] `DiffEngine` (`src/diff/diff_engine.{hpp,cpp}`) — pure C++20 LCS line diff with contextual hunks, Git/`diff3` conflict parsing & atomic resolution (with WAL shadow backups via `PreservationService`), plus optional external `diffmantic` JSON AST diff and `difftastic` CLI runners.
+- [x] `VcsStudioPanel` (`src/ui/vcs_studio_panel.{hpp,cpp}`) — Workspace Studio & Diff/Merge Viewer wired into `IdePanels` and [src/main.cpp](src/main.cpp).
+- [x] CTest verification (`tests/phase2_tests.cpp`, **32/32 checks passing**, including live `git` repo/worktree create & remove; combined **67/67** checks passing across Phase 1 & Phase 2).
+
+### Up Next — Phase 3
+
+1. `ast-grep` structural search/rewrite adapter (routed via `PreservationService::atomicSave`).
+2. `SCIP` symbol index store + Semantic Dependency Explorer.
+3. `Tracy` capture launcher & source correlation + ASan/UBSan/TSan report parser.
+4. Test & Quality Dashboard (CTest, GoogleTest, Catch2, doctest, Google Benchmark).

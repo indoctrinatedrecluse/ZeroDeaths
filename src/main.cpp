@@ -6,6 +6,7 @@
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
 #include "ui/ide_panels.hpp"
+#include "vcs/workspace_manager.hpp"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -82,13 +83,15 @@ int main() {
     zd::build::CMakeProjectProvider cmakeProvider(&sessions);
     zd::preservation::PreservationService preservation;
     zd::debug::DapClient dap;
-    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap);
+    zd::vcs::WorkspaceManager vcs;
+    zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs);
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
         activeRoot = std::filesystem::current_path().string();
     }
     panels.setWorkspaceRoot(activeRoot);
+    std::cout << "[ZeroDeaths] Ready (workspace: " << activeRoot << ")" << std::endl;
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();

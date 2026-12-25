@@ -8,6 +8,8 @@
 #include "lsp/clangd_bridge.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
+#include "ui/vcs_studio_panel.hpp"
+#include "vcs/workspace_manager.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -25,7 +27,8 @@ class IdePanels {
               zd::process::SessionManager& sessions,
               zd::build::CMakeProjectProvider& cmakeProvider,
               zd::preservation::PreservationService& preservation,
-              zd::debug::DapClient& dap);
+              zd::debug::DapClient& dap,
+              zd::vcs::WorkspaceManager& vcs);
 
     void setWorkspaceRoot(const std::filesystem::path& root);
     void refreshToolchain();
@@ -50,6 +53,8 @@ class IdePanels {
     zd::build::CMakeProjectProvider& cmake_;
     zd::preservation::PreservationService& preservation_;
     zd::debug::DapClient& dap_;
+    zd::vcs::WorkspaceManager& vcs_;
+    VcsStudioPanel vcsPanel_;
 
     std::filesystem::path workspaceRoot_;
     zd::lsp::ToolchainReport toolchain_;

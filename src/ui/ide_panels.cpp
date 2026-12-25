@@ -29,12 +29,18 @@ IdePanels::IdePanels(Workbench& workbench,
                      zd::process::SessionManager& sessions,
                      zd::build::CMakeProjectProvider& cmakeProvider,
                      zd::preservation::PreservationService& preservation,
-                     zd::debug::DapClient& dap)
+                     zd::debug::DapClient& dap,
+                     zd::vcs::WorkspaceManager& vcs)
     : workbench_(workbench),
       sessions_(sessions),
       cmake_(cmakeProvider),
       preservation_(preservation),
-      dap_(dap) {
+      dap_(dap),
+      vcs_(vcs),
+      vcsPanel_(vcs, preservation) {
+    vcsPanel_.setOnOpenWorkspace([this](const std::filesystem::path& path) {
+        setWorkspaceRoot(path);
+    });
     refreshToolchain();
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
         std::string line = "[DAP event] " + eventName;
@@ -53,11 +59,23 @@ void IdePanels::refreshToolchain() {
     const std::string cmakeExe = toolchain_.cmake.found ? toolchain_.cmake.path.string() : "cmake";
     const std::string ctestExe = toolchain_.ctest.found ? toolchain_.ctest.path.string() : "ctest";
     cmake_.setToolExecutables(cmakeExe, ctestExe);
+
+    const std::string jjExe = toolchain_.jj.found ? toolchain_.jj.path.string() : "jj";
+    const std::string gitExe = toolchain_.git.found ? toolchain_.git.path.string() : "git";
+    vcs_.setTools(jjExe, gitExe, toolchain_.jj.found, toolchain_.git.found);
+
+    std::filesystem::path diffmanticExe;
+    if (auto p = zd::lsp::findExecutable("diffm")) diffmanticExe = *p;
+    else if (auto p2 = zd::lsp::findExecutable("diffmantic")) diffmanticExe = *p2;
+    std::filesystem::path difftasticExe;
+    if (auto p = zd::lsp::findExecutable("difft")) difftasticExe = *p;
+    vcsPanel_.setDiffTools(diffmanticExe, difftasticExe);
 }
 
 void IdePanels::setWorkspaceRoot(const std::filesystem::path& root) {
     workspaceRoot_ = root;
     preservation_.setHistoryRoot(root / ".zerodeaths" / "history");
+    vcsPanel_.setWorkspaceRoot(root);
     if (cmake_.discover(root)) {
         statusMessage_ = "Discovered CMake project at " + root.string();
         if (auto cdb = cmake_.compilationDatabase()) {
@@ -74,6 +92,7 @@ void IdePanels::render() {
     if (showDiagnostics) renderDiagnosticsPanel();
     if (showDebug) renderDebugPanel();
     if (showToolchain) renderToolchainPanel();
+    vcsPanel_.render();
 }
 
 void IdePanels::renderMenuBar() {
@@ -83,6 +102,8 @@ void IdePanels::renderMenuBar() {
     if (ImGui::BeginMenu("ZeroDeaths")) {
         ImGui::MenuItem("Build & Targets", nullptr, &showBuild);
         ImGui::MenuItem("Sessions / Output", nullptr, &showSessions);
+        ImGui::MenuItem("Workspace Studio (jj + Git)", nullptr, &vcsPanel_.showStudio);
+        ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
         ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
         ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
         ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);
