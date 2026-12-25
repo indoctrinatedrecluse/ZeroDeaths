@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.hexview",
+  "displayName": "Hex & Binary Inspector",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["file.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.hexview"],
+  "ownsTargets": ["binary_viewer"],
+  "priority": 52
+}

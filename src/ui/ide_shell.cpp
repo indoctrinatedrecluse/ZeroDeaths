@@ -140,6 +140,11 @@ IdeShell::IdeShell(Workbench& workbench,
     todoScanner_.registerWithIde(extManager_, &pulse_);
     themeStudio_.registerWithIde(extManager_, &pulse_);
     keybindManager_.registerWithIde(extManager_, &pulse_);
+    includeManager_.registerWithIde(extManager_, &pulse_);
+    envProfiles_.registerWithIde(extManager_, &pulse_);
+    licenseChecker_.registerWithIde(extManager_, &pulse_);
+    hexViewer_.registerWithIde(extManager_, &pulse_);
+    scratchpad_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -320,6 +325,13 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     }
     keybindManager_.registerWithIde(extManager_, &pulse_);
     keybindManager_.loadFromFile(root / ".zerodeaths" / "keybinds.json", &pulse_);
+    includeManager_.registerWithIde(extManager_, &pulse_);
+    envProfiles_.registerWithIde(extManager_, &pulse_);
+    envProfiles_.loadFromFile(root / ".zerodeaths" / "env_profiles.json", &pulse_);
+    licenseChecker_.registerWithIde(extManager_, &pulse_);
+    hexViewer_.registerWithIde(extManager_, &pulse_);
+    scratchpad_.registerWithIde(extManager_, &pulse_);
+    scratchpad_.loadFromFile(root / ".zerodeaths" / "scratchpad.json", &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -593,6 +605,26 @@ void IdeShell::pollBackgroundState() {
         const auto sum = zd::extensions::TodoScanner::summarize(todoItems_);
         pushToast("TODO scan: " + std::to_string(sum.total) + " marker(s) found",
                   (sum.fixmeCount + sum.bugCount > 0) ? ToastKind::Warning : ToastKind::Success);
+    }
+
+    if (pendingIncludeScan_.has_value() &&
+        pendingIncludeScan_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        includeReport_ = pendingIncludeScan_->get();
+        pendingIncludeScan_.reset();
+        pushToast("Include scan: " + std::to_string(includeReport_.missingGuards) + " missing guard, " +
+                      std::to_string(includeReport_.cyclesFound) + " cycle(s)",
+                  (includeReport_.missingGuards > 0 || includeReport_.cyclesFound > 0)
+                      ? ToastKind::Warning : ToastKind::Success);
+    }
+
+    if (pendingLicenseScan_.has_value() &&
+        pendingLicenseScan_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        licenseReport_ = pendingLicenseScan_->get();
+        pendingLicenseScan_.reset();
+        pushToast("SPDX scan: " + std::to_string(licenseReport_.compliant) + "/" +
+                      std::to_string(licenseReport_.filesScanned) + " compliant",
+                  (licenseReport_.missing > 0 || licenseReport_.nonPermissive > 0)
+                      ? ToastKind::Warning : ToastKind::Success);
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1693,6 +1725,11 @@ void IdeShell::render() {
     renderTodosModal();
     renderThemesModal();
     renderKeybindsModal();
+    renderIncludesModal();
+    renderEnvProfilesModal();
+    renderLicenseModal();
+    renderHexViewerModal();
+    renderScratchpadModal();
     renderBreakpointConditionModal();
     renderSettingsModal();
     renderToasts();
@@ -4337,7 +4374,9 @@ void IdeShell::renderSplitters() {
     const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
     const bool modalBlock = showAbout_ || showCmdPalette_ || showSettings_ || showBpCondModal_ ||
                             showSnippetsModal_ || showTasksModal_ || showBookmarksModal_ ||
-                            showTodosModal_ || showThemesModal_ || showKeybindsModal_ || showCppPreviewModal_;
+                            showTodosModal_ || showThemesModal_ || showKeybindsModal_ ||
+                            showIncludesModal_ || showEnvModal_ || showLicenseModal_ ||
+                            showHexModal_ || showScratchpadModal_ || showCppPreviewModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4709,6 +4748,27 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::KeybindManager::kExtensionId && en) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Open##ext_open_kb")) showKeybindsModal_ = true;
+            } else if (m.id == zd::extensions::IncludeManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_in")) {
+                    showIncludesModal_ = true;
+                    if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
+                }
+            } else if (m.id == zd::extensions::EnvProfileManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_ev")) showEnvModal_ = true;
+            } else if (m.id == zd::extensions::LicenseChecker::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_lc")) {
+                    showLicenseModal_ = true;
+                    if (licenseReport_.filesScanned == 0 && !pendingLicenseScan_.has_value()) startAsyncLicenseScan();
+                }
+            } else if (m.id == zd::extensions::HexViewer::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_hx")) showHexModal_ = true;
+            } else if (m.id == zd::extensions::ScratchpadManager::kExtensionId && en) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Open##ext_open_sp")) showScratchpadModal_ = true;
             }
         }
         ImGui::Separator();
@@ -5058,6 +5118,17 @@ void IdeShell::renderCommandPaletteModal() {
         });
     }
     add("Keybinds", "Open Keybind & Shortcut Remapper", "", [&]() { showKeybindsModal_ = true; });
+    add("Includes", "Open Header / Include Guard Manager", "", [&]() {
+        showIncludesModal_ = true;
+        if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
+    });
+    add("Env", "Open Environment & Profile Switcher", "", [&]() { showEnvModal_ = true; });
+    add("License", "Open License & SPDX Header Checker", "", [&]() {
+        showLicenseModal_ = true;
+        if (licenseReport_.filesScanned == 0 && !pendingLicenseScan_.has_value()) startAsyncLicenseScan();
+    });
+    add("Hex", "Open Hex & Binary Inspector", "", [&]() { showHexModal_ = true; });
+    add("Scratchpad", "Open Scratchpad & Quick Notes", "", [&]() { showScratchpadModal_ = true; });
     add("View", "Settings", "", [&]() { showSettings_ = true; });
     add("View", "Analyze Extension Conflicts", "", [&]() { runConflictAnalysis(); });
 
@@ -5135,6 +5206,8 @@ void IdeShell::renderCommandPaletteModal() {
             else if (it.category == "TODOs") catCol = palette::kCrimsonHot;
             else if (it.category == "Themes") catCol = palette::kAmethyst;
             else if (it.category == "Keybinds") catCol = palette::kIceBlue;
+            else if (it.category == "Includes" || it.category == "License") catCol = palette::kGold;
+            else if (it.category == "Env" || it.category == "Hex" || it.category == "Scratchpad") catCol = palette::kCyan;
             else if (it.category == "File") catCol = palette::kAmethyst;
 
             const float midY = (a.y + b.y) * 0.5f;
@@ -5702,6 +5775,335 @@ void IdeShell::renderKeybindsModal() {
         }
     }
     endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::startAsyncIncludeScan() {
+    if (pendingIncludeScan_.has_value()) return;
+    std::vector<std::filesystem::path> files;
+    files.reserve(workspaceFileCache_.size());
+    for (const auto& cf : workspaceFileCache_) files.push_back(cf.fullPath);
+    const auto root = workspaceRoot_;
+    pendingIncludeScan_ = std::async(std::launch::async, [this, root, files = std::move(files)]() {
+        return includeManager_.analyzeHeaders(root, files, opCoordinator_, &pulse_);
+    });
+    pushToast("Scanning headers for include guards & cycles...", ToastKind::Info);
+}
+
+void IdeShell::startAsyncLicenseScan() {
+    if (pendingLicenseScan_.has_value()) return;
+    std::vector<std::filesystem::path> files;
+    files.reserve(workspaceFileCache_.size());
+    for (const auto& cf : workspaceFileCache_) files.push_back(cf.fullPath);
+    const auto root = workspaceRoot_;
+    pendingLicenseScan_ = std::async(std::launch::async, [this, root, files = std::move(files)]() {
+        return licenseChecker_.scanFiles(root, files, opCoordinator_, &pulse_);
+    });
+    pushToast("Scanning source files for SPDX headers...", ToastKind::Info);
+}
+
+void IdeShell::openHexFile(const std::filesystem::path& filePath, std::uint64_t offset) {
+    std::snprintf(hexPathBuf_, sizeof(hexPathBuf_), "%s", filePath.string().c_str());
+    hexPage_ = hexViewer_.readPage(filePath, offset, 2048, opCoordinator_, &pulse_);
+    showHexModal_ = true;
+}
+
+void IdeShell::renderIncludesModal() {
+    if (!showIncludesModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 460.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Header / Include Guard Manager (zd.cpp.includes)", &showIncludesModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kGold);
+    if (ImGui::SmallButton(pendingIncludeScan_.has_value() ? "Scanning..." : "Scan Headers") &&
+        !pendingIncludeScan_.has_value()) {
+        startAsyncIncludeScan();
+    }
+    wrapSameLine(200.0f);
+    ImGui::TextDisabled("Scanned: %d  |  Missing guards: %d  |  Cycles: %d",
+                        includeReport_.headersScanned, includeReport_.missingGuards, includeReport_.cyclesFound);
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_inc_list", ImVec2(0, 0), true)) {
+        for (std::size_t i = 0; i < includeReport_.findings.size(); ++i) {
+            const auto& f = includeReport_.findings[i];
+            const bool isCycle = (f.kind == "cycle");
+            ImGui::TextColored(isCycle ? palette::crimsonVec() : palette::goldVec(),
+                               "[%s] %s", isCycle ? "CYCLE" : "GUARD", f.relPath.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", f.detail.c_str());
+            if (ImGui::SmallButton(("Open##inc_o_" + std::to_string(i)).c_str())) {
+                openFileAtLocation(f.file, 1, 1);
+            }
+            if (!isCycle) {
+                wrapBeforeButton(("Add #pragma once##inc_f_" + std::to_string(i)).c_str());
+                if (ImGui::SmallButton(("Add #pragma once##inc_f_" + std::to_string(i)).c_str())) {
+                    std::string err;
+                    if (includeManager_.insertPragmaOnceAtomic(f.file, preservation_, opCoordinator_, pulse_, &err)) {
+                        pushToast("Added #pragma once to " + f.relPath, ToastKind::Success);
+                        startAsyncIncludeScan();
+                    } else {
+                        pushToast(err, ToastKind::Error);
+                    }
+                }
+            }
+            ImGui::Separator();
+        }
+        if (includeReport_.findings.empty()) {
+            ImGui::TextColored(palette::emeraldVec(), "● No missing include guards or circular includes.");
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderEnvProfilesModal() {
+    if (!showEnvModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(660.0f, 460.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Environment & Profile Switcher (zd.env.profiles)", &showEnvModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+    if (const auto* active = envProfiles_.activeProfile()) {
+        ImGui::TextColored(palette::emeraldVec(), "Active: %s", active->name.c_str());
+    }
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_env_list", ImVec2(0, 230.0f), true)) {
+        for (const auto& p : envProfiles_.profiles()) {
+            const bool isAct = (p.id == envProfiles_.activeId());
+            if (isAct) ImGui::PushStyleColor(ImGuiCol_Text, palette::emeraldVec());
+            ImGui::Text("%s%s", isAct ? "* " : "  ", p.name.c_str());
+            if (isAct) ImGui::PopStyleColor();
+            for (const auto& [k, v] : p.vars) {
+                ImGui::TextDisabled("    %s = %s", k.c_str(), v.c_str());
+            }
+            if (!isAct && ImGui::SmallButton(("Activate##env_a_" + p.id).c_str())) {
+                std::string err;
+                if (envProfiles_.activateProfile(p.id, opCoordinator_, pulse_, true, &err)) {
+                    envProfiles_.saveToFile(workspaceRoot_ / ".zerodeaths" / "env_profiles.json",
+                                            preservation_, opCoordinator_, pulse_, &err);
+                    pushToast("Activated env profile: " + p.name, ToastKind::Success);
+                }
+            }
+            if (!p.builtin) {
+                wrapBeforeButton(("Remove##env_r_" + p.id).c_str());
+                if (ImGui::SmallButton(("Remove##env_r_" + p.id).c_str())) {
+                    std::string err;
+                    if (envProfiles_.removeProfile(p.id, opCoordinator_, pulse_, &err)) {
+                        envProfiles_.saveToFile(workspaceRoot_ / ".zerodeaths" / "env_profiles.json",
+                                                preservation_, opCoordinator_, pulse_, &err);
+                    }
+                }
+            }
+            ImGui::Separator();
+        }
+    }
+    endHiddenScroll();
+
+    if (ImGui::CollapsingHeader("Create Custom Environment Profile")) {
+        ImGui::InputTextWithHint("Name##evn", "e.g. Vulkan Dev", envNameBuf_, sizeof(envNameBuf_));
+        ImGui::InputTextWithHint("Var Key##evk", "e.g. VULKAN_SDK", envVarKeyBuf_, sizeof(envVarKeyBuf_));
+        ImGui::InputTextWithHint("Var Value##evv", "e.g. C:/VulkanSDK", envVarValBuf_, sizeof(envVarValBuf_));
+        if (ImGui::Button("Save Profile") && envNameBuf_[0] != '\0') {
+            zd::extensions::EnvProfile p;
+            p.name = envNameBuf_;
+            if (envVarKeyBuf_[0] != '\0') p.vars[envVarKeyBuf_] = envVarValBuf_;
+            std::string err;
+            if (envProfiles_.upsertProfile(p, opCoordinator_, pulse_, &err)) {
+                envProfiles_.saveToFile(workspaceRoot_ / ".zerodeaths" / "env_profiles.json",
+                                        preservation_, opCoordinator_, pulse_, &err);
+                envNameBuf_[0] = '\0';
+                envVarKeyBuf_[0] = '\0';
+                envVarValBuf_[0] = '\0';
+                pushToast("Saved environment profile", ToastKind::Success);
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderLicenseModal() {
+    if (!showLicenseModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 460.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("License & SPDX Header Checker (zd.quality.license)", &showLicenseModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kGold);
+    if (ImGui::SmallButton(pendingLicenseScan_.has_value() ? "Scanning..." : "Scan SPDX Headers") &&
+        !pendingLicenseScan_.has_value()) {
+        startAsyncLicenseScan();
+    }
+    wrapSameLine(200.0f);
+    ImGui::TextDisabled("Compliant: %d/%d  |  Missing: %d  |  Non-permissive: %d",
+                        licenseReport_.compliant, licenseReport_.filesScanned,
+                        licenseReport_.missing, licenseReport_.nonPermissive);
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_lic_list", ImVec2(0, 0), true)) {
+        for (std::size_t i = 0; i < licenseReport_.findings.size(); ++i) {
+            const auto& f = licenseReport_.findings[i];
+            const bool bad = (f.status == "non_permissive");
+            ImGui::TextColored(bad ? palette::crimsonVec() : palette::goldVec(),
+                               "[%s] %s %s", bad ? "REVIEW" : "MISSING", f.relPath.c_str(), f.detectedSpdx.c_str());
+            if (ImGui::SmallButton(("Open##lic_o_" + std::to_string(i)).c_str())) {
+                openFileAtLocation(f.file, 1, 1);
+            }
+            if (!bad) {
+                wrapBeforeButton(("Add Apache-2.0##lic_f_" + std::to_string(i)).c_str());
+                if (ImGui::SmallButton(("Add Apache-2.0##lic_f_" + std::to_string(i)).c_str())) {
+                    std::string err;
+                    if (licenseChecker_.prependApacheHeaderAtomic(f.file, preservation_, opCoordinator_, pulse_, &err)) {
+                        pushToast("Added Apache-2.0 header to " + f.relPath, ToastKind::Success);
+                        startAsyncLicenseScan();
+                    }
+                }
+            }
+            ImGui::Separator();
+        }
+        if (licenseReport_.findings.empty()) {
+            ImGui::TextColored(palette::emeraldVec(), "● All scanned source files carry permissive SPDX headers.");
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderHexViewerModal() {
+    if (!showHexModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(780.0f, 520.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Hex & Binary Inspector (zd.ui.hexview)", &showHexModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##hx_path", "File path to inspect...", hexPathBuf_, sizeof(hexPathBuf_));
+    if (ImGui::SmallButton("Load##hx_load") && hexPathBuf_[0] != '\0') {
+        openHexFile(hexPathBuf_, 0);
+    }
+    wrapBeforeButton("Active File##hx_act");
+    if (ImGui::SmallButton("Active File##hx_act")) {
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) openHexFile(api->path(), 0);
+    }
+    if (hexPage_.fileSize > 2048) {
+        wrapBeforeButton("Prev 2KB##hx_prev");
+        if (ImGui::SmallButton("Prev 2KB##hx_prev")) {
+            const std::uint64_t next = (hexPage_.offset >= 2048) ? (hexPage_.offset - 2048) : 0;
+            openHexFile(hexPage_.file, next);
+        }
+        wrapBeforeButton("Next 2KB##hx_next");
+        if (ImGui::SmallButton("Next 2KB##hx_next")) {
+            const std::uint64_t next = (hexPage_.offset + 2048 < hexPage_.fileSize) ? (hexPage_.offset + 2048) : hexPage_.offset;
+            openHexFile(hexPage_.file, next);
+        }
+    }
+    if (!hexPage_.error.empty()) {
+        ImGui::TextColored(palette::crimsonVec(), "%s", hexPage_.error.c_str());
+    } else if (!hexPage_.file.empty()) {
+        ImGui::TextDisabled("Size: %llu B  |  Offset: 0x%llX  |  Showing: %zu B  |  Strings: %zu",
+                            static_cast<unsigned long long>(hexPage_.fileSize),
+                            static_cast<unsigned long long>(hexPage_.offset),
+                            hexPage_.bytes.size(), hexPage_.asciiStrings.size());
+    }
+    ImGui::Separator();
+    ImGui::InputTextMultiline("##hx_dump", const_cast<char*>(hexPage_.formatted.c_str()),
+                              hexPage_.formatted.size() + 1, ImVec2(-1, 290.0f),
+                              ImGuiInputTextFlags_ReadOnly);
+    if (ImGui::CollapsingHeader("Extracted ASCII Strings")) {
+        for (const auto& s : hexPage_.asciiStrings) ImGui::TextUnformatted(s.c_str());
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderScratchpadModal() {
+    if (!showScratchpadModal_) return;
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(720.0f, 480.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Scratchpad & Quick Notes (zd.ui.scratchpad)", &showScratchpadModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+
+    const auto& notes = scratchpad_.all();
+    if (activeNoteId_.empty() && !notes.empty()) {
+        activeNoteId_ = notes.front().id;
+        std::snprintf(noteTitleBuf_, sizeof(noteTitleBuf_), "%s", notes.front().title.c_str());
+        std::snprintf(noteBodyBuf_, sizeof(noteBodyBuf_), "%s", notes.front().body.c_str());
+    }
+
+    if (ImGui::BeginTable("##zd_sp_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV,
+                          ImVec2(0, -1))) {
+        ImGui::TableSetupColumn("Notes", ImGuiTableColumnFlags_WidthFixed, 180.0f);
+        ImGui::TableSetupColumn("Editor", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableNextColumn();
+        if (ImGui::SmallButton("+ New Note")) {
+            activeNoteId_.clear();
+            noteTitleBuf_[0] = '\0';
+            noteBodyBuf_[0] = '\0';
+        }
+        ImGui::Separator();
+        for (const auto& n : notes) {
+            if (ImGui::Selectable((n.title + "##spn_" + n.id).c_str(), n.id == activeNoteId_)) {
+                activeNoteId_ = n.id;
+                std::snprintf(noteTitleBuf_, sizeof(noteTitleBuf_), "%s", n.title.c_str());
+                std::snprintf(noteBodyBuf_, sizeof(noteBodyBuf_), "%s", n.body.c_str());
+            }
+        }
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##sp_title", "Note title...", noteTitleBuf_, sizeof(noteTitleBuf_));
+        ImGui::InputTextMultiline("##sp_body", noteBodyBuf_, sizeof(noteBodyBuf_),
+                                  ImVec2(-1, -ImGui::GetFrameHeightWithSpacing() - 6.0f));
+        if (ImGui::SmallButton("Save (WAL)")) {
+            zd::extensions::ScratchNote note{activeNoteId_, noteTitleBuf_, noteBodyBuf_};
+            std::string err;
+            if (scratchpad_.upsertNote(note, opCoordinator_, pulse_, &err)) {
+                scratchpad_.saveToFile(workspaceRoot_ / ".zerodeaths" / "scratchpad.json",
+                                       preservation_, opCoordinator_, pulse_, &err);
+                if (activeNoteId_.empty() && !scratchpad_.all().empty()) {
+                    activeNoteId_ = scratchpad_.all().back().id;
+                }
+                pushToast("Saved scratchpad note", ToastKind::Success);
+            } else {
+                pushToast(err, ToastKind::Error);
+            }
+        }
+        wrapBeforeButton("Copy##sp_cp");
+        if (ImGui::SmallButton("Copy##sp_cp")) ImGui::SetClipboardText(noteBodyBuf_);
+        if (!activeNoteId_.empty()) {
+            wrapBeforeButton("Delete##sp_dl");
+            if (ImGui::SmallButton("Delete##sp_dl")) {
+                std::string err;
+                if (scratchpad_.removeNote(activeNoteId_, opCoordinator_, pulse_, &err)) {
+                    scratchpad_.saveToFile(workspaceRoot_ / ".zerodeaths" / "scratchpad.json",
+                                           preservation_, opCoordinator_, pulse_, &err);
+                    activeNoteId_.clear();
+                    noteTitleBuf_[0] = '\0';
+                    noteBodyBuf_[0] = '\0';
+                }
+            }
+        }
+        ImGui::EndTable();
+    }
     ImGui::End();
 }
 

@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.scratchpad",
+  "displayName": "Scratchpad & Quick Notes",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["storage.scratchpad.read", "storage.scratchpad.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.scratchpad"],
+  "ownsTargets": ["scratchpad_store"],
+  "priority": 51
+}

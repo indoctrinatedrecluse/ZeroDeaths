@@ -14,8 +14,13 @@
 #include "events/event_hub.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/bookmark_manager.hpp"
+#include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/hex_viewer.hpp"
+#include "extensions/include_manager.hpp"
 #include "extensions/keybind_manager.hpp"
+#include "extensions/license_checker.hpp"
+#include "extensions/scratchpad.hpp"
 #include "extensions/snippet_manager.hpp"
 #include "extensions/task_runner.hpp"
 #include "extensions/theme_studio.hpp"
@@ -177,6 +182,14 @@ class IdeShell {
     void renderTodosModal();
     void renderThemesModal();
     void renderKeybindsModal();
+    void renderIncludesModal();
+    void renderEnvProfilesModal();
+    void renderLicenseModal();
+    void renderHexViewerModal();
+    void renderScratchpadModal();
+    void startAsyncIncludeScan();
+    void startAsyncLicenseScan();
+    void openHexFile(const std::filesystem::path& filePath, std::uint64_t offset = 0);
     void applyThemeToImGui(const zd::extensions::ThemePreset& t);
     void startAsyncTodoScan();
     void runTaskEntry(const zd::extensions::TaskEntry& task);
@@ -292,6 +305,11 @@ class IdeShell {
     zd::extensions::TodoScanner todoScanner_;
     zd::extensions::ThemeStudio themeStudio_;
     zd::extensions::KeybindManager keybindManager_;
+    zd::extensions::IncludeManager includeManager_;
+    zd::extensions::EnvProfileManager envProfiles_;
+    zd::extensions::LicenseChecker licenseChecker_;
+    zd::extensions::HexViewer hexViewer_;
+    zd::extensions::ScratchpadManager scratchpad_;
     zd::extensions::WasmExtensionHost wasmHost_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
@@ -299,6 +317,23 @@ class IdeShell {
     bool showTodosModal_ = false;
     bool showThemesModal_ = false;
     bool showKeybindsModal_ = false;
+    bool showIncludesModal_ = false;
+    bool showEnvModal_ = false;
+    bool showLicenseModal_ = false;
+    bool showHexModal_ = false;
+    bool showScratchpadModal_ = false;
+    zd::extensions::IncludeReport includeReport_;
+    std::optional<std::future<zd::extensions::IncludeReport>> pendingIncludeScan_;
+    char envNameBuf_[128]{};
+    char envVarKeyBuf_[128]{};
+    char envVarValBuf_[256]{};
+    zd::extensions::LicenseReport licenseReport_;
+    std::optional<std::future<zd::extensions::LicenseReport>> pendingLicenseScan_;
+    char hexPathBuf_[260]{};
+    zd::extensions::HexPage hexPage_;
+    std::string activeNoteId_;
+    char noteTitleBuf_[128]{};
+    char noteBodyBuf_[4096]{};
     char taskFilterBuf_[128]{};
     char taskLabelBuf_[128]{};
     char taskCmdBuf_[128]{};

@@ -98,6 +98,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - **TODO / FIXME / HACK Explorer** (`zd.ui.todos`, `src/extensions/todo_scanner.{hpp,cpp}`, `extensions/zd.todos/manifest.json`): async background workspace scanner under `SharedRead` lease with tag filtering and click-to-jump.
   - **Theme & Accent Studio** (`zd.ui.themes`, `src/extensions/theme_studio.{hpp,cpp}`, `extensions/zd.themes/manifest.json`): 6 curated presets + custom live color/rounding editor persisted to `.zerodeaths/theme.json`.
   - **Keybind & Shortcut Remapper** (`zd.ui.keybinds`, `src/extensions/keybind_manager.{hpp,cpp}`, `extensions/zd.keybinds/manifest.json`): editable shortcut map (`.zerodeaths/keybinds.json`) with duplicate chord conflict detection and Pulse warnings.
+- **Extension Ecosystem — Batch 2 (all wired to Foundry + Resolve + Coordinator Leases + Pulse):**
+  - **Header / Include Guard Manager** (`zd.cpp.includes`, `src/extensions/include_manager.{hpp,cpp}`, `extensions/zd.includes/manifest.json`): async `#include` cycle & missing guard scan under `cpp.headers` lease + atomic `#pragma once` fix.
+  - **Environment & Profile Switcher** (`zd.env.profiles`, `src/extensions/env_profiles.{hpp,cpp}`, `extensions/zd.env/manifest.json`): built-in + custom env profiles (`.zerodeaths/env_profiles.json`) under `env.active` lease.
+  - **License & SPDX Header Checker** (`zd.quality.license`, `src/extensions/license_checker.{hpp,cpp}`, `extensions/zd.license/manifest.json`): async SPDX compliance scan + one-click atomic Apache-2.0 header prepend.
+  - **Hex & Binary Inspector** (`zd.ui.hexview`, `src/extensions/hex_viewer.{hpp,cpp}`, `extensions/zd.hexview/manifest.json`): paged 2KB hex/ASCII binary viewer + printable string extractor.
+  - **Scratchpad & Quick Notes** (`zd.ui.scratchpad`, `src/extensions/scratchpad.{hpp,cpp}`, `extensions/zd.scratchpad/manifest.json`): persistent multi-note workspace pad (`.zerodeaths/scratchpad.json`) saved atomically via WAL.
 
 ---
 

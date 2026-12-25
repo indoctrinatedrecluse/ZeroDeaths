@@ -1,0 +1,14 @@
+{
+  "id": "zd.env.profiles",
+  "displayName": "Environment & Profile Switcher",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["env.read", "env.write", "storage.env.read", "storage.env.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["env.profiles"],
+  "ownsTargets": ["env_profile"],
+  "priority": 63
+}

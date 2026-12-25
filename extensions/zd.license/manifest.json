@@ -1,0 +1,14 @@
+{
+  "id": "zd.quality.license",
+  "displayName": "License & SPDX Header Checker",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["workspace.read", "file.write", "diagnostics.publish"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["quality.license"],
+  "ownsTargets": ["license_checker"],
+  "priority": 54
+}
