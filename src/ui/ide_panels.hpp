@@ -49,14 +49,23 @@ class IdePanels {
     void refreshToolchain();
     void render();
 
-    bool showBuild = true;
-    bool showSessions = true;
+    bool showBuild = false;
+    bool showSessions = false;
     bool showDiagnostics = false;
     bool showDebug = false;
     bool showToolchain = false;
+    bool showAbout = false;
+    bool* showWelcomePtr = nullptr;
+    unsigned int logoTexture = 0;
+
+    void openVcsStudio() { vcsPanel_.showStudio = true; }
+    void openQualityPanel() { qualityPanel_.showPanel = true; }
+    void openAiPanel() { aiPanel_.showPanel = true; }
+    void openExtrasPanel() { extrasPanel_.showPanel = true; }
 
   private:
     void renderMenuBar();
+    void renderAboutModal();
     void renderBuildPanel();
     void renderSessionsPanel();
     void renderDiagnosticsPanel();

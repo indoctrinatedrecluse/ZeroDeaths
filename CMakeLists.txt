@@ -57,6 +57,25 @@ endif()
 # Pull Ned as an embedded subdirectory (no forks or patches to upstream Ned)
 add_subdirectory("${NED_ROOT}" "${CMAKE_BINARY_DIR}/third_party/ned")
 
+# Build-time Zero Deaths UI branding on copied TUs (keeps third_party/ned clean on disk)
+set(ZD_BRANDED_DIR "${CMAKE_BINARY_DIR}/zd_branded")
+set(OUT_DIR "${ZD_BRANDED_DIR}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/brand_ned.cmake")
+if(TARGET ned_embed)
+  get_target_property(_ned_embed_srcs ned_embed SOURCES)
+  list(FILTER _ned_embed_srcs EXCLUDE REGEX "(^|/)workbench\\.cpp$")
+  list(APPEND _ned_embed_srcs "${ZD_BRANDED_DIR}/workbench.cpp")
+  set_target_properties(ned_embed PROPERTIES SOURCES "${_ned_embed_srcs}")
+  target_include_directories(ned_embed PRIVATE "${NED_ROOT}")
+endif()
+if(TARGET ned_util)
+  get_target_property(_ned_util_srcs ned_util SOURCES)
+  list(FILTER _ned_util_srcs EXCLUDE REGEX "(^|/)util/welcome\\.cpp$")
+  list(APPEND _ned_util_srcs "${ZD_BRANDED_DIR}/welcome.cpp")
+  set_target_properties(ned_util PROPERTIES SOURCES "${_ned_util_srcs}")
+  target_include_directories(ned_util PRIVATE "${NED_ROOT}/util")
+endif()
+
 # Upstream Ned's CMakeLists.txt calls add_compile_options(/std:c++20) unconditionally
 # on MSVC, which breaks C11 targets (error D8016: '/std:c11' and '/std:c++20').
 # Scope /std:c++20 strictly to C++ without modifying the submodule.
@@ -127,6 +146,19 @@ target_include_directories(zerodeaths_core PUBLIC
   "${NED_ROOT}/lib" # json.hpp (nlohmann/json, MIT)
 )
 
+# Windows application icon (custom skull emblem) + VERSIONINFO
+set(ZD_WINDOWS_RESOURCES)
+if(WIN32)
+  set(ZD_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.ico")
+  file(TO_CMAKE_PATH "${ZD_ICON_PATH}" ZD_ICON_PATH)
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/windows/zerodeaths.rc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/zerodeaths.rc"
+    @ONLY
+  )
+  set(ZD_WINDOWS_RESOURCES "${CMAKE_CURRENT_BINARY_DIR}/zerodeaths.rc")
+endif()
+
 # Host executable
 add_executable(ZeroDeaths
   src/main.cpp
@@ -134,7 +166,10 @@ add_executable(ZeroDeaths
   src/ui/extras_panel.cpp
   src/ui/ide_panels.cpp
   src/ui/quality_intel_panel.cpp
+  src/ui/theme.cpp
   src/ui/vcs_studio_panel.cpp
+  src/ui/welcome_screen.cpp
+  ${ZD_WINDOWS_RESOURCES}
   "${ZD_IMGUI_DIR}/imgui.cpp"
   "${ZD_IMGUI_DIR}/imgui_draw.cpp"
   "${ZD_IMGUI_DIR}/imgui_tables.cpp"
@@ -146,8 +181,24 @@ add_executable(ZeroDeaths
 
 target_include_directories(ZeroDeaths PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${NED_ROOT}/lib" # stb_image.h (implementation lives in welcome.cpp)
   "${ZD_IMGUI_DIR}"
   "${ZD_IMGUI_DIR}/backends"
+)
+
+add_custom_command(TARGET ZeroDeaths POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:ZeroDeaths>/resources/icons"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths-512.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths-32.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths-16.png"
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.ico"
+    "$<TARGET_FILE_DIR:ZeroDeaths>/resources/icons"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/zerodeaths.png"
+    "$<TARGET_FILE_DIR:ZeroDeaths>/resources/icons/ned.png"
+  COMMENT "Staging Zero Deaths skull icons next to ZeroDeaths.exe"
 )
 
 target_link_libraries(ZeroDeaths PRIVATE

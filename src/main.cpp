@@ -12,6 +12,8 @@
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
 #include "ui/ide_panels.hpp"
+#include "ui/theme.hpp"
+#include "ui/welcome_screen.hpp"
 #include "vcs/workspace_manager.hpp"
 
 #include <GL/glew.h>
@@ -20,14 +22,62 @@
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
 
+#include "stb_image.h"
 #include "workbench.h"
 
 #include <filesystem>
 #include <iostream>
+#include <vector>
 
-int main() {
+namespace {
+
+std::filesystem::path findIconFile(const std::filesystem::path& exeDir, const char* filename) {
+    const std::vector<std::filesystem::path> candidates = {
+        exeDir / "resources" / "icons" / filename,
+        std::filesystem::path("resources") / "icons" / filename,
+        exeDir / ".." / ".." / "resources" / "icons" / filename,
+    };
+    std::error_code ec;
+    for (const auto& p : candidates) {
+        if (std::filesystem::exists(p, ec)) {
+            return p;
+        }
+    }
+    return {};
+}
+
+void applyGlfwWindowIcons(GLFWwindow* window, const std::filesystem::path& exeDir) {
+    std::vector<GLFWimage> images;
+    std::vector<unsigned char*> allocations;
+    for (const char* name : {"zerodeaths-32.png", "zerodeaths-16.png", "zerodeaths.png"}) {
+        const auto p = findIconFile(exeDir, name);
+        if (p.empty()) {
+            continue;
+        }
+        int w = 0, h = 0, ch = 0;
+        unsigned char* pixels = stbi_load(p.string().c_str(), &w, &h, &ch, 4);
+        if (pixels) {
+            images.push_back({w, h, pixels});
+            allocations.push_back(pixels);
+        }
+    }
+    if (!images.empty()) {
+        glfwSetWindowIcon(window, static_cast<int>(images.size()), images.data());
+    }
+    for (unsigned char* ptr : allocations) {
+        stbi_image_free(ptr);
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const std::filesystem::path exeDir =
+        (argc > 0 && argv[0]) ? std::filesystem::path(argv[0]).parent_path()
+                              : std::filesystem::current_path();
+
     if (!glfwInit()) {
-        std::cerr << "ZeroDeaths: failed to initialize GLFW\n";
+        std::cerr << "Zero Deaths: failed to initialize GLFW\n";
         return 1;
     }
 
@@ -44,19 +94,20 @@ int main() {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 #endif
 
-    GLFWwindow* window = glfwCreateWindow(1440, 900, "ZeroDeaths", nullptr, nullptr);
+    GLFWwindow* window = glfwCreateWindow(1440, 900, "Zero Deaths", nullptr, nullptr);
     if (!window) {
-        std::cerr << "ZeroDeaths: failed to create window\n";
+        std::cerr << "Zero Deaths: failed to create window\n";
         glfwTerminate();
         return 1;
     }
 
+    applyGlfwWindowIcons(window, exeDir);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
 
     glewExperimental = GL_TRUE;
     if (glewInit() != GLEW_OK) {
-        std::cerr << "ZeroDeaths: failed to initialize GLEW\n";
+        std::cerr << "Zero Deaths: failed to initialize GLEW\n";
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;
@@ -69,20 +120,34 @@ int main() {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    ImGui::StyleColorsDark();
+    io.IniFilename = nullptr;
+    zd::ui::applyZeroDeathsTheme();
 
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init(glslVersion);
 
     Workbench workbench;
     if (!workbench.initialize(WorkbenchHostMode::Fullscreen)) {
-        std::cerr << "ZeroDeaths: failed to initialize Ned workbench\n";
+        std::cerr << "Zero Deaths: failed to initialize editor workbench\n";
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;
+    }
+
+    // Replace upstream Ned welcome screen with our branded Zero Deaths welcome screen
+    workbench.showWelcome = false;
+    if (workbench.fileExplorer) {
+        workbench.fileExplorer->showWelcomeScreen = false;
+    }
+
+    zd::ui::applyZeroDeathsTheme();
+
+    zd::ui::WelcomeScreen welcome;
+    if (const auto logoPath = findIconFile(exeDir, "zerodeaths.png"); !logoPath.empty()) {
+        welcome.loadLogo(logoPath);
     }
 
     zd::process::SessionManager sessions;
@@ -97,26 +162,49 @@ int main() {
     mcp.registerBuiltinIdeTools(scip, cmakeProvider, vcs);
     zd::ai::AcpSessionManager acp;
     zd::ext::PluginRegistry plugins;
-    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", [&]() {
+    plugins.registerCommand({"zd.rescan", "Rescan Workspace & Toolchain", "Workspace", []() {
         return true;
     }});
+    plugins.registerCommand({"zd.welcome", "Show Welcome Screen", "View", [&]() {
+        welcome.visible = true;
+        return true;
+    }});
+
     zd::ui::IdePanels panels(workbench, sessions, cmakeProvider, preservation, dap, vcs,
                              astGrep, scip, aiRouter, mcp, acp, plugins);
+    panels.showWelcomePtr = &welcome.visible;
+    panels.logoTexture = welcome.logoTexture();
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
         activeRoot = std::filesystem::current_path().string();
     }
     panels.setWorkspaceRoot(activeRoot);
-    std::cout << "[ZeroDeaths] Ready (workspace: " << activeRoot << ")" << std::endl;
+    std::cout << "[Zero Deaths] Ready (workspace: " << activeRoot << ")" << std::endl;
+
+    zd::ui::WelcomeCallbacks welcomeCbs;
+    welcomeCbs.onOpenBuild = [&]() { panels.showBuild = true; panels.showSessions = true; };
+    welcomeCbs.onOpenVcsStudio = [&]() { panels.openVcsStudio(); };
+    welcomeCbs.onOpenIntel = [&]() { panels.openQualityPanel(); };
+    welcomeCbs.onOpenAi = [&]() { panels.openAiPanel(); };
+    welcomeCbs.onOpenExtras = [&]() { panels.openExtrasPanel(); };
+    welcomeCbs.onOpenToolchain = [&]() { panels.showToolchain = true; };
+    welcomeCbs.onDismiss = [&]() { panels.showBuild = false; };
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
         workbench.tick();
 
+        // Keep Ned's internal welcome screen suppressed in favor of Zero Deaths'
+        workbench.showWelcome = false;
+        if (workbench.fileExplorer) {
+            workbench.fileExplorer->showWelcomeScreen = false;
+        }
+
         if (!workbench.projectRoot.empty() && workbench.projectRoot != activeRoot) {
             activeRoot = workbench.projectRoot;
             panels.setWorkspaceRoot(activeRoot);
+            welcome.visible = false;
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -125,13 +213,14 @@ int main() {
 
         workbench.render();
         panels.render();
+        welcome.render(welcomeCbs);
 
         ImGui::Render();
         int displayW = 0;
         int displayH = 0;
         glfwGetFramebufferSize(window, &displayW, &displayH);
         glViewport(0, 0, displayW, displayH);
-        glClearColor(0.08f, 0.08f, 0.10f, 1.0f);
+        glClearColor(0.055f, 0.067f, 0.090f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 

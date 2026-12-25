@@ -112,37 +112,93 @@ void IdePanels::render() {
     qualityPanel_.render();
     aiPanel_.render();
     extrasPanel_.render();
+    renderAboutModal();
 }
 
 void IdePanels::renderMenuBar() {
-    if (!ImGui::BeginMainMenuBar()) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+#ifdef _WIN32
+    // Sit neatly beneath Ned's custom Windows caption strip instead of colliding at y=0
+    const float topBarY = std::max(ImGui::GetFontSize() * 1.7f, 28.0f);
+#else
+    const float topBarY = 0.0f;
+#endif
+    const float barH = std::max(ImGui::GetFontSize() * 1.65f, 26.0f);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x, vp->Pos.y + topBarY));
+    ImGui::SetNextWindowSize(ImVec2(vp->Size.x, barH));
+    ImGui::SetNextWindowViewport(vp->ID);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 3.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.070f, 0.086f, 0.118f, 1.00f));
+
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+        ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_MenuBar;
+
+    if (ImGui::Begin("##zd_menu_strip", nullptr, flags)) {
+        if (ImGui::BeginMenuBar()) {
+            if (ImGui::BeginMenu("Zero Deaths")) {
+                if (showWelcomePtr) {
+                    ImGui::MenuItem("Welcome Screen", nullptr, showWelcomePtr);
+                    ImGui::Separator();
+                }
+                ImGui::MenuItem("Build & Targets", nullptr, &showBuild);
+                ImGui::MenuItem("Sessions / Output", nullptr, &showSessions);
+                ImGui::MenuItem("Workspace Studio (jj + Git)", nullptr, &vcsPanel_.showStudio);
+                ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
+                ImGui::MenuItem("Intelligence, Profiling & Tests", nullptr, &qualityPanel_.showPanel);
+                ImGui::MenuItem("AI Agents (ACP / MCP)", nullptr, &aiPanel_.showPanel);
+                ImGui::MenuItem("Extensions, Docs & Extras", nullptr, &extrasPanel_.showPanel);
+                ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
+                ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
+                ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Rescan Project & Toolchain")) {
+                    refreshToolchain();
+                    if (!workspaceRoot_.empty()) {
+                        setWorkspaceRoot(workspaceRoot_);
+                    }
+                }
+                ImGui::MenuItem("About Zero Deaths", nullptr, &showAbout);
+                ImGui::EndMenu();
+            }
+            if (!statusMessage_.empty()) {
+                ImGui::Separator();
+                ImGui::TextDisabled("%s", statusMessage_.c_str());
+            }
+            ImGui::EndMenuBar();
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+}
+
+void IdePanels::renderAboutModal() {
+    if (!showAbout) {
         return;
     }
-    if (ImGui::BeginMenu("ZeroDeaths")) {
-        ImGui::MenuItem("Build & Targets", nullptr, &showBuild);
-        ImGui::MenuItem("Sessions / Output", nullptr, &showSessions);
-        ImGui::MenuItem("Workspace Studio (jj + Git)", nullptr, &vcsPanel_.showStudio);
-        ImGui::MenuItem("Diff & Merge Viewer", nullptr, &vcsPanel_.showDiffViewer);
-        ImGui::MenuItem("Intelligence, Profiling & Tests", nullptr, &qualityPanel_.showPanel);
-        ImGui::MenuItem("AI Agents (ACP / MCP)", nullptr, &aiPanel_.showPanel);
-        ImGui::MenuItem("Extensions, Docs & Extras", nullptr, &extrasPanel_.showPanel);
-        ImGui::MenuItem("Diagnostics & History", nullptr, &showDiagnostics);
-        ImGui::MenuItem("Debug (lldb-dap)", nullptr, &showDebug);
-        ImGui::MenuItem("Toolchain Status", nullptr, &showToolchain);
-        ImGui::Separator();
-        if (ImGui::MenuItem("Rescan Project & Toolchain")) {
-            refreshToolchain();
-            if (!workspaceRoot_.empty()) {
-                setWorkspaceRoot(workspaceRoot_);
-            }
-        }
-        ImGui::EndMenu();
+    if (!ImGui::Begin("About Zero Deaths", &showAbout, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        return;
     }
-    if (!statusMessage_.empty()) {
-        ImGui::Separator();
-        ImGui::TextDisabled("%s", statusMessage_.c_str());
+    if (logoTexture != 0) {
+        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(logoTexture)), ImVec2(72.0f, 72.0f));
+        ImGui::SameLine();
     }
-    ImGui::EndMainMenuBar();
+    ImGui::BeginGroup();
+    ImGui::Text("Zero Deaths C/C++ IDE");
+    ImGui::TextDisabled("Version 0.1.0  •  Apache License 2.0");
+    ImGui::Spacing();
+    ImGui::TextWrapped("Built on Ned (MIT), Dear ImGui (MIT), Tree-sitter (MIT), "
+                       "LLVM/clangd/lldb-dap (Apache-2.0 WITH LLVM-exception), "
+                       "CMake, Ninja, and colocated Jujutsu (jj) + Git.");
+    ImGui::TextDisabled("See NOTICE and THIRD_PARTY_NOTICES.md for full attribution.");
+    ImGui::EndGroup();
+    ImGui::End();
 }
 
 void IdePanels::renderBuildPanel() {

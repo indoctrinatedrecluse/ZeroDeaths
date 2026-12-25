@@ -1,0 +1,27 @@
+// Copyright 2026 ZeroDeaths Contributors
+// SPDX-License-Identifier: Apache-2.0
+// Windows application icon (ID 1 = primary shell/Explorer/taskbar icon) & VERSIONINFO.
+1 ICON "@ZD_ICON_PATH@"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "ZeroDeaths Contributors"
+            VALUE "FileDescription", "Zero Deaths C/C++ IDE"
+            VALUE "FileVersion", "0.1.0.0"
+            VALUE "InternalName", "ZeroDeaths"
+            VALUE "OriginalFilename", "ZeroDeaths.exe"
+            VALUE "ProductName", "Zero Deaths"
+            VALUE "ProductVersion", "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1252
+    END
+END
