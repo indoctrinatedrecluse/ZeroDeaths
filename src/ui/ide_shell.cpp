@@ -77,6 +77,33 @@ std::string normalizePathKey(const std::string& path) {
     return s;
 }
 
+// Pure lexical normalization — zero disk syscalls (safe for per-frame comparisons).
+std::string fastPathKey(const std::string& path) {
+    if (path.empty()) return {};
+    std::string s = path;
+    std::replace(s.begin(), s.end(), '\\', '/');
+#ifdef _WIN32
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+    });
+#endif
+    return s;
+}
+
+std::pair<const char*, ImU32> classifyFileTag(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") return {"C", palette::kIceBlue};
+    if (ext == ".hpp" || ext == ".h" || ext == ".hxx" || ext == ".hh") return {"H", palette::kAmethyst};
+    if (ext == ".rs") return {"R", palette::kGold};
+    if (ext == ".cmake" || p.filename() == "CMakeLists.txt") return {"M", palette::kCrimsonHot};
+    if (ext == ".md" || ext == ".txt") return {"D", palette::kCyan};
+    if (ext == ".json" || ext == ".toml" || ext == ".yml" || ext == ".yaml") return {"J", palette::kAsh};
+    if (ext == ".ps1" || ext == ".sh") return {"S", palette::kEmerald};
+    return {"·", palette::kDim};
+}
+
 } // namespace
 
 IdeShell::IdeShell(Workbench& workbench,
@@ -390,6 +417,12 @@ void IdeShell::loadState() {
 
 void IdeShell::refreshToolchain() {
     toolchain_ = zd::lsp::discoverToolchain();
+    cachedGitExe_ = toolchain_.git.found ? toolchain_.git.path.string() : std::string{};
+    if (auto irExe = zd::lsp::findExecutable("ir")) {
+        cachedIrExe_ = irExe->string();
+    } else {
+        cachedIrExe_.clear();
+    }
     cmake_.setToolExecutables(
         toolchain_.cmake.found ? toolchain_.cmake.path.string() : "cmake",
         toolchain_.ctest.found ? toolchain_.ctest.path.string() : "ctest");
@@ -404,22 +437,34 @@ void IdeShell::refreshToolchain() {
 }
 
 void IdeShell::refreshVcs() {
-    workspaces_ = vcs_.listWorkspaces();
-    vcsStatus_ = vcs_.readStatus();
-    vcsLog_ = vcs_.readLog(30);
-    vcsGraphLog_ = vcs_.readGraphLog(40);
-    vcsBranches_ = vcs_.listBranches();
-    vcsOpLog_ = vcs_.readOpLog(20);
+    if (pendingVcsRefresh_.has_value()) {
+        vcsRefreshRequested_ = true;
+        return;
+    }
+    // Capture copy of WorkspaceManager (value copy is thread-safe — only root & tool paths).
+    zd::vcs::WorkspaceManager vcsCopy = vcs_;
+    pendingVcsRefresh_ = std::async(std::launch::async, [vcsCopy]() mutable {
+        VcsSnapshot snap;
+        snap.workspaces = vcsCopy.listWorkspaces();
+        snap.status = vcsCopy.readStatus();
+        snap.log = vcsCopy.readLog(30);
+        snap.graphLog = vcsCopy.readGraphLog(40);
+        snap.branches = vcsCopy.listBranches();
+        snap.opLog = vcsCopy.readOpLog(20);
+        return snap;
+    });
 }
 
 void IdeShell::refreshWorkspaceFileCache() {
     workspaceFileCache_.clear();
+    explorerTreeDirty_ = true;
     if (workspaceRoot_.empty()) return;
+    std::vector<std::filesystem::path> raw;
     std::error_code ec;
     auto it = std::filesystem::recursive_directory_iterator(
         workspaceRoot_, std::filesystem::directory_options::skip_permission_denied, ec);
     const auto end = std::filesystem::recursive_directory_iterator();
-    for (; it != end && !ec && workspaceFileCache_.size() < 2000; it.increment(ec)) {
+    for (; it != end && !ec && raw.size() < 2000; it.increment(ec)) {
         const auto name = it->path().filename().string();
         if (it->is_directory(ec)) {
             if (name == ".git" || name == ".jj" || name == "build" || name == "target" ||
@@ -429,13 +474,100 @@ void IdeShell::refreshWorkspaceFileCache() {
             continue;
         }
         if (it->is_regular_file(ec)) {
-            workspaceFileCache_.push_back(it->path());
+            raw.push_back(it->path());
         }
     }
-    std::sort(workspaceFileCache_.begin(), workspaceFileCache_.end());
+    std::sort(raw.begin(), raw.end());
+    workspaceFileCache_.reserve(raw.size());
+    for (auto& fp : raw) {
+        CachedWorkspaceFile cf;
+        cf.fileName = fp.filename().string();
+        cf.relPath = workspaceRoot_.empty()
+                         ? cf.fileName
+                         : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
+        cf.relPathLower = cf.relPath;
+        std::transform(cf.relPathLower.begin(), cf.relPathLower.end(), cf.relPathLower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        cf.fastKey = fastPathKey(fp.string());
+        const auto [tag, col] = classifyFileTag(fp);
+        cf.tag = tag;
+        cf.tagColor = col;
+        cf.fullPath = std::move(fp);
+        workspaceFileCache_.push_back(std::move(cf));
+    }
+}
+
+void IdeShell::rebuildExplorerTree(const std::string& filterLower) {
+    explorerTreeRoot_ = ExplorerTreeNode{};
+    explorerTreeRoot_.name = workspaceRoot_.filename().string();
+    explorerTreeRoot_.fullPath = workspaceRoot_;
+    explorerTreeRoot_.isDir = true;
+
+    for (const auto& cf : workspaceFileCache_) {
+        if (!filterLower.empty() && cf.relPathLower.find(filterLower) == std::string::npos) {
+            continue;
+        }
+        ExplorerTreeNode* cur = &explorerTreeRoot_;
+        std::filesystem::path acc = workspaceRoot_;
+        const std::size_t lastSlash = cf.relPath.rfind('/');
+        if (lastSlash != std::string::npos) {
+            std::size_t pos = 0;
+            while (pos < lastSlash) {
+                const std::size_t next = cf.relPath.find('/', pos);
+                const std::size_t len = (next == std::string::npos || next > lastSlash) ? (lastSlash - pos) : (next - pos);
+                if (len > 0) {
+                    const std::string part = cf.relPath.substr(pos, len);
+                    if (part != ".") {
+                        acc /= part;
+                        auto& child = cur->dirs[part];
+                        if (child.name.empty()) {
+                            child.name = part;
+                            child.relPath = cf.relPath.substr(0, pos + len);
+                            child.fullPath = acc;
+                            child.isDir = true;
+                        }
+                        cur = &child;
+                    }
+                }
+                if (next == std::string::npos) break;
+                pos = next + 1;
+            }
+        }
+        ExplorerTreeNode fn;
+        fn.name = cf.fileName;
+        fn.fullPath = cf.fullPath;
+        fn.relPath = cf.relPath;
+        fn.fastKey = cf.fastKey;
+        fn.tag = cf.tag;
+        fn.tagColor = cf.tagColor;
+        fn.isDir = false;
+        cur->files.push_back(std::move(fn));
+    }
+    explorerLastFilter_ = filterLower;
+    explorerTreeDirty_ = false;
 }
 
 void IdeShell::pollBackgroundState() {
+    // Poll async VCS refresh without blocking the UI thread
+    if (pendingVcsRefresh_.has_value() &&
+        pendingVcsRefresh_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        VcsSnapshot snap = pendingVcsRefresh_->get();
+        pendingVcsRefresh_.reset();
+        workspaces_ = std::move(snap.workspaces);
+        vcsStatus_ = std::move(snap.status);
+        vcsLog_ = std::move(snap.log);
+        vcsGraphLog_ = std::move(snap.graphLog);
+        vcsBranches_ = std::move(snap.branches);
+        vcsOpLog_ = std::move(snap.opLog);
+        vcsStatusBadgeMap_.clear();
+        for (const auto& st : vcsStatus_) {
+            vcsStatusBadgeMap_[st.path] = st.code;
+        }
+        if (vcsRefreshRequested_) {
+            vcsRefreshRequested_ = false;
+            refreshVcs();
+        }
+    }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
     std::string dapStatus;
@@ -1487,6 +1619,7 @@ void IdeShell::updateLayout() {
 }
 
 void IdeShell::render() {
+    frameProblems_ = collectAllProblems();
     handleShortcuts();
     renderTitleBar();
     renderActivityRail();
@@ -1905,10 +2038,7 @@ void IdeShell::renderActivityRail() {
         const std::string vcsBadge = vcsStatus_.empty() ? std::string{} : std::to_string(std::min<std::size_t>(99, vcsStatus_.size()));
         const std::size_t railUnread = pulse_.unreadCount();
         const std::string pulseBadge = railUnread == 0 ? std::string{} : std::to_string(std::min<std::size_t>(99, railUnread));
-        bool anySessionRunning = false;
-        for (const auto& s : sessions_.listSnapshots()) {
-            if (s.state == zd::process::SessionState::Running) { anySessionRunning = true; break; }
-        }
+        const bool anySessionRunning = sessions_.hasRunningSession();
 
         float y = 6.0f;
         if (railBtn("##r_exp", y, sidebarOpen_ && activeSidebar_ == SidebarView::Explorer, "Explorer",
@@ -2085,95 +2215,31 @@ void IdeShell::renderSidebarExplorer() {
     }
     ImGui::Separator();
 
-    // Build quick VCS status lookup by normalized relative path
-    std::unordered_map<std::string, std::string> gitBadge;
-    for (const auto& st : vcsStatus_) {
-        gitBadge[st.path] = st.code;
-    }
-
-    // Build hierarchical folder tree in-memory from cached files
-    struct TreeNode {
-        std::string name;
-        std::filesystem::path fullPath;
-        std::string relPath;
-        bool isDir = true;
-        std::map<std::string, TreeNode> dirs;
-        std::vector<TreeNode> files;
-    };
-
     std::string filterLow = explorerFilterBuf_;
     std::transform(filterLow.begin(), filterLow.end(), filterLow.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-    TreeNode rootNode;
-    rootNode.name = workspaceRoot_.filename().string();
-    rootNode.fullPath = workspaceRoot_;
-    std::error_code ec;
-    for (const auto& fp : workspaceFileCache_) {
-        const std::string rel = workspaceRoot_.empty()
-                                    ? fp.filename().string()
-                                    : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
-        if (!filterLow.empty()) {
-            std::string rl = rel;
-            std::transform(rl.begin(), rl.end(), rl.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (rl.find(filterLow) == std::string::npos) continue;
-        }
-        TreeNode* cur = &rootNode;
-        const std::filesystem::path relP(rel);
-        const auto parentP = relP.parent_path();
-        std::filesystem::path acc = workspaceRoot_;
-        for (const auto& part : parentP) {
-            const std::string ps = part.string();
-            if (ps.empty() || ps == ".") continue;
-            acc /= ps;
-            auto& child = cur->dirs[ps];
-            if (child.name.empty()) {
-                child.name = ps;
-                child.fullPath = acc;
-                child.isDir = true;
-            }
-            cur = &child;
-        }
-        TreeNode fn;
-        fn.name = fp.filename().string();
-        fn.fullPath = fp;
-        fn.relPath = rel;
-        fn.isDir = false;
-        cur->files.push_back(std::move(fn));
+    if (explorerTreeDirty_ || filterLow != explorerLastFilter_) {
+        rebuildExplorerTree(filterLow);
     }
 
-    auto fileTagAndColor = [](const std::filesystem::path& p) -> std::pair<const char*, ImU32> {
-        std::string ext = p.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") return {"C", palette::kIceBlue};
-        if (ext == ".hpp" || ext == ".h" || ext == ".hxx" || ext == ".hh") return {"H", palette::kAmethyst};
-        if (ext == ".rs") return {"R", palette::kGold};
-        if (ext == ".cmake" || p.filename() == "CMakeLists.txt") return {"M", palette::kCrimsonHot};
-        if (ext == ".md" || ext == ".txt") return {"D", palette::kCyan};
-        if (ext == ".json" || ext == ".toml" || ext == ".yml" || ext == ".yaml") return {"J", palette::kAsh};
-        if (ext == ".ps1" || ext == ".sh") return {"S", palette::kEmerald};
-        return {"·", palette::kDim};
-    };
-
     const bool autoExpand = !filterLow.empty();
-    std::string activePathStr;
+    std::string activePathKey;
     if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
-        activePathStr = normalizePathKey(api->path());
+        activePathKey = fastPathKey(api->path());
     }
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    std::function<void(const TreeNode&)> drawNode = [&](const TreeNode& node) {
+    std::function<void(const ExplorerTreeNode&)> drawNode = [&](const ExplorerTreeNode& node) {
         for (const auto& [dname, dnode] : node.dirs) {
             ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
             if (autoExpand) flags |= ImGuiTreeNodeFlags_DefaultOpen;
-            const bool open = ImGui::TreeNodeEx(("    " + dname + "##dir_" + dnode.fullPath.string()).c_str(), flags);
+            const bool open = ImGui::TreeNodeEx(("    " + dname + "##dir_" + dnode.relPath).c_str(), flags);
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             icons::drawFolder(dl, ImVec2(a.x + 26.0f, (a.y + b.y) * 0.5f), 11.0f,
                               open ? palette::kGold : palette::kAsh, open, 1.2f);
-            if (ImGui::BeginPopupContextItem(("##dctx_" + dnode.fullPath.string()).c_str())) {
+            if (ImGui::BeginPopupContextItem(("##dctx_" + dnode.relPath).c_str())) {
                 if (ImGui::MenuItem("Open Terminal Here")) {
                     auto profiles = zd::process::SessionManager::discoverShellProfiles();
                     if (!profiles.empty()) {
@@ -2201,10 +2267,9 @@ void IdeShell::renderSidebarExplorer() {
             }
         }
         for (const auto& fn : node.files) {
-            const auto [tag, col] = fileTagAndColor(fn.fullPath);
-            const bool isActive = !activePathStr.empty() && normalizePathKey(fn.fullPath.string()) == activePathStr;
-            auto gitIt = gitBadge.find(fn.relPath);
-            const bool dirty = (gitIt != gitBadge.end());
+            const bool isActive = !activePathKey.empty() && fn.fastKey == activePathKey;
+            auto gitIt = vcsStatusBadgeMap_.find(fn.relPath);
+            const bool dirty = (gitIt != vcsStatusBadgeMap_.end());
 
             if (isActive) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.831f, 0.200f, 0.267f, 0.28f));
             ImGui::PushStyleColor(ImGuiCol_Text, dirty ? palette::goldVec()
@@ -2217,14 +2282,14 @@ void IdeShell::renderSidebarExplorer() {
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             // Micro file-type glyph chip
-            drawBadgePill(dl, ImVec2(a.x + 11.0f, (a.y + b.y) * 0.5f), tag,
-                          (col & 0x00FFFFFFu) | 0x36000000u, col);
+            drawBadgePill(dl, ImVec2(a.x + 11.0f, (a.y + b.y) * 0.5f), fn.tag,
+                          (fn.tagColor & 0x00FFFFFFu) | 0x36000000u, fn.tagColor);
             if (dirty) {
                 ImU32 gCol = palette::kGold;
                 if (gitIt->second.find('?') != std::string::npos) gCol = palette::kCyan;
                 else if (gitIt->second.find('A') != std::string::npos) gCol = palette::kEmerald;
                 else if (gitIt->second.find('D') != std::string::npos || gitIt->second.find('C') != std::string::npos) gCol = palette::kCrimsonHot;
-                dl->AddText(ImVec2(b.x - 14.0f, a.y + 1.0f), gCol, gitIt->second.c_str());
+                dl->AddText(ImVec2(b.x - 16.0f, a.y + 1.0f), gCol, gitIt->second.c_str());
             }
 
             if (ImGui::BeginPopupContextItem(("##ef_ctx_" + fn.relPath).c_str())) {
@@ -2238,7 +2303,7 @@ void IdeShell::renderSidebarExplorer() {
         if (workspaceFileCache_.empty()) {
             ImGui::TextDisabled("No workspace files. Click 'Open'.");
         } else {
-            drawNode(rootNode);
+            drawNode(explorerTreeRoot_);
         }
     }
     endHiddenScroll();
@@ -2310,13 +2375,12 @@ void IdeShell::renderSidebarVcs() {
         }
     }
 
-    if (vcs_.isGitAvailable() && vcs_.repoKind() != zd::vcs::RepoKind::None) {
-        auto gitExe = zd::lsp::findExecutable("git").value_or("git").string();
-        if (ImGui::SmallButton("Fetch")) launchCommandInTerminal("git fetch", gitExe, {"fetch", "--all", "--prune"});
+    if (vcs_.isGitAvailable() && vcs_.repoKind() != zd::vcs::RepoKind::None && !cachedGitExe_.empty()) {
+        if (ImGui::SmallButton("Fetch")) launchCommandInTerminal("git fetch", cachedGitExe_, {"fetch", "--all", "--prune"});
         ImGui::SameLine();
-        if (ImGui::SmallButton("Pull")) launchCommandInTerminal("git pull", gitExe, {"pull", "--rebase"});
+        if (ImGui::SmallButton("Pull")) launchCommandInTerminal("git pull", cachedGitExe_, {"pull", "--rebase"});
         ImGui::SameLine();
-        if (ImGui::SmallButton("Push")) launchCommandInTerminal("git push", gitExe, {"push"});
+        if (ImGui::SmallButton("Push")) launchCommandInTerminal("git push", cachedGitExe_, {"push"});
     }
 
     if (ImGui::BeginTabBar("##zd_vcs_studio_tabs")) {
@@ -2666,16 +2730,25 @@ void IdeShell::renderSidebarIntel() {
                 wrapBeforeButton("Snippets##cpp_sn");
                 if (ImGui::SmallButton("Snippets##cpp_sn")) showSnippetsModal_ = true;
 
-                const std::string src = readFileText(activeFile);
+                const std::string activeStr = activeFile.string();
+                auto* activeApiPtr = workbench_.activeApi();
+                const int activeVer = activeApiPtr ? activeApiPtr->version() : 0;
+                if (activeStr != cppCachePath_ || activeVer != cppCacheVersion_) {
+                    const std::string src = activeApiPtr ? activeApiPtr->text() : readFileText(activeFile);
+                    cppOutlineCache_ = zd::cpp::CppTools::parseOutline(src);
+                    cppIncludesCache_ = zd::cpp::CppTools::parseIncludes(src);
+                    cppCachePath_ = activeStr;
+                    cppCacheVersion_ = activeVer;
+                }
                 if (ImGui::CollapsingHeader("Symbol Outline", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    for (const auto& sym : zd::cpp::CppTools::parseOutline(src)) {
+                    for (const auto& sym : cppOutlineCache_) {
                         if (ImGui::Selectable(("[" + sym.kind + "] " + sym.name + " :" + std::to_string(sym.line)).c_str())) {
                             openFileAtLocation(activeFile, sym.line, 1);
                         }
                     }
                 }
                 if (ImGui::CollapsingHeader("Includes")) {
-                    for (const auto& inc : zd::cpp::CppTools::parseIncludes(src)) {
+                    for (const auto& inc : cppIncludesCache_) {
                         const std::string txt = (inc.isSystem ? "<" : "\"") + inc.header + (inc.isSystem ? ">" : "\"");
                         if (ImGui::Selectable((txt + " :" + std::to_string(inc.line)).c_str())) {
                             openFileAtLocation(activeFile, inc.line, 1);
@@ -3247,11 +3320,8 @@ void IdeShell::renderBottomDrawer() {
             if (clicked) activeBottom_ = tab;
         };
 
-        bool anyRunning = false;
-        for (const auto& s : sessions_.listSnapshots()) {
-            if (s.state == zd::process::SessionState::Running) { anyRunning = true; break; }
-        }
-        const auto diagCount = collectAllProblems().size();
+        const bool anyRunning = sessions_.hasRunningSession();
+        const auto diagCount = frameProblems_.size();
         const std::string probLabel = "Problems (" + std::to_string(diagCount) + ")";
         const std::size_t unread = pulse_.unreadCount();
         const std::string pulseLabel = unread > 0 ? ("Pulse (" + std::to_string(unread) + ")") : "Pulse";
@@ -3307,10 +3377,10 @@ void IdeShell::renderBottomTerminal() {
         ImGui::SetTooltip("Interactive VT/xterm screen & full key capture (auto-enables on alt-screen apps like ir)");
     }
 
-    if (auto irExe = zd::lsp::findExecutable("ir")) {
+    if (!cachedIrExe_.empty()) {
         auto irBtn = [&](const char* lbl, const char* cmd) {
             wrapBeforeButton(lbl);
-            if (ImGui::SmallButton(lbl)) launchCommandInTerminal(lbl, irExe->string(), {cmd}, true);
+            if (ImGui::SmallButton(lbl)) launchCommandInTerminal(lbl, cachedIrExe_, {cmd}, true);
         };
         irBtn("ir pmon", "pmon");
         irBtn("ir nettop", "nettop");
@@ -3319,7 +3389,7 @@ void IdeShell::renderBottomTerminal() {
         irBtn("ir sysinfo", "sysinfo");
     }
 
-    const auto list = sessions_.listSnapshots();
+    const auto list = sessions_.listSessionSummaries();
     for (const auto& s : list) {
         const std::string lbl = "#" + std::to_string(s.id) + " " + s.label;
         wrapBeforeButton(lbl.c_str());
@@ -3577,7 +3647,7 @@ std::vector<IdeShell::UnifiedProblem> IdeShell::collectAllProblems() const {
 }
 
 void IdeShell::renderBottomProblems() {
-    const auto diags = collectAllProblems();
+    const auto& diags = frameProblems_;
     int nErr = 0, nWarn = 0, nInfo = 0;
     for (const auto& d : diags) {
         if (d.severity == "error") ++nErr;
@@ -4042,7 +4112,7 @@ void IdeShell::renderStatusBar() {
         ImGui::TextColored(palette::goldVec(), "%s", curBranch.c_str());
 
         ImGui::SameLine(0.0f, 12.0f);
-        const auto diags = collectAllProblems();
+        const auto& diags = frameProblems_;
         int errs = 0, warns = 0;
         for (const auto& d : diags) {
             if (d.severity == "error") ++errs;
@@ -4880,10 +4950,10 @@ void IdeShell::renderCommandPaletteModal() {
     add("Git", "Stage All", "", [&]() { vcs_.stageAll(); refreshVcs(); });
     add("Git", "Unstage All", "", [&]() { vcs_.unstageAll(); refreshVcs(); });
     add("Git", "Undo Last jj Operation", "", [&]() { vcs_.undoLastOperation(); refreshVcs(); });
-    if (auto gitExe = zd::lsp::findExecutable("git")) {
-        add("Git", "Fetch All", "", [this, gitExe]() { launchCommandInTerminal("git fetch", gitExe->string(), {"fetch", "--all", "--prune"}); });
-        add("Git", "Pull --rebase", "", [this, gitExe]() { launchCommandInTerminal("git pull", gitExe->string(), {"pull", "--rebase"}); });
-        add("Git", "Push", "", [this, gitExe]() { launchCommandInTerminal("git push", gitExe->string(), {"push"}); });
+    if (!cachedGitExe_.empty()) {
+        add("Git", "Fetch All", "", [this]() { launchCommandInTerminal("git fetch", cachedGitExe_, {"fetch", "--all", "--prune"}); });
+        add("Git", "Pull --rebase", "", [this]() { launchCommandInTerminal("git pull", cachedGitExe_, {"pull", "--rebase"}); });
+        add("Git", "Push", "", [this]() { launchCommandInTerminal("git push", cachedGitExe_, {"push"}); });
     }
 
     // Views
@@ -4906,14 +4976,14 @@ void IdeShell::renderCommandPaletteModal() {
     // Terminal & ir TUI Apps
     add("Terminal", "New Shell Session", "", [&]() { launchNewShell(); });
     add("Terminal", "Toggle TUI Mode", "", [&]() { terminalTuiMode_ = !terminalTuiMode_; openBottomTab(BottomTab::Terminal); });
-    if (auto irExe = zd::lsp::findExecutable("ir")) {
+    if (!cachedIrExe_.empty()) {
         for (const char* tool : {"pmon", "nettop", "fm", "gitv", "gitinfo", "sysinfo", "envv", "dua", "dbview", "request"}) {
             std::string t = tool;
-            add("TUI", "ir " + t, "", [this, irExe, t]() { launchCommandInTerminal("ir " + t, irExe->string(), {t}, true); });
+            add("TUI", "ir " + t, "", [this, t]() { launchCommandInTerminal("ir " + t, cachedIrExe_, {t}, true); });
         }
-        add("TUI", "ir edit (active file)", "", [this, irExe]() {
+        add("TUI", "ir edit (active file)", "", [this]() {
             if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
-                launchCommandInTerminal("ir edit", irExe->string(), {"edit", api->path()}, true);
+                launchCommandInTerminal("ir edit", cachedIrExe_, {"edit", api->path()}, true);
             }
         });
     }
@@ -4923,15 +4993,12 @@ void IdeShell::renderCommandPaletteModal() {
         items.push_back({c.category, c.title, "", [this, id = c.id]() { plugins_.executeCommand(id); }});
     }
 
-    // Workspace files (cap to keep palette fast)
-    std::error_code ec;
+    // Workspace files (precomputed relative paths, capped to keep palette instant)
     int fileHits = 0;
-    for (const auto& fp : workspaceFileCache_) {
+    for (const auto& cf : workspaceFileCache_) {
         if (fileHits >= 30) break;
-        const std::string rel = workspaceRoot_.empty() ? fp.filename().string()
-                                                       : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
-        if (matches("file", rel)) {
-            items.push_back({"File", rel, "", [this, fp]() { openFileAtLocation(fp, 1, 1); }});
+        if (matches("file", cf.relPath)) {
+            items.push_back({"File", cf.relPath, "", [this, fp = cf.fullPath]() { openFileAtLocation(fp, 1, 1); }});
             ++fileHits;
         }
     }

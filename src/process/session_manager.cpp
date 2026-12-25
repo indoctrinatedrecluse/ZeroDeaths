@@ -549,6 +549,28 @@ std::vector<SessionSnapshot> SessionManager::listSnapshots() const {
     return out;
 }
 
+std::vector<SessionSummary> SessionManager::listSessionSummaries() const {
+    std::vector<SessionSummary> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.reserve(sessions_.size());
+    for (const auto& [id, sess] : sessions_) {
+        std::lock_guard<std::mutex> sLock(sess->mutex);
+        out.push_back({sess->id, sess->spec.label, sess->spec.kind, sess->state, sess->exitCode});
+    }
+    std::sort(out.begin(), out.end(),
+              [](const SessionSummary& a, const SessionSummary& b) { return a.id < b.id; });
+    return out;
+}
+
+bool SessionManager::hasRunningSession() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [id, sess] : sessions_) {
+        std::lock_guard<std::mutex> sLock(sess->mutex);
+        if (sess->state == SessionState::Running) return true;
+    }
+    return false;
+}
+
 std::vector<ShellProfile> SessionManager::discoverShellProfiles() {
     std::vector<ShellProfile> profiles;
 #ifdef _WIN32

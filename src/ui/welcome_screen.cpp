@@ -136,7 +136,7 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
 
         const char* subtitle = "C/C++ Systems IDE  •  Tree-sitter  •  clangd  •  lldb-dap  •  CMake + Ninja  •  Jujutsu";
         const ImVec2 ss = ImGui::CalcTextSize(subtitle);
-        ImGui::SetCursorPos(ImVec2(cx - ss.x * 0.5f, cy));
+        ImGui::SetCursorPos(ImVec2(std::max(16.0f, cx - ss.x * 0.5f), cy));
         ImGui::TextColored(palette::ashVec(), "%s", subtitle);
         cy += ss.y + 16.0f;
 
@@ -145,15 +145,7 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
                                      std::min(220.0f, winSize.x * 0.34f),
                                      palette::kBone,
                                      palette::kCrimsonHot);
-        cy += 24.0f;
-
-        // 2x3 Obsidian Glass Action Cards with icons, subtitles & hover glow
-        const int cols = (winSize.x >= 720.0f) ? 3 : 2;
-        const float gap = 12.0f;
-        const float cardW = std::min(232.0f, (winSize.x - 72.0f - gap * (cols - 1)) / cols);
-        const float cardH = 58.0f;
-        const float rowW = cardW * cols + gap * (cols - 1);
-        const float startX = cx - rowW * 0.5f;
+        cy += 22.0f;
 
         struct ActionCard {
             const char* id;
@@ -172,11 +164,34 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
             {"##wc_tc",  "Toolchains", "MSVC, Clang, GCC, SDK Inventory", palette::kEmerald, 5, callbacks.onOpenToolchain},
         };
 
+        // Dynamically size cards to fit text cleanly at any font scale & window size
+        float maxTextW = 0.0f;
+        float textH = ImGui::GetTextLineHeight();
+        for (int i = 0; i < 6; ++i) {
+            maxTextW = std::max(maxTextW, ImGui::CalcTextSize(cards[i].title).x);
+            maxTextW = std::max(maxTextW, ImGui::CalcTextSize(cards[i].desc).x);
+        }
+        const float textOffsetX = 46.0f;
+        const float padRight = 16.0f;
+        const float idealCardW = textOffsetX + maxTextW + padRight;
+        const float gap = 12.0f;
+        const float availRowW = std::max(220.0f, winSize.x - 72.0f);
+        int cols = 1;
+        if (availRowW >= idealCardW * 3.0f + gap * 2.0f) cols = 3;
+        else if (availRowW >= idealCardW * 2.0f + gap) cols = 2;
+        else if (winSize.x >= 720.0f) cols = 2;
+
+        const float cardW = std::min(std::max(240.0f, idealCardW),
+                                     (availRowW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
+        const float cardH = std::max(60.0f, textH * 2.0f + 26.0f);
+        const float rowW = cardW * static_cast<float>(cols) + gap * static_cast<float>(cols - 1);
+        const float startX = cx - rowW * 0.5f;
+
         for (int i = 0; i < 6; ++i) {
             const int col = i % cols;
             const int row = i / cols;
-            const float px = startX + col * (cardW + gap);
-            const float py = cy + row * (cardH + gap);
+            const float px = startX + static_cast<float>(col) * (cardW + gap);
+            const float py = cy + static_cast<float>(row) * (cardH + gap);
 
             ImGui::SetCursorPos(ImVec2(px, py));
             const bool clicked = ImGui::InvisibleButton(cards[i].id, ImVec2(cardW, cardH));
@@ -197,7 +212,7 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
                                    (cards[i].accent & 0x00FFFFFFu) | 0xAA000000u, 7.0f, 1.0f);
             }
 
-            const ImVec2 ic(a.x + 25.0f, (a.y + b.y) * 0.5f);
+            const ImVec2 ic(a.x + 24.0f, (a.y + b.y) * 0.5f);
             const ImU32 iCol = hov ? palette::kIvory : cards[i].accent;
             switch (cards[i].iconKind) {
             case 0: icons::drawBuild(dl, ic, 20.0f, iCol, 1.5f); break;
@@ -208,8 +223,14 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
             case 5: icons::drawWrench(dl, ic, 19.0f, iCol, 1.5f); break;
             }
 
-            dl->AddText(ImVec2(a.x + 46.0f, a.y + 12.0f), hov ? palette::kIvory : palette::kBone, cards[i].title);
-            dl->AddText(ImVec2(a.x + 46.0f, a.y + 32.0f), palette::kAsh, cards[i].desc);
+            // Vertically center & hard-clip text inside card bounds so nothing ever spills out
+            const float blockH = textH * 2.0f + 4.0f;
+            const float textTop = a.y + (cardH - blockH) * 0.5f;
+            dl->PushClipRect(ImVec2(a.x + textOffsetX - 2.0f, a.y + 4.0f),
+                             ImVec2(b.x - 8.0f, b.y - 4.0f), true);
+            dl->AddText(ImVec2(a.x + textOffsetX, textTop), hov ? palette::kIvory : palette::kBone, cards[i].title);
+            dl->AddText(ImVec2(a.x + textOffsetX, textTop + textH + 4.0f), palette::kAsh, cards[i].desc);
+            dl->PopClipRect();
 
             if (clicked) {
                 visible = false;
@@ -218,38 +239,46 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
         }
 
         const int totalRows = (6 + cols - 1) / cols;
-        cy += totalRows * (cardH + gap) + 16.0f;
+        cy += static_cast<float>(totalRows) * (cardH + gap) + 18.0f;
 
-        // Primary CTA button
+        // Primary CTA button sized dynamically to label + padding
         const char* enterLabel = "Enter Editor Canvas";
-        const float enterW = 196.0f;
+        const ImVec2 es = ImGui::CalcTextSize(enterLabel);
+        const float enterW = std::max(210.0f, es.x + 48.0f);
+        const float enterH = std::max(36.0f, es.y + 16.0f);
         ImGui::SetCursorPos(ImVec2(cx - enterW * 0.5f, cy));
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.831f, 0.200f, 0.267f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.941f, 0.290f, 0.361f, 1.00f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.557f, 0.110f, 0.165f, 1.00f));
-        if (ImGui::Button(enterLabel, ImVec2(enterW, 34.0f))) {
+        if (ImGui::Button(enterLabel, ImVec2(enterW, enterH))) {
             visible = false;
             if (callbacks.onDismiss) callbacks.onDismiss();
         }
         ImGui::PopStyleColor(3);
-        cy += 50.0f;
+        cy += enterH + 18.0f;
 
-        // Keycap cheat-sheet strip
-        if (winSize.x >= 620.0f && cy + 28.0f < winSize.y - 32.0f) {
-            const float stripW = 610.0f;
-            ImGui::SetCursorPos(ImVec2(std::max(12.0f, cx - stripW * 0.5f), cy));
-            renderKeycapChip("Ctrl+Shift+P", true);
-            ImGui::TextDisabled("Palette"); ImGui::SameLine(0, 14);
-            renderKeycapChip("Ctrl+Shift+F", true);
-            ImGui::TextDisabled("Search"); ImGui::SameLine(0, 14);
-            renderKeycapChip("Ctrl+Shift+G", true);
-            ImGui::TextDisabled("Git"); ImGui::SameLine(0, 14);
-            renderKeycapChip("Alt+O", true);
-            ImGui::TextDisabled("H/S"); ImGui::SameLine(0, 14);
-            renderKeycapChip("F5", true);
-            ImGui::TextDisabled("Debug"); ImGui::SameLine(0, 14);
-            renderKeycapChip("Ctrl+`", true);
-            ImGui::TextDisabled("TUI");
+        // Dynamically centered keycap cheat-sheet strip
+        struct HintPair { const char* key; const char* desc; };
+        static const HintPair kHints[] = {
+            {"Ctrl+Shift+P", "Palette"},
+            {"Ctrl+Shift+F", "Search"},
+            {"Ctrl+Shift+G", "Git"},
+            {"Alt+O", "H/S"},
+            {"F5", "Debug"},
+            {"Ctrl+`", "TUI"},
+        };
+        float stripW = 0.0f;
+        for (int i = 0; i < 6; ++i) {
+            stripW += ImGui::CalcTextSize(kHints[i].key).x + 11.0f + 6.0f +
+                      ImGui::CalcTextSize(kHints[i].desc).x + (i < 5 ? 14.0f : 0.0f);
+        }
+        if (winSize.x >= stripW + 32.0f && cy + textH + 12.0f < winSize.y - 34.0f) {
+            ImGui::SetCursorPos(ImVec2(cx - stripW * 0.5f, cy));
+            for (int i = 0; i < 6; ++i) {
+                renderKeycapChip(kHints[i].key, true);
+                ImGui::TextDisabled("%s", kHints[i].desc);
+                if (i < 5) ImGui::SameLine(0, 14);
+            }
         }
 
         const char* footer = "ZERO DEATHS  •  Apache-2.0  •  Core: Ned (MIT)  •  No Forgiveness, Zero Crashes";

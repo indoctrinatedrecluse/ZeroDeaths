@@ -53,6 +53,14 @@ struct SessionLaunchSpec {
     std::size_t maxScrollbackLines = 4000;
 };
 
+struct SessionSummary {
+    std::uint64_t id = 0;
+    std::string label;
+    SessionKind kind = SessionKind::Tool;
+    SessionState state = SessionState::Starting;
+    int exitCode = 0;
+};
+
 struct SessionSnapshot {
     std::uint64_t id = 0;
     std::string label;
@@ -89,6 +97,8 @@ class SessionManager {
     SessionSnapshot snapshot(std::uint64_t sessionId) const;
     TerminalScreen::Snapshot screenSnapshot(std::uint64_t sessionId) const;
     std::vector<SessionSnapshot> listSnapshots() const;
+    std::vector<SessionSummary> listSessionSummaries() const;
+    bool hasRunningSession() const;
 
     static std::vector<ShellProfile> discoverShellProfiles();
 

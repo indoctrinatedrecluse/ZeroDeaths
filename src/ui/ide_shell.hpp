@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <future>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -329,6 +330,17 @@ class IdeShell {
     int pausedLine_ = 0;
 
     // VCS / Diff state
+    struct VcsSnapshot {
+        std::vector<zd::vcs::WorkspaceInfo> workspaces;
+        std::vector<zd::vcs::StatusEntry> status;
+        std::vector<zd::vcs::LogEntry> log;
+        std::vector<zd::vcs::LogEntry> graphLog;
+        std::vector<zd::vcs::BranchInfo> branches;
+        std::vector<zd::vcs::OpLogEntry> opLog;
+    };
+    std::optional<std::future<VcsSnapshot>> pendingVcsRefresh_;
+    bool vcsRefreshRequested_ = false;
+    std::unordered_map<std::string, std::string> vcsStatusBadgeMap_;
     std::vector<zd::vcs::WorkspaceInfo> workspaces_;
     std::vector<zd::vcs::StatusEntry> vcsStatus_;
     std::vector<zd::vcs::LogEntry> vcsLog_;
@@ -381,11 +393,41 @@ class IdeShell {
     std::string lastPreviewText_;
     bool showCppPreviewModal_ = false;
 
-    // Explorer context menu / cache
+    // Explorer context menu / cached tree (eliminates per-frame filesystem I/O)
+    struct CachedWorkspaceFile {
+        std::filesystem::path fullPath;
+        std::string fileName;
+        std::string relPath;
+        std::string relPathLower;
+        std::string fastKey;
+        const char* tag = "·";
+        unsigned int tagColor = 0;
+    };
+    struct ExplorerTreeNode {
+        std::string name;
+        std::filesystem::path fullPath;
+        std::string relPath;
+        std::string fastKey;
+        const char* tag = "·";
+        unsigned int tagColor = 0;
+        bool isDir = true;
+        std::map<std::string, ExplorerTreeNode> dirs;
+        std::vector<ExplorerTreeNode> files;
+    };
     bool useEnhancedExplorer_ = true;
     char explorerFilterBuf_[128]{};
     std::filesystem::path contextMenuTargetFile_;
-    std::vector<std::filesystem::path> workspaceFileCache_;
+    std::vector<CachedWorkspaceFile> workspaceFileCache_;
+    ExplorerTreeNode explorerTreeRoot_;
+    bool explorerTreeDirty_ = true;
+    std::string explorerLastFilter_;
+    std::vector<UnifiedProblem> frameProblems_;
+    std::string cachedIrExe_;
+    std::string cachedGitExe_;
+    std::string cppCachePath_;
+    int cppCacheVersion_ = -1;
+    std::vector<zd::cpp::OutlineSymbol> cppOutlineCache_;
+    std::vector<zd::cpp::IncludeEntry> cppIncludesCache_;
     bool paletteNeedsFocus_ = false;
     int paletteSelectedIdx_ = 0;
     int problemSeverityFilter_ = -1; // -1=All, 0=Error, 1=Warning, 2=Info
@@ -393,6 +435,7 @@ class IdeShell {
     std::string pendingDapStatus_;
     std::string acpWorkspaceCwd_;
     void refreshWorkspaceFileCache();
+    void rebuildExplorerTree(const std::string& filterLower);
 
     // Intel / Quality state
     char patternBuf_[256]{};
