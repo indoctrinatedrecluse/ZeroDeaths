@@ -207,4 +207,58 @@ void drawSidebarToggle(ImDrawList* dl, ImVec2 c, float s, ImU32 col, bool active
     dl->AddLine({split, c.y - hh}, {split, c.y + hh}, col, st);
 }
 
+void drawFolder(ImDrawList* dl, ImVec2 c, float s, ImU32 col, bool open, float st) {
+    const float hw = s * 0.46f;
+    const float hh = s * 0.34f;
+    ImVec2 pts[6] = {
+        {c.x - hw, c.y - hh},
+        {c.x - hw * 0.25f, c.y - hh},
+        {c.x - hw * 0.05f, c.y - hh * 0.55f},
+        {c.x + hw, c.y - hh * 0.55f},
+        {c.x + hw, c.y + hh},
+        {c.x - hw, c.y + hh},
+    };
+    if (open) {
+        dl->AddConvexPolyFilled(pts, 6, (col & 0x00FFFFFFu) | 0x3A000000u);
+    }
+    dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, st);
+}
+
+void drawPulseWave(ImDrawList* dl, ImVec2 c, float s, ImU32 col, float st) {
+    const float hw = s * 0.48f;
+    const float hh = s * 0.38f;
+    ImVec2 pts[6] = {
+        {c.x - hw, c.y},
+        {c.x - hw * 0.42f, c.y},
+        {c.x - hw * 0.18f, c.y - hh},
+        {c.x + hw * 0.16f, c.y + hh},
+        {c.x + hw * 0.42f, c.y},
+        {c.x + hw, c.y},
+    };
+    dl->AddPolyline(pts, 6, col, 0, st);
+}
+
+void drawShield(ImDrawList* dl, ImVec2 c, float s, ImU32 col, float st) {
+    const float hw = s * 0.38f;
+    const float hh = s * 0.44f;
+    ImVec2 pts[5] = {
+        {c.x, c.y - hh},
+        {c.x + hw, c.y - hh * 0.62f},
+        {c.x + hw * 0.78f, c.y + hh * 0.36f},
+        {c.x, c.y + hh},
+        {c.x - hw * 0.78f, c.y + hh * 0.36f},
+    };
+    ImVec2 full[6] = {pts[0], pts[1], pts[2], pts[3], pts[4], {c.x - hw, c.y - hh * 0.62f}};
+    dl->AddPolyline(full, 6, col, ImDrawFlags_Closed, st);
+}
+
+void drawExtensions(ImDrawList* dl, ImVec2 c, float s, ImU32 col, float st) {
+    const float r = s * 0.34f;
+    // Four interlocking squares / foundry blocks
+    dl->AddRect({c.x - r, c.y - r}, {c.x - 1.0f, c.y - 1.0f}, col, 1.5f, 0, st);
+    dl->AddRect({c.x + 1.0f, c.y + 1.0f}, {c.x + r, c.y + r}, col, 1.5f, 0, st);
+    dl->AddRect({c.x - r, c.y + 1.0f}, {c.x - 1.0f, c.y + r}, col, 1.5f, 0, st);
+    dl->AddRectFilled({c.x + 1.5f, c.y - r - 1.0f}, {c.x + r + 1.0f, c.y - 1.5f}, col, 1.5f);
+}
+
 } // namespace zd::ui::icons

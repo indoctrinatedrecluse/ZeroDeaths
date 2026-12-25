@@ -6,6 +6,7 @@
 #include "json.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <sstream>
@@ -78,11 +79,33 @@ std::string runResolveCli(const std::filesystem::path& exe, const std::string& s
 
     std::string out;
     char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(outRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        out.append(buf, n);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (std::chrono::steady_clock::now() < deadline) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr)) {
+            break;
+        }
+        if (avail > 0) {
+            DWORD n = 0;
+            const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf)));
+            if (!ReadFile(outRead, buf, toRead, &n, nullptr) || n == 0) break;
+            out.append(buf, n);
+            continue;
+        }
+        if (WaitForSingleObject(pi.hProcess, 15) == WAIT_OBJECT_0) {
+            // Drain any remaining output
+            while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+                DWORD n = 0;
+                const DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf)));
+                if (!ReadFile(outRead, buf, toRead, &n, nullptr) || n == 0) break;
+                out.append(buf, n);
+            }
+            break;
+        }
     }
-    WaitForSingleObject(pi.hProcess, 5000);
+    if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 1);
+    }
     CloseHandle(outRead);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

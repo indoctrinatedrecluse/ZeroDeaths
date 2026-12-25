@@ -23,5 +23,9 @@ void drawConfigure(ImDrawList* dl, ImVec2 center, float size, ImU32 color, float
 void drawMiniSkull(ImDrawList* dl, ImVec2 center, float size, ImU32 bone, ImU32 eyeAccent);
 void drawCrossbonesDivider(ImDrawList* dl, ImVec2 center, float halfWidth, ImU32 bone, ImU32 accent);
 void drawSidebarToggle(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool active, float stroke = 1.5f);
+void drawFolder(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool open, float stroke = 1.3f);
+void drawPulseWave(ImDrawList* dl, ImVec2 center, float size, ImU32 color, float stroke = 1.5f);
+void drawShield(ImDrawList* dl, ImVec2 center, float size, ImU32 color, float stroke = 1.5f);
+void drawExtensions(ImDrawList* dl, ImVec2 center, float size, ImU32 color, float stroke = 1.5f);
 
 } // namespace zd::ui::icons

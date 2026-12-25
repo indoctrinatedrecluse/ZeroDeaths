@@ -363,10 +363,15 @@ class IdeShell {
 
     // Explorer context menu / cache
     bool useEnhancedExplorer_ = true;
+    char explorerFilterBuf_[128]{};
     std::filesystem::path contextMenuTargetFile_;
     std::vector<std::filesystem::path> workspaceFileCache_;
     bool paletteNeedsFocus_ = false;
     int paletteSelectedIdx_ = 0;
+    int problemSeverityFilter_ = -1; // -1=All, 0=Error, 1=Warning, 2=Info
+    bool testsFailedOnly_ = false;
+    std::string pendingDapStatus_;
+    std::string acpWorkspaceCwd_;
     void refreshWorkspaceFileCache();
 
     // Intel / Quality state

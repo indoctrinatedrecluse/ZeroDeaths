@@ -204,6 +204,10 @@ void AcpSessionManager::agentReaderLoop() {
 void AcpSessionManager::stopAgentProcess() {
     agentRunning_.store(false);
 #ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lock(transportMutex_);
+        if (stdinWrite_) { CloseHandle(static_cast<HANDLE>(stdinWrite_)); stdinWrite_ = nullptr; }
+    }
     if (processHandle_) {
         TerminateProcess(static_cast<HANDLE>(processHandle_), 0);
     }
@@ -211,7 +215,6 @@ void AcpSessionManager::stopAgentProcess() {
         readerThread_.join();
     }
     std::lock_guard<std::mutex> lock(transportMutex_);
-    if (stdinWrite_) { CloseHandle(static_cast<HANDLE>(stdinWrite_)); stdinWrite_ = nullptr; }
     if (stdoutRead_) { CloseHandle(static_cast<HANDLE>(stdoutRead_)); stdoutRead_ = nullptr; }
     if (threadHandle_) { CloseHandle(static_cast<HANDLE>(threadHandle_)); threadHandle_ = nullptr; }
     if (processHandle_) { CloseHandle(static_cast<HANDLE>(processHandle_)); processHandle_ = nullptr; }

@@ -7,6 +7,7 @@
 #include "core/ide_state.hpp"
 #include "process/ansi_parser.hpp"
 #include "ui/skull_icons.hpp"
+#include "ui/theme.hpp"
 #include "workbench.h"
 #ifdef _WIN32
 #include "util/windows_window.h"
@@ -27,6 +28,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace zd::ui {
@@ -151,7 +153,7 @@ IdeShell::IdeShell(Workbench& workbench,
             debugFrames_.clear();
             debugScopes_.clear();
             debugVariables_.clear();
-            statusMessage_ = "Debug session ended";
+            pendingDapStatus_ = "Debug session ended";
         }
     });
 
@@ -159,13 +161,18 @@ IdeShell::IdeShell(Workbench& workbench,
         if (msg.contains("id") && msg["id"].is_number_integer()) {
             const int id = msg["id"].get<int>();
             if (id == 1 && msg.contains("result")) {
+                std::string cwdCopy;
+                {
+                    std::lock_guard<std::mutex> lock(aiChatMutex_);
+                    cwdCopy = acpWorkspaceCwd_;
+                }
                 // Initialize succeeded -> create tracked multi-turn session
                 acp_.sendNdjson({
                     {"jsonrpc", "2.0"},
                     {"id", 2},
                     {"method", "session/new"},
                     {"params", {
-                        {"cwd", workspaceRoot_.empty() ? std::string(".") : workspaceRoot_.string()},
+                        {"cwd", cwdCopy.empty() ? std::string(".") : cwdCopy},
                         {"mcpServers", nlohmann::json::array()},
                     }},
                 });
@@ -238,6 +245,10 @@ IdeShell::IdeShell(Workbench& workbench,
 
 void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     workspaceRoot_ = root;
+    {
+        std::lock_guard<std::mutex> lock(aiChatMutex_);
+        acpWorkspaceCwd_ = root.string();
+    }
     workbench_.projectRoot = root.string();
     if (workbench_.fileExplorer) {
         workbench_.fileExplorer->projectRoot = root.string();
@@ -422,14 +433,23 @@ void IdeShell::refreshWorkspaceFileCache() {
 }
 
 void IdeShell::pollBackgroundState() {
-    // Process thread-safe jump request from DAP stopped event on the main UI thread
+    // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
+    std::string dapStatus;
     {
         std::lock_guard<std::mutex> lock(dapEventsMutex_);
         if (pendingDebugJump_.active) {
             jump = pendingDebugJump_;
             pendingDebugJump_.active = false;
         }
+        if (!pendingDapStatus_.empty()) {
+            dapStatus = std::move(pendingDapStatus_);
+            pendingDapStatus_.clear();
+        }
+    }
+    if (!dapStatus.empty()) {
+        statusMessage_ = dapStatus;
+        pushToast(dapStatus, ToastKind::Info);
     }
     if (jump.active && !jump.file.empty() && jump.line > 0) {
         openFileAtLocation(jump.file, jump.line, jump.column);
@@ -1537,13 +1557,16 @@ void IdeShell::renderTitleBar() {
         const float winW = ImGui::GetWindowWidth();
         const float h = kTitleBarH;
 
-        // Bottom hairline border
+        // Top crimson ember hairline across window width + bottom steel rule
+        drawGlowRule(dl, wp.x, wp.x + winW, wp.y, kCrimson);
         dl->AddLine(ImVec2(wp.x, wp.y + h - 1.0f), ImVec2(wp.x + winW, wp.y + h - 1.0f), kSteel, 1.0f);
 
         float x = 10.0f;
-        // Skull logo icon
+        // Skull logo icon with subtle ember halo
         if (logoTexture != 0) {
             const float iconSz = 24.0f;
+            dl->AddCircleFilled(ImVec2(wp.x + x + iconSz * 0.5f, wp.y + h * 0.5f),
+                                14.0f, IM_COL32(212, 51, 68, 30), 20);
             ImGui::SetCursorPos(ImVec2(x, (h - iconSz) * 0.5f));
             ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(logoTexture)),
                          ImVec2(iconSz, iconSz));
@@ -1553,15 +1576,15 @@ void IdeShell::renderTitleBar() {
             x += 26.0f;
         }
 
-        // Title wordmark
+        // Engraved title wordmark + subtle version badge
         const char* title = "ZERO DEATHS";
         const ImVec2 ts = ImGui::CalcTextSize(title);
         ImGui::SetCursorPos(ImVec2(x, (h - ts.y) * 0.5f));
-        ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "%s", title);
-        x += ts.x + 14.0f;
-
-        // Small crimson diamond accent
-        dl->AddCircleFilled(ImVec2(wp.x + x - 6.0f, wp.y + h * 0.5f), 2.5f, kCrimson);
+        ImGui::TextColored(palette::ivoryVec(), "%s", title);
+        x += ts.x + 8.0f;
+        drawBadgePill(dl, ImVec2(wp.x + x + 16.0f, wp.y + h * 0.5f), "v0.1",
+                      IM_COL32(212, 51, 68, 52), palette::kBone);
+        x += 40.0f;
 
         // Helper that excludes menu/button rects from HTCAPTION so clicks always reach ImGui
         auto markClient = [](ImVec2 a, ImVec2 b) {
@@ -1602,8 +1625,11 @@ void IdeShell::renderTitleBar() {
             if (ImGui::MenuItem("Open Folder...")) {
                 if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
             }
-            if (ImGui::MenuItem("Save Active File")) {
-                if (auto* api = workbench_.activeApi()) api->save();
+            if (ImGui::MenuItem("Save Active File", "Ctrl+S")) {
+                if (auto* api = workbench_.activeApi()) {
+                    if (formatOnSave_) triggerFormatActiveFile();
+                    else api->save();
+                }
             }
             if (ImGui::MenuItem("Format Active File (clang-format)")) {
                 triggerFormatActiveFile();
@@ -1843,22 +1869,39 @@ void IdeShell::renderActivityRail() {
         const ImVec2 wp = ImGui::GetWindowPos();
         dl->AddLine(ImVec2(wp.x + kRailW - 1.0f, wp.y), ImVec2(wp.x + kRailW - 1.0f, wp.y + railH), kSteel, 1.0f);
 
-        auto railBtn = [&](const char* id, float y, bool active, const char* tip, auto drawFn) {
+        auto railBtn = [&](const char* id, float y, bool active, const char* tip, auto drawFn,
+                           const char* badge = nullptr, ImU32 badgeBg = palette::kCrimson, bool liveDot = false) {
             ImGui::SetCursorPos(ImVec2(0.0f, y));
             const bool hit = ImGui::InvisibleButton(id, ImVec2(kRailW, 44.0f));
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             const bool hov = ImGui::IsItemHovered();
             if (active) {
-                dl->AddRectFilled(a, ImVec2(a.x + 3.0f, b.y), kCrimson);
-                dl->AddRectFilled(ImVec2(a.x + 3.0f, a.y), b, IM_COL32(200, 50, 65, 22));
+                dl->AddRectFilled(ImVec2(a.x, a.y + 7.0f), ImVec2(a.x + 3.0f, b.y - 7.0f), palette::kCrimsonHot, 2.0f);
+                dl->AddRectFilledMultiColor(ImVec2(a.x + 3.0f, a.y), b,
+                                            IM_COL32(212, 51, 68, 42), IM_COL32(212, 51, 68, 4),
+                                            IM_COL32(212, 51, 68, 4), IM_COL32(212, 51, 68, 42));
             } else if (hov) {
-                dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 16));
+                dl->AddRectFilled(ImVec2(a.x + 4.0f, a.y + 3.0f), ImVec2(b.x - 4.0f, b.y - 3.0f),
+                                  IM_COL32(255, 255, 255, 16), 5.0f);
             }
             if (hov) ImGui::SetTooltip("%s", tip);
-            drawFn(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (active || hov) ? kBone : kAsh);
+            drawFn(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), (active || hov) ? palette::kIvory : palette::kAsh);
+            if (badge && badge[0] != '\0') {
+                drawBadgePill(dl, ImVec2(b.x - 11.0f, a.y + 11.0f), badge, badgeBg, palette::kIvory);
+            } else if (liveDot) {
+                drawStatusDot(dl, ImVec2(b.x - 10.0f, a.y + 11.0f), 3.0f, palette::kEmerald, true);
+            }
             return hit;
         };
+
+        const std::string vcsBadge = vcsStatus_.empty() ? std::string{} : std::to_string(std::min<std::size_t>(99, vcsStatus_.size()));
+        const std::size_t railUnread = pulse_.unreadCount();
+        const std::string pulseBadge = railUnread == 0 ? std::string{} : std::to_string(std::min<std::size_t>(99, railUnread));
+        bool anySessionRunning = false;
+        for (const auto& s : sessions_.listSnapshots()) {
+            if (s.state == zd::process::SessionState::Running) { anySessionRunning = true; break; }
+        }
 
         float y = 6.0f;
         if (railBtn("##r_exp", y, sidebarOpen_ && activeSidebar_ == SidebarView::Explorer, "Explorer",
@@ -1871,20 +1914,22 @@ void IdeShell::renderActivityRail() {
             selectSidebar(SidebarView::Build);
         y += 44.0f;
 
-        if (railBtn("##r_vcs", y, sidebarOpen_ && activeSidebar_ == SidebarView::Vcs, "Workspace Studio (jj + Git)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawVcsBranch(dl, c, 20.0f, col); })) {
+        if (railBtn("##r_vcs", y, sidebarOpen_ && activeSidebar_ == SidebarView::Vcs, "Git Studio (jj + Git  Ctrl+Shift+G)",
+                    [&](ImVec2 c, ImU32 col) { icons::drawVcsBranch(dl, c, 20.0f, col); },
+                    vcsBadge.c_str(), palette::kGold)) {
             selectSidebar(SidebarView::Vcs);
             refreshVcs();
         }
         y += 44.0f;
 
-        if (railBtn("##r_int", y, sidebarOpen_ && activeSidebar_ == SidebarView::Intel, "Search & Intel (ast-grep / SCIP)",
+        if (railBtn("##r_int", y, sidebarOpen_ && activeSidebar_ == SidebarView::Intel, "Search, C++ & Intel (Ctrl+Shift+F)",
                     [&](ImVec2 c, ImU32 col) { icons::drawSearchAst(dl, c, 20.0f, col); }))
             selectSidebar(SidebarView::Intel);
         y += 44.0f;
 
-        if (railBtn("##r_dbg", y, sidebarOpen_ && activeSidebar_ == SidebarView::Debug, "Debug (lldb-dap)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawDebug(dl, c, 20.0f, col); }))
+        if (railBtn("##r_dbg", y, sidebarOpen_ && activeSidebar_ == SidebarView::Debug, "Debug (lldb-dap  F5)",
+                    [&](ImVec2 c, ImU32 col) { icons::drawDebug(dl, c, 20.0f, col); },
+                    nullptr, palette::kEmerald, dap_.isRunning()))
             selectSidebar(SidebarView::Debug);
         y += 44.0f;
 
@@ -1904,13 +1949,22 @@ void IdeShell::renderActivityRail() {
         y += 44.0f;
 
         if (railBtn("##r_ext", y, sidebarOpen_ && activeSidebar_ == SidebarView::Extensions, "Foundry & Resolve (Extensions / Conflicts)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawConfigure(dl, c, 19.0f, lastPlan_.valid ? col : kCrimsonHot, 1.6f); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawExtensions(dl, c, 19.0f, lastPlan_.valid ? col : palette::kCrimsonHot, 1.6f); },
+                    lastPlan_.valid ? nullptr : "!", palette::kCrimson))
             selectSidebar(SidebarView::Extensions);
 
-        // Pinned bottom icons: Brand-new Terminal prompt icon + Welcome skull
-        float by = railH - 96.0f;
-        if (railBtn("##r_term", by, bottomOpen_ && activeBottom_ == BottomTab::Terminal, "Terminal / Sessions",
-                    [&](ImVec2 c, ImU32 col) { icons::drawTerminalPrompt(dl, c, 20.0f, col, kCrimsonHot); })) {
+        // Pinned bottom icons: Terminal prompt (live dot when running) + Pulse + Welcome skull
+        float by = railH - 140.0f;
+        if (railBtn("##r_pulse", by, bottomOpen_ && activeBottom_ == BottomTab::Notifications, "Pulse Notifications Center",
+                    [&](ImVec2 c, ImU32 col) { icons::drawPulseWave(dl, c, 20.0f, railUnread > 0 ? palette::kCrimsonHot : col, 1.6f); },
+                    pulseBadge.c_str(), palette::kCrimson)) {
+            if (bottomOpen_ && activeBottom_ == BottomTab::Notifications) bottomOpen_ = false;
+            else openBottomTab(BottomTab::Notifications);
+        }
+        by += 44.0f;
+        if (railBtn("##r_term", by, bottomOpen_ && activeBottom_ == BottomTab::Terminal, "Terminal / TUI Sessions (Ctrl+`)",
+                    [&](ImVec2 c, ImU32 col) { icons::drawTerminalPrompt(dl, c, 20.0f, col, palette::kCrimsonHot); },
+                    nullptr, palette::kEmerald, anySessionRunning)) {
             if (bottomOpen_ && activeBottom_ == BottomTab::Terminal) bottomOpen_ = false;
             else openBottomTab(BottomTab::Terminal);
         }
@@ -1961,14 +2015,16 @@ void IdeShell::renderSidebarDrawer() {
 }
 
 void IdeShell::renderSidebarExplorer() {
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "EXPLORER");
-    ImGui::SameLine(std::max(80.0f, ImGui::GetContentRegionAvail().x - 104.0f));
+    drawPanelHeader("EXPLORER", workspaceRoot_.empty() ? "" : workspaceRoot_.filename().string().c_str(), palette::kCrimson);
+    ImGui::SetNextItemWidth(-108.0f);
+    ImGui::InputTextWithHint("##zd_exp_filter", "Filter files...", explorerFilterBuf_, sizeof(explorerFilterBuf_));
+    ImGui::SameLine();
     if (ImGui::SmallButton(useEnhancedExplorer_ ? "Ned" : "ZD")) {
         useEnhancedExplorer_ = !useEnhancedExplorer_;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Zero Deaths right-click tree vs Ned tree");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Zero Deaths tree vs Ned tree");
     ImGui::SameLine();
-    if (ImGui::SmallButton("Open...")) {
+    if (ImGui::SmallButton("Open")) {
         if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
     }
     ImGui::SetNextItemWidth(-48.0f);
@@ -1987,7 +2043,6 @@ void IdeShell::renderSidebarExplorer() {
             pushToast("Create failed: " + sr.error, ToastKind::Error);
         }
     }
-    ImGui::Separator();
 
     if (!useEnhancedExplorer_) {
         if (workbench_.fileExplorer) workbench_.fileExplorer->renderFileExplorer(-1.0f);
@@ -1996,6 +2051,7 @@ void IdeShell::renderSidebarExplorer() {
 
     if (ImGui::SmallButton("Refresh##exp_ref")) {
         refreshWorkspaceFileCache();
+        refreshVcs();
     }
     ImGui::SameLine();
     if (ImGui::SmallButton("H/S")) switchHeaderSourceActive();
@@ -2006,30 +2062,162 @@ void IdeShell::renderSidebarExplorer() {
             runSingleFile(api->path(), false);
         }
     }
+    ImGui::Separator();
+
+    // Build quick VCS status lookup by normalized relative path
+    std::unordered_map<std::string, std::string> gitBadge;
+    for (const auto& st : vcsStatus_) {
+        gitBadge[st.path] = st.code;
+    }
+
+    // Build hierarchical folder tree in-memory from cached files
+    struct TreeNode {
+        std::string name;
+        std::filesystem::path fullPath;
+        std::string relPath;
+        bool isDir = true;
+        std::map<std::string, TreeNode> dirs;
+        std::vector<TreeNode> files;
+    };
+
+    std::string filterLow = explorerFilterBuf_;
+    std::transform(filterLow.begin(), filterLow.end(), filterLow.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    TreeNode rootNode;
+    rootNode.name = workspaceRoot_.filename().string();
+    rootNode.fullPath = workspaceRoot_;
+    std::error_code ec;
+    for (const auto& fp : workspaceFileCache_) {
+        const std::string rel = workspaceRoot_.empty()
+                                    ? fp.filename().string()
+                                    : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
+        if (!filterLow.empty()) {
+            std::string rl = rel;
+            std::transform(rl.begin(), rl.end(), rl.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (rl.find(filterLow) == std::string::npos) continue;
+        }
+        TreeNode* cur = &rootNode;
+        const std::filesystem::path relP(rel);
+        const auto parentP = relP.parent_path();
+        std::filesystem::path acc = workspaceRoot_;
+        for (const auto& part : parentP) {
+            const std::string ps = part.string();
+            if (ps.empty() || ps == ".") continue;
+            acc /= ps;
+            auto& child = cur->dirs[ps];
+            if (child.name.empty()) {
+                child.name = ps;
+                child.fullPath = acc;
+                child.isDir = true;
+            }
+            cur = &child;
+        }
+        TreeNode fn;
+        fn.name = fp.filename().string();
+        fn.fullPath = fp;
+        fn.relPath = rel;
+        fn.isDir = false;
+        cur->files.push_back(std::move(fn));
+    }
+
+    auto fileTagAndColor = [](const std::filesystem::path& p) -> std::pair<const char*, ImU32> {
+        std::string ext = p.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".c") return {"C", palette::kIceBlue};
+        if (ext == ".hpp" || ext == ".h" || ext == ".hxx" || ext == ".hh") return {"H", palette::kAmethyst};
+        if (ext == ".rs") return {"R", palette::kGold};
+        if (ext == ".cmake" || p.filename() == "CMakeLists.txt") return {"M", palette::kCrimsonHot};
+        if (ext == ".md" || ext == ".txt") return {"D", palette::kCyan};
+        if (ext == ".json" || ext == ".toml" || ext == ".yml" || ext == ".yaml") return {"J", palette::kAsh};
+        if (ext == ".ps1" || ext == ".sh") return {"S", palette::kEmerald};
+        return {"·", palette::kDim};
+    };
+
+    const bool autoExpand = !filterLow.empty();
+    std::string activePathStr;
+    if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+        activePathStr = normalizePathKey(api->path());
+    }
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    std::function<void(const TreeNode&)> drawNode = [&](const TreeNode& node) {
+        for (const auto& [dname, dnode] : node.dirs) {
+            ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth;
+            if (autoExpand) flags |= ImGuiTreeNodeFlags_DefaultOpen;
+            const bool open = ImGui::TreeNodeEx(("    " + dname + "##dir_" + dnode.fullPath.string()).c_str(), flags);
+            const ImVec2 a = ImGui::GetItemRectMin();
+            const ImVec2 b = ImGui::GetItemRectMax();
+            icons::drawFolder(dl, ImVec2(a.x + 26.0f, (a.y + b.y) * 0.5f), 11.0f,
+                              open ? palette::kGold : palette::kAsh, open, 1.2f);
+            if (ImGui::BeginPopupContextItem(("##dctx_" + dnode.fullPath.string()).c_str())) {
+                if (ImGui::MenuItem("Open Terminal Here")) {
+                    auto profiles = zd::process::SessionManager::discoverShellProfiles();
+                    if (!profiles.empty()) {
+                        zd::process::SessionLaunchSpec spec;
+                        spec.label = "Shell (" + dname + ")";
+                        spec.kind = zd::process::SessionKind::Shell;
+                        spec.executable = profiles[0].executable;
+                        spec.args = profiles[0].args;
+                        spec.workingDirectory = dnode.fullPath;
+                        spec.usePseudoConsole = true;
+                        selectedSessionId_ = sessions_.start(spec);
+                        openBottomTab(BottomTab::Terminal);
+                    }
+                }
+#ifdef _WIN32
+                if (ImGui::MenuItem("Reveal in File Explorer")) {
+                    ShellExecuteA(nullptr, "open", "explorer.exe", dnode.fullPath.string().c_str(), nullptr, SW_SHOWNORMAL);
+                }
+#endif
+                ImGui::EndPopup();
+            }
+            if (open) {
+                drawNode(dnode);
+                ImGui::TreePop();
+            }
+        }
+        for (const auto& fn : node.files) {
+            const auto [tag, col] = fileTagAndColor(fn.fullPath);
+            const bool isActive = !activePathStr.empty() && normalizePathKey(fn.fullPath.string()) == activePathStr;
+            auto gitIt = gitBadge.find(fn.relPath);
+            const bool dirty = (gitIt != gitBadge.end());
+
+            if (isActive) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.831f, 0.200f, 0.267f, 0.28f));
+            ImGui::PushStyleColor(ImGuiCol_Text, dirty ? palette::goldVec()
+                                                       : (isActive ? palette::ivoryVec() : palette::boneVec()));
+            if (ImGui::Selectable(("     " + fn.name + "##ef_" + fn.relPath).c_str(), isActive)) {
+                openFileAtLocation(fn.fullPath, 1, 1);
+            }
+            ImGui::PopStyleColor(isActive ? 2 : 1);
+
+            const ImVec2 a = ImGui::GetItemRectMin();
+            const ImVec2 b = ImGui::GetItemRectMax();
+            // Micro file-type glyph chip
+            drawBadgePill(dl, ImVec2(a.x + 11.0f, (a.y + b.y) * 0.5f), tag,
+                          (col & 0x00FFFFFFu) | 0x36000000u, col);
+            if (dirty) {
+                ImU32 gCol = palette::kGold;
+                if (gitIt->second.find('?') != std::string::npos) gCol = palette::kCyan;
+                else if (gitIt->second.find('A') != std::string::npos) gCol = palette::kEmerald;
+                else if (gitIt->second.find('D') != std::string::npos || gitIt->second.find('C') != std::string::npos) gCol = palette::kCrimsonHot;
+                dl->AddText(ImVec2(b.x - 14.0f, a.y + 1.0f), gCol, gitIt->second.c_str());
+            }
+
+            if (ImGui::BeginPopupContextItem(("##ef_ctx_" + fn.relPath).c_str())) {
+                renderFileContextMenu(fn.fullPath);
+                ImGui::EndPopup();
+            }
+        }
+    };
 
     if (ImGui::BeginChild("##zd_exp_tree", ImVec2(0, 0), false)) {
         if (workspaceFileCache_.empty()) {
-            ImGui::TextDisabled("No workspace files. Click 'Open...'.");
-        }
-        std::error_code ec;
-        for (const auto& fp : workspaceFileCache_) {
-            const std::string rel = workspaceRoot_.empty()
-                                        ? fp.filename().string()
-                                        : std::filesystem::relative(fp, workspaceRoot_, ec).generic_string();
-            const bool isCpp = zd::cpp::CppTools::isCppSource(fp);
-            const bool isHdr = zd::cpp::CppTools::isCppHeader(fp);
-            if (isCpp) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.80f, 1.0f, 1.0f));
-            else if (isHdr) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.84f, 0.65f, 1.0f, 1.0f));
-
-            if (ImGui::Selectable((rel + "##ef_" + rel).c_str())) {
-                openFileAtLocation(fp, 1, 1);
-            }
-            if (isCpp || isHdr) ImGui::PopStyleColor();
-
-            if (ImGui::BeginPopupContextItem(("##ef_ctx_" + rel).c_str())) {
-                renderFileContextMenu(fp);
-                ImGui::EndPopup();
-            }
+            ImGui::TextDisabled("No workspace files. Click 'Open'.");
+        } else {
+            drawNode(rootNode);
         }
     }
     ImGui::EndChild();
@@ -3002,30 +3190,53 @@ void IdeShell::renderBottomDrawer() {
     if (ImGui::Begin("##zd_bottom_drawer", nullptr, flags)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 wp = ImGui::GetWindowPos();
-        dl->AddLine(wp, ImVec2(wp.x + w, wp.y), kSteel, 1.0f);
+        dl->AddLine(wp, ImVec2(wp.x + w, wp.y), palette::kSteel, 1.0f);
 
-        auto tabBtn = [&](const char* label, BottomTab tab) {
+        auto tabBtn = [&](const char* label, BottomTab tab, ImU32 dotCol = 0, bool pulseDot = false) {
             const bool active = (activeBottom_ == tab);
-            if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
-            if (ImGui::SmallButton(label)) activeBottom_ = tab;
-            if (active) ImGui::PopStyleColor();
-            ImGui::SameLine();
+            const ImVec2 ls = ImGui::CalcTextSize(label);
+            const float padX = dotCol ? 16.0f : 10.0f;
+            const float bw = ls.x + padX + 8.0f;
+            const bool clicked = ImGui::InvisibleButton(label, ImVec2(bw, 24.0f));
+            const ImVec2 a = ImGui::GetItemRectMin();
+            const ImVec2 b = ImGui::GetItemRectMax();
+            const bool hov = ImGui::IsItemHovered();
+            if (active) {
+                dl->AddRectFilled(a, b, IM_COL32(212, 51, 68, 22), 4.0f);
+                dl->AddRectFilled(ImVec2(a.x + 4.0f, b.y - 2.0f), ImVec2(b.x - 4.0f, b.y), palette::kCrimsonHot, 1.0f);
+            } else if (hov) {
+                dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 14), 4.0f);
+            }
+            float tx = a.x + 8.0f;
+            if (dotCol) {
+                drawStatusDot(dl, ImVec2(tx + 3.0f, (a.y + b.y) * 0.5f), 2.6f, dotCol, pulseDot);
+                tx += 10.0f;
+            }
+            dl->AddText(ImVec2(tx, a.y + (b.y - a.y - ls.y) * 0.5f - 1.0f),
+                        active ? palette::kIvory : (hov ? palette::kBone : palette::kAsh), label);
+            if (clicked) activeBottom_ = tab;
+            ImGui::SameLine(0.0f, 3.0f);
         };
 
+        bool anyRunning = false;
+        for (const auto& s : sessions_.listSnapshots()) {
+            if (s.state == zd::process::SessionState::Running) { anyRunning = true; break; }
+        }
         const auto diagCount = collectAllProblems().size();
         const std::string probLabel = "Problems (" + std::to_string(diagCount) + ")";
         const std::size_t unread = pulse_.unreadCount();
         const std::string pulseLabel = unread > 0 ? ("Pulse (" + std::to_string(unread) + ")") : "Pulse";
-        tabBtn("Terminal / Sessions", BottomTab::Terminal);
-        tabBtn(probLabel.c_str(), BottomTab::Problems);
-        tabBtn("Debug & Watch", BottomTab::DebugConsole);
+        tabBtn("Terminal / TUI", BottomTab::Terminal, anyRunning ? palette::kEmerald : 0, anyRunning);
+        tabBtn(probLabel.c_str(), BottomTab::Problems, diagCount > 0 ? palette::kCrimsonHot : 0, false);
+        tabBtn("Debug & Watch", BottomTab::DebugConsole, dap_.isRunning() ? palette::kGold : 0, dap_.isRunning());
         tabBtn("Diff & Merge", BottomTab::Diff);
         tabBtn("Tests & Sanitizers", BottomTab::Tests);
-        tabBtn(pulseLabel.c_str(), BottomTab::Notifications);
+        tabBtn(pulseLabel.c_str(), BottomTab::Notifications, unread > 0 ? palette::kCrimsonHot : 0, unread > 0);
 
-        ImGui::SetCursorPosX(w - 28.0f);
+        ImGui::SetCursorPosX(w - 30.0f);
         if (ImGui::SmallButton("X##zd_close_bot")) bottomOpen_ = false;
-        ImGui::Separator();
+        drawGlowRule(dl, wp.x, wp.x + w, ImGui::GetCursorScreenPos().y - 1.0f, IM_COL32(72, 86, 112, 180));
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
         switch (activeBottom_) {
         case BottomTab::Terminal: renderBottomTerminal(); break;
@@ -3157,11 +3368,13 @@ void IdeShell::renderBottomTerminal() {
                 dl->AddRect(origin, ImVec2(origin.x + boxSize.x, origin.y + boxSize.y), kCrimson, 2.0f, 0, 1.5f);
             }
 
-            // Render cell grid with truecolor/256-color fg/bg & inverse video
+            // Render cell grid with bounds safety, truecolor/256-color fg/bg & inverse video
             for (int r = 0; r < scr.rows; ++r) {
                 const float y = origin.y + static_cast<float>(r) * cellH;
                 for (int c = 0; c < scr.cols; ++c) {
-                    const auto& cell = scr.cells[static_cast<std::size_t>(r * scr.cols + c)];
+                    const std::size_t cellIdx = static_cast<std::size_t>(r * scr.cols + c);
+                    if (cellIdx >= scr.cells.size()) break;
+                    const auto& cell = scr.cells[cellIdx];
                     const float x = origin.x + static_cast<float>(c) * cellW;
                     ImU32 fg = cell.inverse ? cell.bg : cell.fg;
                     ImU32 bg = cell.inverse ? cell.fg : cell.bg;
@@ -3335,26 +3548,65 @@ std::vector<IdeShell::UnifiedProblem> IdeShell::collectAllProblems() const {
 
 void IdeShell::renderBottomProblems() {
     const auto diags = collectAllProblems();
+    int nErr = 0, nWarn = 0, nInfo = 0;
+    for (const auto& d : diags) {
+        if (d.severity == "error") ++nErr;
+        else if (d.severity == "warning") ++nWarn;
+        else ++nInfo;
+    }
+
+    auto sevPill = [&](const char* lbl, int val, ImVec4 activeCol) {
+        const bool active = (problemSeverityFilter_ == val);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, activeCol);
+        if (ImGui::SmallButton(lbl)) problemSeverityFilter_ = val;
+        if (active) ImGui::PopStyleColor();
+        ImGui::SameLine();
+    };
+    sevPill(("All (" + std::to_string(diags.size()) + ")").c_str(), -1, palette::crimsonVec(0.85f));
+    sevPill(("Errors (" + std::to_string(nErr) + ")").c_str(), 0, palette::crimsonVec(0.9f));
+    sevPill(("Warnings (" + std::to_string(nWarn) + ")").c_str(), 1, palette::goldVec(0.75f));
+    sevPill(("Info (" + std::to_string(nInfo) + ")").c_str(), 2, palette::blueVec(0.70f));
+
+    if (!diags.empty() && ImGui::SmallButton("Copy All")) {
+        std::ostringstream oss;
+        for (const auto& d : diags) {
+            oss << "[" << d.origin << "][" << d.severity << "] " << d.file << ":" << d.line << " " << d.message << "\n";
+        }
+        ImGui::SetClipboardText(oss.str().c_str());
+        pushToast("Copied diagnostics to clipboard", ToastKind::Info);
+    }
+
     if (diags.empty()) {
-        ImGui::TextDisabled("Zero build or clangd problems. Everything holds together.");
+        ImGui::Spacing();
+        ImGui::TextColored(palette::emeraldVec(), "● Zero build, clangd, or clang-tidy problems.");
         return;
     }
     if (ImGui::BeginChild("##zd_probs", ImVec2(0, 0), true)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
         for (std::size_t i = 0; i < diags.size(); ++i) {
             const auto& d = diags[i];
-            ImVec4 col(0.68f, 0.78f, 0.92f, 1.0f);
-            if (d.severity == "error") col = ImVec4(0.95f, 0.32f, 0.35f, 1.0f);
-            else if (d.severity == "warning") col = ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
-            else if (d.severity == "hint") col = ImVec4(0.65f, 0.65f, 0.65f, 1.0f);
+            if (problemSeverityFilter_ == 0 && d.severity != "error") continue;
+            if (problemSeverityFilter_ == 1 && d.severity != "warning") continue;
+            if (problemSeverityFilter_ == 2 && (d.severity == "error" || d.severity == "warning")) continue;
+
+            ImU32 stripe = palette::kIceBlue;
+            ImVec4 col = palette::blueVec();
+            if (d.severity == "error") { stripe = palette::kCrimsonHot; col = palette::crimsonVec(); }
+            else if (d.severity == "warning") { stripe = palette::kGold; col = palette::goldVec(); }
+            else if (d.severity == "hint") { stripe = palette::kAsh; col = palette::ashVec(); }
+
             ImGui::PushStyleColor(ImGuiCol_Text, col);
-            const std::string label = "[" + d.origin + "][" + d.severity + "] " +
+            const std::string label = "  [" + d.origin + "] " +
                                       std::filesystem::path(d.file).filename().string() + ":" +
                                       std::to_string(d.line) +
                                       (d.code.empty() ? "" : (" " + d.code)) +
-                                      " " + d.message + "##p" + std::to_string(i);
+                                      "  " + d.message + "##p" + std::to_string(i);
             if (ImGui::Selectable(label.c_str())) {
                 openFileAtLocation(d.file, d.line, d.column);
             }
+            const ImVec2 a = ImGui::GetItemRectMin();
+            const ImVec2 b = ImGui::GetItemRectMax();
+            dl->AddRectFilled(ImVec2(a.x, a.y + 1.0f), ImVec2(a.x + 3.0f, b.y - 1.0f), stripe, 1.0f);
             ImGui::PopStyleColor();
         }
     }
@@ -3496,15 +3748,31 @@ void IdeShell::renderBottomTests() {
         for (const auto& r : ctestResults_) {
             if (r.passed) ++passCount;
         }
+        const float frac = static_cast<float>(passCount) / static_cast<float>(std::max<std::size_t>(1, ctestResults_.size()));
+        const bool allPass = (passCount == static_cast<int>(ctestResults_.size()));
         ImGui::SameLine();
-        ImGui::TextColored(passCount == static_cast<int>(ctestResults_.size())
-                               ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
-                               : ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
-                           "  %d / %zu passed", passCount, ctestResults_.size());
+        ImGui::Checkbox("Failed Only", &testsFailedOnly_);
+        ImGui::SameLine();
+        if (!allPass && toolchain_.ctest.found && ImGui::SmallButton("Re-run Failed")) {
+            zd::process::SessionLaunchSpec spec;
+            spec.label = "CTest (Failed)";
+            spec.kind = zd::process::SessionKind::Test;
+            spec.executable = toolchain_.ctest.path.string();
+            spec.args = {"--test-dir", cmake_.activeBuildDir().string(), "--rerun-failed", "--output-on-failure"};
+            spec.workingDirectory = workspaceRoot_;
+            lastTestSid_ = sessions_.start(spec);
+            selectedSessionId_ = lastTestSid_;
+            openBottomTab(BottomTab::Terminal);
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, allPass ? palette::emeraldVec() : palette::crimsonVec());
+        ImGui::ProgressBar(frac, ImVec2(140.0f, 14.0f),
+                           (std::to_string(passCount) + "/" + std::to_string(ctestResults_.size())).c_str());
+        ImGui::PopStyleColor();
         if (ImGui::BeginChild("##zd_ctest_tree", ImVec2(0, 92.0f), true)) {
             for (const auto& r : ctestResults_) {
-                ImGui::TextColored(r.passed ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
-                                            : ImVec4(0.95f, 0.35f, 0.35f, 1.0f),
+                if (testsFailedOnly_ && r.passed) continue;
+                ImGui::TextColored(r.passed ? palette::emeraldVec() : palette::crimsonVec(),
                                    "%s", r.passed ? "[PASS]" : "[FAIL]");
                 ImGui::SameLine();
                 ImGui::Text("%s  (%.2fs)", r.name.c_str(), r.timeSeconds);
@@ -3719,7 +3987,8 @@ void IdeShell::renderStatusBar() {
     ImGui::SetNextWindowSize(ImVec2(vp->Size.x, kStatusBarH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.039f, 0.047f, 0.063f, 1.00f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.035f, 0.043f, 0.063f, 1.00f));
 
     const ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -3729,43 +3998,51 @@ void IdeShell::renderStatusBar() {
     if (ImGui::Begin("##zd_status_bar", nullptr, flags)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 wp = ImGui::GetWindowPos();
-        dl->AddLine(wp, ImVec2(wp.x + vp->Size.x, wp.y), kSteel, 1.0f);
+        drawGlowRule(dl, wp.x, wp.x + vp->Size.x, wp.y, palette::kCrimson);
 
-        icons::drawMiniSkull(dl, ImVec2(wp.x + 16.0f, wp.y + kStatusBarH * 0.5f), 14.0f, kBone, kCrimson);
+        icons::drawMiniSkull(dl, ImVec2(wp.x + 15.0f, wp.y + kStatusBarH * 0.5f), 14.0f, palette::kBone, palette::kCrimsonHot);
         ImGui::SetCursorPosX(30.0f);
-        ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "%s", zd::vcs::repoKindLabel(vcs_.repoKind()));
+        std::string curBranch = zd::vcs::repoKindLabel(vcs_.repoKind());
+        for (const auto& b : vcsBranches_) {
+            if (b.isCurrent) { curBranch = b.name; break; }
+        }
+        ImGui::TextColored(palette::goldVec(), "%s", curBranch.c_str());
 
-        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::SameLine(0.0f, 12.0f);
         const auto diags = collectAllProblems();
         int errs = 0, warns = 0;
         for (const auto& d : diags) {
             if (d.severity == "error") ++errs;
             else if (d.severity == "warning") ++warns;
         }
+        if (errs > 0) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.831f, 0.200f, 0.267f, 0.72f));
         if (ImGui::SmallButton(("E:" + std::to_string(errs) + "  W:" + std::to_string(warns)).c_str())) {
             openBottomTab(BottomTab::Problems);
         }
+        if (errs > 0) ImGui::PopStyleColor();
 
-        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::SameLine(0.0f, 6.0f);
         const std::size_t pulseUnread = pulse_.unreadCount();
-        if (pulseUnread > 0) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
+        if (pulseUnread > 0) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.831f, 0.200f, 0.267f, 0.85f));
         if (ImGui::SmallButton(("Pulse:" + std::to_string(pulseUnread)).c_str())) {
             openBottomTab(BottomTab::Notifications);
         }
         if (pulseUnread > 0) ImGui::PopStyleColor();
 
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
-            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::SameLine(0.0f, 6.0f);
             if (ImGui::SmallButton("Fmt")) triggerFormatActiveFile();
-            ImGui::SameLine(0.0f, 4.0f);
+            ImGui::SameLine(0.0f, 3.0f);
             if (ImGui::SmallButton("Tidy")) triggerTidyActiveFile();
         }
 
-        ImGui::SameLine(0.0f, 16.0f);
+        ImGui::SameLine(0.0f, 14.0f);
         auto pill = [&](const char* name, bool ok) {
-            ImGui::TextColored(ok ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f) : ImVec4(0.55f, 0.54f, 0.50f, 1.0f),
-                               "%s %s", ok ? "●" : "○", name);
-            ImGui::SameLine(0.0f, 12.0f);
+            const ImVec2 sp = ImGui::GetCursorScreenPos();
+            drawStatusDot(dl, ImVec2(sp.x + 4.0f, sp.y + 8.0f), 2.6f, ok ? palette::kEmerald : palette::kDim, false);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 10.0f);
+            ImGui::TextColored(ok ? palette::boneVec() : palette::ashVec(0.7f), "%s", name);
+            ImGui::SameLine(0.0f, 10.0f);
         };
         pill("clangd", toolchain_.clangd.found);
         pill("lldb-dap", toolchain_.lldbDap.found);
@@ -3775,33 +4052,41 @@ void IdeShell::renderStatusBar() {
             ImGui::TextDisabled("|  %s", statusMessage_.c_str());
         }
 
-        const char* right = "C++20  •  UTF-8  •  Zero Deaths v0.1.0";
-        const float rw = ImGui::CalcTextSize(right).x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, vp->Size.x - rw - 16.0f));
-        ImGui::TextDisabled("%s", right);
+        std::string right = "C++20  •  UTF-8  •  Zero Deaths v0.1.0";
+        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+            right = std::filesystem::path(api->path()).filename().string() + "  •  " + right;
+        }
+        const float rw = ImGui::CalcTextSize(right.c_str()).x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, vp->Size.x - rw - 14.0f));
+        ImGui::TextDisabled("%s", right.c_str());
     }
     ImGui::End();
     ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 }
 
 void IdeShell::renderAboutModal() {
     if (!showAbout_) return;
+    drawModalBackdrop(0.50f);
     if (!ImGui::Begin("About Zero Deaths", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::End();
         return;
     }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimson);
     if (logoTexture != 0) {
-        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(logoTexture)), ImVec2(72.0f, 72.0f));
-        ImGui::SameLine();
+        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(logoTexture)), ImVec2(76.0f, 76.0f));
+        ImGui::SameLine(0.0f, 14.0f);
     }
     ImGui::BeginGroup();
-    ImGui::Text("Zero Deaths C/C++ IDE");
-    ImGui::TextDisabled("Version 0.1.0  •  Apache License 2.0");
+    ImGui::TextColored(palette::ivoryVec(), "ZERO DEATHS C/C++ IDE");
+    ImGui::TextColored(palette::goldVec(), "Version 0.1.0  •  Apache License 2.0");
     ImGui::Spacing();
     ImGui::TextWrapped("Built on Ned (MIT), Dear ImGui (MIT), Tree-sitter (MIT), "
                        "LLVM/clangd/lldb-dap (Apache-2.0 WITH LLVM-exception), "
-                       "CMake, Ninja, and colocated Jujutsu (jj) + Git.");
+                       "CMake, Ninja, colocated Jujutsu (jj) + Git, "
+                       "and pure-permissive Rust sidecars (zd-ai + zd-resolve).");
     ImGui::TextDisabled("See NOTICE, THIRD_PARTY_NOTICES.md, and THIRD_PARTY_LICENSES.md.");
     ImGui::EndGroup();
     ImGui::End();
@@ -3824,6 +4109,11 @@ void IdeShell::handleShortcuts() {
     }
     // Yield all IDE shortcuts while interactive TUI terminal has keyboard focus
     if (terminalTuiFocused_) {
+        return;
+    }
+    // Ctrl+S: Format on Save (when enabled in Zero Deaths Settings)
+    if (ctrl && !shift && !alt && formatOnSave_ && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        triggerFormatActiveFile();
         return;
     }
     // Ctrl+Shift+P: Unified Command Palette
@@ -4061,22 +4351,26 @@ void IdeShell::renderToasts() {
         else if (t.kind == ToastKind::Warning) accent = ImVec4(0.95f, 0.78f, 0.30f, alpha);
         else if (t.kind == ToastKind::Error) accent = ImVec4(0.95f, 0.32f, 0.35f, alpha);
 
-        const float tw = std::clamp(ImGui::CalcTextSize(t.text.c_str()).x + 34.0f, 180.0f, 440.0f);
-        const float th = 30.0f;
+        const float tw = std::clamp(ImGui::CalcTextSize(t.text.c_str()).x + 42.0f, 200.0f, 460.0f);
+        const float th = 34.0f;
         yOff -= th;
-        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - tw - 14.0f, yOff));
+        const float slide = (age < 0.22) ? (1.0f - static_cast<float>(age / 0.22)) * 28.0f : 0.0f;
+        ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - tw - 14.0f + slide, yOff));
         ImGui::SetNextWindowSize(ImVec2(tw, th));
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.085f, 0.100f, 0.135f, 0.96f));
-        ImGui::PushStyleColor(ImGuiCol_Border, accent);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 5.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.067f, 0.078f, 0.110f, 0.97f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.28f, 0.36f, 0.85f * alpha));
         const std::string winId = "##zd_toast_" + std::to_string(i);
         if (ImGui::Begin(winId.c_str(), nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
                          ImGuiWindowFlags_NoFocusOnAppearing)) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 wp = ImGui::GetWindowPos();
+            dl->AddRectFilled(wp, ImVec2(wp.x + 3.5f, wp.y + th), ImGui::ColorConvertFloat4ToU32(accent), 2.0f);
             ImGui::TextColored(accent, "●");
             ImGui::SameLine();
             ImGui::TextUnformatted(t.text.c_str());
@@ -4090,26 +4384,27 @@ void IdeShell::renderToasts() {
 
 void IdeShell::renderSettingsModal() {
     if (!showSettings_) return;
-    ImGui::SetNextWindowSize(ImVec2(480.0f, 360.0f), ImGuiCond_FirstUseEver);
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(510.0f, 400.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Zero Deaths Settings", &showSettings_)) {
         ImGui::End();
         return;
     }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimson);
     bool changed = false;
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "GENERAL");
-    ImGui::Separator();
+    drawPanelHeader("GENERAL", nullptr, palette::kCrimson);
     changed |= ImGui::Checkbox("Show Toast Notifications", &showToasts_);
-    changed |= ImGui::Checkbox("Format on Save (preference)", &formatOnSave_);
+    changed |= ImGui::Checkbox("Format on Save (Ctrl+S -> clang-format)", &formatOnSave_);
 
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "DEBUGGING (lldb-dap)");
-    ImGui::Separator();
+    drawPanelHeader("DEBUGGING", "lldb-dap", palette::kGold);
     changed |= ImGui::Checkbox("Stop on Entry", &debugStopOnEntry_);
     ImGui::TextDisabled("Default Windows CodeView/PDB; python3.dll auto-discovered.");
 
     ImGui::Spacing();
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI PROVIDERS (zd-ai / ModelRouter)");
-    ImGui::Separator();
+    drawPanelHeader("AI PROVIDERS", "zd-ai / ModelRouter", palette::kAmethyst);
     if (ImGui::InputText("ZD_AI_MODEL override", aiModelOverrideBuf_, sizeof(aiModelOverrideBuf_))) {
         changed = true;
 #ifdef _WIN32
@@ -4271,47 +4566,74 @@ void IdeShell::renderSidebarExtensions() {
         }
     }
 
-    // Visual Conflict Graph (ImDrawList)
+    // Visual Conflict Graph (blueprint grid, corner filigree, curved Bezier edges, pulsing halos)
     if (!lastPlan_.nodes.empty() && ImGui::CollapsingHeader("Conflict Graph", ImGuiTreeNodeFlags_DefaultOpen)) {
-        const ImVec2 canvasSize(std::max(180.0f, ImGui::GetContentRegionAvail().x), 170.0f);
+        const ImVec2 canvasSize(std::max(180.0f, ImGui::GetContentRegionAvail().x), 196.0f);
         const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 canvasEnd(origin.x + canvasSize.x, origin.y + canvasSize.y);
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(origin, ImVec2(origin.x + canvasSize.x, origin.y + canvasSize.y),
-                          IM_COL32(12, 15, 22, 255), 4.0f);
-        dl->AddRect(origin, ImVec2(origin.x + canvasSize.x, origin.y + canvasSize.y), kSteel, 4.0f);
+        dl->AddRectFilled(origin, canvasEnd, palette::kAbyss, 6.0f);
+        // Subtle blueprint grid
+        for (float gx = 18.0f; gx < canvasSize.x; gx += 18.0f) {
+            dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, canvasEnd.y), IM_COL32(255, 255, 255, 8));
+        }
+        for (float gy = 18.0f; gy < canvasSize.y; gy += 18.0f) {
+            dl->AddLine(ImVec2(origin.x, origin.y + gy), ImVec2(canvasEnd.x, origin.y + gy), IM_COL32(255, 255, 255, 8));
+        }
+        dl->AddRect(origin, canvasEnd, palette::kSteel, 6.0f);
+        drawCornerFiligree(dl, ImVec2(origin.x + 2.0f, origin.y + 2.0f),
+                           ImVec2(canvasEnd.x - 2.0f, canvasEnd.y - 2.0f),
+                           lastPlan_.valid ? IM_COL32(86, 214, 138, 120) : IM_COL32(240, 74, 92, 160), 10.0f, 1.2f);
 
         std::unordered_map<std::string, ImVec2> pos;
         const std::size_t n = lastPlan_.nodes.size();
         const float cx = origin.x + canvasSize.x * 0.5f;
         const float cy = origin.y + canvasSize.y * 0.5f;
-        const float rx = canvasSize.x * 0.36f;
-        const float ry = canvasSize.y * 0.34f;
+        const float rx = canvasSize.x * 0.35f;
+        const float ry = canvasSize.y * 0.33f;
         for (std::size_t i = 0; i < n; ++i) {
-            const float ang = (6.2831853f * static_cast<float>(i)) / static_cast<float>(std::max<std::size_t>(1, n));
+            const float ang = -1.570796f + (6.2831853f * static_cast<float>(i)) / static_cast<float>(std::max<std::size_t>(1, n));
             pos[lastPlan_.nodes[i].id] = ImVec2(cx + std::cos(ang) * rx, cy + std::sin(ang) * ry);
         }
         for (const auto& e : lastPlan_.edges) {
             auto itA = pos.find(e.from);
             auto itB = pos.find(e.to);
             if (itA == pos.end() || itB == pos.end()) continue;
-            dl->AddLine(itA->second, itB->second, e.conflict ? kCrimsonHot : IM_COL32(100, 114, 136, 180),
-                        e.conflict ? 2.2f : 1.1f);
+            const ImVec2 a = itA->second;
+            const ImVec2 b = itB->second;
+            const ImVec2 mid((a.x + b.x) * 0.5f + (cx - (a.x + b.x) * 0.5f) * 0.25f,
+                             (a.y + b.y) * 0.5f + (cy - (a.y + b.y) * 0.5f) * 0.25f);
+            const ImU32 ec = e.conflict ? palette::kCrimsonHot : IM_COL32(110, 128, 154, 175);
+            if (e.conflict) {
+                dl->AddBezierQuadratic(a, mid, b, IM_COL32(240, 74, 92, 55), 5.5f);
+            }
+            dl->AddBezierQuadratic(a, mid, b, ec, e.conflict ? 2.1f : 1.15f);
         }
         for (const auto& nd : lastPlan_.nodes) {
             const ImVec2 p = pos[nd.id];
-            ImU32 fill = nd.hasConflict ? kCrimson : IM_COL32(46, 58, 78, 255);
-            dl->AddCircleFilled(p, 7.0f, fill);
-            dl->AddCircle(p, 7.0f, nd.hasConflict ? kCrimsonHot : kBone, 12, 1.2f);
+            ImU32 rim = palette::kIceBlue;
+            if (nd.kind == "compiler") rim = palette::kGold;
+            else if (nd.kind == "sdk") rim = palette::kCyan;
+            else if (nd.kind == "target") rim = palette::kAmethyst;
+            if (nd.hasConflict) rim = palette::kCrimsonHot;
+
+            if (nd.hasConflict) {
+                drawStatusDot(dl, p, 7.5f, palette::kCrimsonHot, true);
+            }
+            dl->AddCircleFilled(p, 7.0f, nd.hasConflict ? palette::kCrimsonDeep : palette::kRaised, 16);
+            dl->AddCircle(p, 7.0f, rim, 16, nd.hasConflict ? 2.0f : 1.4f);
+
             std::string shortLbl = nd.id;
             const auto dot = shortLbl.rfind('.');
             if (dot != std::string::npos) shortLbl = shortLbl.substr(dot + 1);
-            if (shortLbl.size() > 10) shortLbl.resize(10);
-            dl->AddText(ImVec2(p.x - 18.0f, p.y + 8.0f), kBone, shortLbl.c_str());
+            if (shortLbl.size() > 11) shortLbl.resize(11);
+            const ImVec2 ts = ImGui::CalcTextSize(shortLbl.c_str());
+            dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y + 9.0f), nd.hasConflict ? palette::kIvory : palette::kBone, shortLbl.c_str());
 
             const ImVec2 mouse = ImGui::GetIO().MousePos;
             const float dx = mouse.x - p.x;
             const float dy = mouse.y - p.y;
-            if ((dx * dx + dy * dy) <= 100.0f && ImGui::IsWindowHovered()) {
+            if ((dx * dx + dy * dy) <= 121.0f && ImGui::IsWindowHovered()) {
                 int edgeCount = 0;
                 for (const auto& e : lastPlan_.edges) {
                     if (e.from == nd.id || e.to == nd.id) ++edgeCount;
@@ -4322,6 +4644,7 @@ void IdeShell::renderSidebarExtensions() {
             }
         }
         ImGui::Dummy(canvasSize);
+        ImGui::TextDisabled("Legend:  Ext (blue)  •  Compiler (gold)  •  SDK (cyan)  •  Conflict (crimson)");
     }
 }
 
@@ -4416,11 +4739,15 @@ void IdeShell::renderBottomNotifications() {
 
 void IdeShell::renderCommandPaletteModal() {
     if (!showCmdPalette_) return;
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 400.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Command Palette (Unified)", &showCmdPalette_)) {
+    drawModalBackdrop(0.45f);
+    ImGui::SetNextWindowSize(ImVec2(580.0f, 420.0f), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Command Palette", &showCmdPalette_)) {
         ImGui::End();
         return;
     }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimson);
     if (paletteNeedsFocus_) {
         ImGui::SetKeyboardFocusHere();
         paletteNeedsFocus_ = false;
@@ -4559,13 +4886,44 @@ void IdeShell::renderCommandPaletteModal() {
     }
 
     if (ImGui::BeginChild("##zd_cp_list", ImVec2(0, 0), false)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float rowW = ImGui::GetContentRegionAvail().x;
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
             const auto& it = items[i];
-            std::string row = "[" + it.category + "] " + it.label;
-            if (!it.shortcut.empty()) row += "    (" + it.shortcut + ")";
-            if (ImGui::Selectable((row + "##cp_" + std::to_string(i)).c_str(), i == paletteSelectedIdx_)) {
+            const bool sel = (i == paletteSelectedIdx_);
+            if (sel) ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.831f, 0.200f, 0.267f, 0.34f));
+            if (ImGui::Selectable(("##cp_" + std::to_string(i)).c_str(), sel, 0, ImVec2(rowW, 24.0f))) {
                 it.run();
                 showCmdPalette_ = false;
+            }
+            if (sel) ImGui::PopStyleColor();
+
+            const ImVec2 a = ImGui::GetItemRectMin();
+            const ImVec2 b = ImGui::GetItemRectMax();
+            if (sel) {
+                dl->AddRectFilled(a, ImVec2(a.x + 3.0f, b.y), palette::kCrimsonHot, 1.0f);
+            }
+            ImU32 catCol = palette::kAsh;
+            if (it.category == "Build") catCol = palette::kCrimsonHot;
+            else if (it.category == "Debug") catCol = palette::kEmerald;
+            else if (it.category == "C++") catCol = palette::kIceBlue;
+            else if (it.category == "Git") catCol = palette::kGold;
+            else if (it.category == "TUI" || it.category == "Terminal") catCol = palette::kCyan;
+            else if (it.category == "File") catCol = palette::kAmethyst;
+
+            const float midY = (a.y + b.y) * 0.5f;
+            drawBadgePill(dl, ImVec2(a.x + 34.0f, midY), it.category.c_str(),
+                          (catCol & 0x00FFFFFFu) | 0x36000000u, catCol);
+            dl->AddText(ImVec2(a.x + 70.0f, midY - ImGui::GetTextLineHeight() * 0.5f),
+                        sel ? palette::kIvory : palette::kBone, it.label.c_str());
+
+            if (!it.shortcut.empty()) {
+                const ImVec2 ks = ImGui::CalcTextSize(it.shortcut.c_str());
+                const ImVec2 kb(b.x - 8.0f, midY + ks.y * 0.5f + 1.5f);
+                const ImVec2 ka(kb.x - ks.x - 10.0f, midY - ks.y * 0.5f - 1.5f);
+                dl->AddRectFilled(ka, kb, IM_COL32(28, 34, 48, 255), 3.0f);
+                dl->AddRect(ka, kb, IM_COL32(72, 86, 112, 200), 3.0f);
+                dl->AddText(ImVec2(ka.x + 5.0f, ka.y + 1.5f), palette::kBone, it.shortcut.c_str());
             }
         }
         if (items.empty()) ImGui::TextDisabled("No matching commands or files.");

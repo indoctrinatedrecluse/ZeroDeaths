@@ -5,19 +5,22 @@
 
 #include <imgui.h>
 
+#include <algorithm>
+#include <cmath>
+
 namespace zd::ui {
 
 void applyZeroDeathsTheme() {
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
 
-    style.WindowRounding = 0.0f;
-    style.ChildRounding = 4.0f;
+    style.WindowRounding = 6.0f;
+    style.ChildRounding = 5.0f;
     style.FrameRounding = 4.0f;
     style.PopupRounding = 6.0f;
-    style.ScrollbarRounding = 6.0f;
+    style.ScrollbarRounding = 8.0f;
     style.GrabRounding = 4.0f;
-    style.TabRounding = 3.0f;
+    style.TabRounding = 4.0f;
 
     style.WindowBorderSize = 1.0f;
     style.ChildBorderSize = 1.0f;
@@ -26,45 +29,45 @@ void applyZeroDeathsTheme() {
     style.TabBarBorderSize = 1.0f;
 
     style.WindowPadding = ImVec2(10.0f, 8.0f);
-    style.FramePadding = ImVec2(8.0f, 4.0f);
-    style.ItemSpacing = ImVec2(7.0f, 5.0f);
-    style.ItemInnerSpacing = ImVec2(5.0f, 4.0f);
-    style.ScrollbarSize = 11.0f;
+    style.FramePadding = ImVec2(8.0f, 4.5f);
+    style.ItemSpacing = ImVec2(7.0f, 5.5f);
+    style.ItemInnerSpacing = ImVec2(5.5f, 4.0f);
+    style.ScrollbarSize = 9.0f;
+    style.IndentSpacing = 14.0f;
 
     ImVec4* c = style.Colors;
-    // Skull & Bones palette: abyssal obsidian, warm bone ivory, tarnished steel, blood crimson
-    const ImVec4 abyssBg(0.039f, 0.047f, 0.063f, 1.00f);       // #0A0C10
-    const ImVec4 cryptBg(0.059f, 0.071f, 0.098f, 1.00f);       // #0F1219
-    const ImVec4 slatePanel(0.078f, 0.094f, 0.129f, 1.00f);    // #141821
-    const ImVec4 steelRaised(0.110f, 0.133f, 0.180f, 1.00f);   // #1C222E
-    const ImVec4 steelBorder(0.180f, 0.212f, 0.275f, 0.85f);   // #2E3646
+    const ImVec4 abyssBg(0.035f, 0.043f, 0.063f, 1.00f);       // #090B10
+    const ImVec4 cryptBg(0.051f, 0.063f, 0.090f, 1.00f);       // #0D1017
+    const ImVec4 slatePanel(0.075f, 0.090f, 0.125f, 1.00f);    // #131720
+    const ImVec4 steelRaised(0.106f, 0.129f, 0.176f, 1.00f);   // #1B212D
+    const ImVec4 steelBorder(0.169f, 0.204f, 0.275f, 0.90f);   // #2B3446
     const ImVec4 boneText(0.918f, 0.894f, 0.843f, 1.00f);      // #EAE4D7
-    const ImVec4 ashMuted(0.557f, 0.541f, 0.502f, 1.00f);      // #8E8A80
-    const ImVec4 crimson(0.784f, 0.196f, 0.255f, 1.00f);       // #C83241
-    const ImVec4 crimsonHover(0.878f, 0.282f, 0.337f, 1.00f);  // #E04856
-    const ImVec4 crimsonActive(0.620f, 0.145f, 0.195f, 1.00f);
-    const ImVec4 steelHover(0.165f, 0.200f, 0.268f, 1.00f);
+    const ImVec4 ashMuted(0.573f, 0.557f, 0.518f, 1.00f);      // #928E84
+    const ImVec4 crimson(0.831f, 0.200f, 0.267f, 1.00f);       // #D43344
+    const ImVec4 crimsonHover(0.941f, 0.290f, 0.361f, 1.00f);  // #F04A5C
+    const ImVec4 crimsonActive(0.557f, 0.110f, 0.165f, 1.00f); // #8E1C2A
+    const ImVec4 steelHover(0.149f, 0.184f, 0.251f, 1.00f);    // #262F40
 
     c[ImGuiCol_Text] = boneText;
     c[ImGuiCol_TextDisabled] = ashMuted;
     c[ImGuiCol_WindowBg] = slatePanel;
     c[ImGuiCol_ChildBg] = cryptBg;
-    c[ImGuiCol_PopupBg] = steelRaised;
+    c[ImGuiCol_PopupBg] = ImVec4(0.090f, 0.106f, 0.149f, 0.98f);
     c[ImGuiCol_Border] = steelBorder;
-    c[ImGuiCol_BorderShadow] = ImVec4(0, 0, 0, 0);
+    c[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.35f);
 
     c[ImGuiCol_FrameBg] = steelRaised;
     c[ImGuiCol_FrameBgHovered] = steelHover;
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.200f, 0.235f, 0.305f, 1.00f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.188f, 0.227f, 0.306f, 1.00f);
 
     c[ImGuiCol_TitleBg] = abyssBg;
-    c[ImGuiCol_TitleBgActive] = slatePanel;
+    c[ImGuiCol_TitleBgActive] = ImVec4(0.067f, 0.078f, 0.110f, 1.00f);
     c[ImGuiCol_TitleBgCollapsed] = abyssBg;
     c[ImGuiCol_MenuBarBg] = abyssBg;
 
-    c[ImGuiCol_ScrollbarBg] = abyssBg;
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.24f, 0.27f, 0.33f, 0.85f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.36f, 0.39f, 0.45f, 0.95f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.035f, 0.043f, 0.063f, 0.55f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.24f, 0.28f, 0.36f, 0.78f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.38f, 0.42f, 0.50f, 0.92f);
     c[ImGuiCol_ScrollbarGrabActive] = crimson;
 
     c[ImGuiCol_CheckMark] = crimsonHover;
@@ -75,29 +78,114 @@ void applyZeroDeathsTheme() {
     c[ImGuiCol_ButtonHovered] = steelHover;
     c[ImGuiCol_ButtonActive] = crimsonActive;
 
-    c[ImGuiCol_Header] = ImVec4(0.145f, 0.172f, 0.228f, 0.92f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.220f, 0.248f, 0.310f, 0.96f);
-    c[ImGuiCol_HeaderActive] = crimsonActive;
+    c[ImGuiCol_Header] = ImVec4(0.133f, 0.161f, 0.220f, 0.92f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.200f, 0.239f, 0.314f, 0.96f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.831f, 0.200f, 0.267f, 0.42f);
 
     c[ImGuiCol_Separator] = steelBorder;
     c[ImGuiCol_SeparatorHovered] = crimsonHover;
     c[ImGuiCol_SeparatorActive] = crimson;
 
-    c[ImGuiCol_ResizeGrip] = ImVec4(0.28f, 0.31f, 0.38f, 0.35f);
+    c[ImGuiCol_ResizeGrip] = ImVec4(0.28f, 0.31f, 0.38f, 0.30f);
     c[ImGuiCol_ResizeGripHovered] = crimsonHover;
     c[ImGuiCol_ResizeGripActive] = crimson;
 
     c[ImGuiCol_Tab] = abyssBg;
     c[ImGuiCol_TabHovered] = steelHover;
-    c[ImGuiCol_TabSelected] = cryptBg;
+    c[ImGuiCol_TabSelected] = ImVec4(0.106f, 0.125f, 0.169f, 1.00f);
     c[ImGuiCol_TabSelectedOverline] = crimson;
     c[ImGuiCol_TabDimmed] = abyssBg;
     c[ImGuiCol_TabDimmedSelected] = slatePanel;
 
-    c[ImGuiCol_DockingPreview] = ImVec4(0.784f, 0.196f, 0.255f, 0.45f);
+    c[ImGuiCol_DockingPreview] = ImVec4(0.831f, 0.200f, 0.267f, 0.42f);
     c[ImGuiCol_DockingEmptyBg] = cryptBg;
-    c[ImGuiCol_TextSelectedBg] = ImVec4(0.784f, 0.196f, 0.255f, 0.32f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(0.831f, 0.200f, 0.267f, 0.30f);
     c[ImGuiCol_NavCursor] = crimsonHover;
+}
+
+void drawGlowRule(ImDrawList* dl, float x0, float x1, float y, ImU32 accent) {
+    if (x1 <= x0 + 4.0f) return;
+    const float mid = (x0 + x1) * 0.5f;
+    const ImU32 edge = (accent & 0x00FFFFFFu) | 0x00000000u;
+    const ImU32 core = (accent & 0x00FFFFFFu) | 0xB8000000u;
+    const ImU32 glow = (accent & 0x00FFFFFFu) | 0x2A000000u;
+    dl->AddRectFilledMultiColor(ImVec2(x0, y - 1.5f), ImVec2(mid, y + 2.5f), edge, glow, glow, edge);
+    dl->AddRectFilledMultiColor(ImVec2(mid, y - 1.5f), ImVec2(x1, y + 2.5f), glow, edge, edge, glow);
+    dl->AddRectFilledMultiColor(ImVec2(x0, y), ImVec2(mid, y + 1.2f), edge, core, core, edge);
+    dl->AddRectFilledMultiColor(ImVec2(mid, y), ImVec2(x1, y + 1.2f), core, edge, edge, core);
+}
+
+void drawCornerFiligree(ImDrawList* dl, ImVec2 minP, ImVec2 maxP, ImU32 col, float len, float stroke) {
+    // Top-left
+    dl->AddLine(minP, ImVec2(minP.x + len, minP.y), col, stroke);
+    dl->AddLine(minP, ImVec2(minP.x, minP.y + len), col, stroke);
+    // Top-right
+    dl->AddLine(ImVec2(maxP.x, minP.y), ImVec2(maxP.x - len, minP.y), col, stroke);
+    dl->AddLine(ImVec2(maxP.x, minP.y), ImVec2(maxP.x, minP.y + len), col, stroke);
+    // Bottom-left
+    dl->AddLine(ImVec2(minP.x, maxP.y), ImVec2(minP.x + len, maxP.y), col, stroke);
+    dl->AddLine(ImVec2(minP.x, maxP.y), ImVec2(minP.x, maxP.y - len), col, stroke);
+    // Bottom-right
+    dl->AddLine(maxP, ImVec2(maxP.x - len, maxP.y), col, stroke);
+    dl->AddLine(maxP, ImVec2(maxP.x, maxP.y - len), col, stroke);
+}
+
+void drawStatusDot(ImDrawList* dl, ImVec2 center, float radius, ImU32 col, bool pulse) {
+    const float t = static_cast<float>(ImGui::GetTime());
+    const float breath = pulse ? (0.55f + 0.45f * std::sin(t * 3.8f)) : 0.75f;
+    const auto haloAlpha = static_cast<ImU32>(breath * 80.0f);
+    const ImU32 halo = (col & 0x00FFFFFFu) | (haloAlpha << 24);
+    dl->AddCircleFilled(center, radius * (pulse ? (1.9f + 0.5f * breath) : 1.75f), halo, 12);
+    dl->AddCircleFilled(center, radius, col, 12);
+}
+
+void drawBadgePill(ImDrawList* dl, ImVec2 center, const char* text, ImU32 bgCol, ImU32 fgCol) {
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const float pw = std::max(14.0f, ts.x + 7.0f);
+    const float ph = 13.0f;
+    const ImVec2 a(center.x - pw * 0.5f, center.y - ph * 0.5f);
+    const ImVec2 b(center.x + pw * 0.5f, center.y + ph * 0.5f);
+    dl->AddRectFilled(a, b, bgCol, ph * 0.5f);
+    dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f - 0.5f), fgCol, text);
+}
+
+void drawPanelHeader(const char* title, const char* rightHint, ImU32 accent) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    const float availW = ImGui::GetContentRegionAvail().x;
+    drawStatusDot(dl, ImVec2(sp.x + 5.0f, sp.y + 8.5f), 2.8f, accent, false);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f);
+    ImGui::TextColored(palette::ivoryVec(), "%s", title);
+    if (rightHint && rightHint[0] != '\0') {
+        const float rw = ImGui::CalcTextSize(rightHint).x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 8.0f, availW - rw));
+        ImGui::TextDisabled("%s", rightHint);
+    }
+    const ImVec2 endSp = ImGui::GetCursorScreenPos();
+    drawGlowRule(dl, sp.x, sp.x + availW, endSp.y - 1.0f, accent);
+    ImGui::Dummy(ImVec2(0.0f, 3.0f));
+}
+
+void renderKeycapChip(const char* text, bool sameLineAfter) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 ts = ImGui::CalcTextSize(text);
+    const ImVec2 sp = ImGui::GetCursorScreenPos();
+    const float px = 5.5f;
+    const float py = 1.5f;
+    const ImVec2 b(sp.x + ts.x + px * 2.0f, sp.y + ts.y + py * 2.0f);
+    dl->AddRectFilled(sp, b, IM_COL32(28, 34, 48, 255), 3.0f);
+    dl->AddRect(sp, b, IM_COL32(76, 90, 118, 200), 3.0f, 0, 1.0f);
+    dl->AddText(ImVec2(sp.x + px, sp.y + py), palette::kBone, text);
+    ImGui::Dummy(ImVec2(b.x - sp.x, b.y - sp.y));
+    if (sameLineAfter) ImGui::SameLine(0.0f, 6.0f);
+}
+
+void drawModalBackdrop(float alpha) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImDrawList* bg = ImGui::GetBackgroundDrawList(vp);
+    const auto a = static_cast<ImU32>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+    bg->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
+                      IM_COL32(4, 6, 10, a));
 }
 
 } // namespace zd::ui
