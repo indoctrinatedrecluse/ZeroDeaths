@@ -159,6 +159,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/compiler_explorer.cpp
   src/extensions/crashdump_analyzer.cpp
   src/extensions/doc_generator.cpp
+  src/extensions/docs_browser.cpp
   src/extensions/env_profiles.cpp
   src/extensions/extension_manager.cpp
   src/extensions/file_timeline.cpp

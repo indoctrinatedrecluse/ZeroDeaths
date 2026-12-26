@@ -63,16 +63,21 @@ void KeybindManager::registerWithIde(ExtensionManager& foundry, zd::events::Even
 
 void KeybindManager::seedDefaults() {
     bindings_ = {
-        {"zd.palette", "Open Command Palette", "Ctrl+Shift+P", "General"},
+        {"zd.palette.all", "Unified Palette (Files / All)", "Ctrl+P", "General"},
+        {"zd.palette", "Unified Palette (Commands >)", "Ctrl+Shift+P", "General"},
+        {"zd.docs.open", "Open Searchable Documentation", "F1", "General"},
+        {"zd.ext.keybinds", "Open Keyboard Shortcuts", "Ctrl+Shift+K", "General"},
+        {"zd.file.save", "Save / Format Active File", "Ctrl+S", "General"},
+        {"zd.modal.close", "Close Active Palette / Modal", "Esc", "General"},
         {"zd.terminal.toggle", "Toggle Terminal / TUI Drawer", "Ctrl+`", "View"},
-        {"zd.search", "Workspace Search & Replace", "Ctrl+Shift+F", "Intel"},
+        {"zd.search", "Workspace Search & Replace", "Ctrl+Shift+F", "View"},
         {"zd.vcs.studio", "Open Git Studio", "Ctrl+Shift+G", "VCS"},
         {"zd.cpp.switch_hs", "Switch Header / Source", "Alt+O", "C++"},
         {"zd.cpp.run_single", "Run Active Single File", "Ctrl+Shift+R", "C++"},
         {"zd.build.run", "Build Project", "Ctrl+Shift+B", "Build"},
+        {"zd.run.no_debug", "Run Target Without Debugger", "Ctrl+F5", "Build"},
         {"zd.debug.start", "Start / Continue Debugging", "F5", "Debug"},
         {"zd.debug.stop", "Stop Debugging", "Shift+F5", "Debug"},
-        {"zd.run.no_debug", "Run Target Without Debugger", "Ctrl+F5", "Build"},
         {"zd.debug.toggle_bp", "Toggle Breakpoint at Caret", "F9", "Debug"},
         {"zd.debug.step_over", "Step Over", "F10", "Debug"},
         {"zd.debug.step_into", "Step Into", "F11", "Debug"},
@@ -80,7 +85,23 @@ void KeybindManager::seedDefaults() {
         {"zd.ext.snippets", "Open Snippet Manager", "Ctrl+Shift+S", "Extensions"},
         {"zd.ext.tasks", "Open Tasks Runner", "Ctrl+Shift+T", "Extensions"},
         {"zd.ext.bookmarks", "Open Bookmarks", "Ctrl+Shift+M", "Extensions"},
+        {"zd.ext.layouts", "Open Session & Layout Presets", "Ctrl+Shift+L", "Extensions"},
+        {"zd.ext.health", "Open Project Health Dashboard", "Ctrl+Shift+H", "Extensions"},
+        {"zd.ext.themes", "Open Theme & Accent Studio", "", "Extensions"},
+        {"zd.ext.todos", "Open TODO / FIXME Explorer", "", "Extensions"},
+        {"zd.ext.clipboard", "Open Clipboard Ring", "", "Extensions"},
     };
+}
+
+std::string KeybindManager::exportMarkdown() const {
+    std::ostringstream oss;
+    oss << "# Zero Deaths Keyboard Shortcuts\n\n";
+    oss << "| Category | Command | Shortcut |\n| --- | --- | --- |\n";
+    for (const auto& b : bindings_) {
+        oss << "| " << b.category << " | " << b.label << " | "
+            << (b.chord.empty() ? "*(unbound)*" : ("`" + b.chord + "`")) << " |\n";
+    }
+    return oss.str();
 }
 
 std::string KeybindManager::chordFor(const std::string& commandId) const {

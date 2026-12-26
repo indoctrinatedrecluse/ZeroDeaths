@@ -1,0 +1,14 @@
+{
+  "id": "zd.docs.browser",
+  "displayName": "Searchable Documentation Browser",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["workspace.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["docs.browser"],
+  "ownsTargets": ["docs_browser_panel"],
+  "priority": 45
+}

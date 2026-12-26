@@ -160,6 +160,7 @@ IdeShell::IdeShell(Workbench& workbench,
     cmakeGraph_.registerWithIde(extManager_, &pulse_);
     clipboardRing_.registerWithIde(extManager_, &pulse_);
     healthAudit_.registerWithIde(extManager_, &pulse_);
+    docsBrowser_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
@@ -364,6 +365,8 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     cmakeGraph_.registerWithIde(extManager_, &pulse_);
     clipboardRing_.registerWithIde(extManager_, &pulse_);
     healthAudit_.registerWithIde(extManager_, &pulse_);
+    docsBrowser_.registerWithIde(extManager_, &pulse_);
+    docsBrowser_.indexWorkspaceDocs(root, opCoordinator_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -1776,6 +1779,7 @@ void IdeShell::render() {
     renderTodosModal();
     renderThemesModal();
     renderKeybindsModal();
+    renderDocsBrowserModal();
     renderIncludesModal();
     renderEnvProfilesModal();
     renderLicenseModal();
@@ -1961,6 +1965,9 @@ void IdeShell::renderTitleBar() {
             ImGui::EndPopup();
         }
         if (ImGui::BeginPopup("##m_help")) {
+            if (ImGui::MenuItem("Documentation (Searchable)", "F1")) showDocsBrowserModal_ = true;
+            if (ImGui::MenuItem("Keyboard Shortcuts", "Ctrl+Shift+K")) showKeybindsModal_ = true;
+            ImGui::Separator();
             if (ImGui::MenuItem("Toolchain Status")) { activeSidebar_ = SidebarView::Toolchain; sidebarOpen_ = true; }
             if (ImGui::MenuItem("About Zero Deaths")) showAbout_ = true;
             ImGui::EndPopup();
@@ -2511,225 +2518,240 @@ void IdeShell::renderSidebarVcs() {
 
     if (vcs_.isGitAvailable() && vcs_.repoKind() != zd::vcs::RepoKind::None && !cachedGitExe_.empty()) {
         if (ImGui::SmallButton("Fetch")) launchCommandInTerminal("git fetch", cachedGitExe_, {"fetch", "--all", "--prune"});
-        ImGui::SameLine();
+        wrapBeforeButton("Pull");
         if (ImGui::SmallButton("Pull")) launchCommandInTerminal("git pull", cachedGitExe_, {"pull", "--rebase"});
-        ImGui::SameLine();
+        wrapBeforeButton("Push");
         if (ImGui::SmallButton("Push")) launchCommandInTerminal("git push", cachedGitExe_, {"push"});
     }
 
-    if (ImGui::BeginTabBar("##zd_vcs_studio_tabs")) {
-        if (ImGui::BeginTabItem("Changes")) {
-            ImGui::InputTextMultiline("##zd_commit_msg", commitMsgBuf_, sizeof(commitMsgBuf_), ImVec2(-1, 46));
-            if (ImGui::Button(hasJj ? "Describe (jj)" : "Commit") && commitMsgBuf_[0] != '\0') {
-                auto r = vcs_.commitOrDescribe(commitMsgBuf_);
-                if (r.ok) {
-                    pushToast(hasJj ? "Change described" : "Committed changes", ToastKind::Success);
-                    commitMsgBuf_[0] = '\0';
+    ImGui::Spacing();
+    // Full-text wrapping navigation pills (never truncate labels on narrow sidebars)
+    const std::string changesLbl = "Changes (" + std::to_string(vcsStatus_.size()) + ")";
+    const std::string branchesLbl = "Branches (" + std::to_string(vcsBranches_.size()) + ")";
+    const std::string spacesLbl = "Spaces (" + std::to_string(workspaces_.size()) + ")";
+    const char* vcsTabs[5] = {changesLbl.c_str(), "Graph", branchesLbl.c_str(), spacesLbl.c_str(), "Undo"};
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
+    for (int i = 0; i < 5; ++i) {
+        if (i > 0) wrapBeforeButton(vcsTabs[i]);
+        const bool active = (vcsActiveTab_ == i);
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.20f, 0.26f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.34f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.66f, 0.16f, 0.22f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::ivoryVec());
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.13f, 0.18f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.21f, 0.28f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.14f, 0.17f, 0.23f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::ashVec());
+        }
+        const std::string btnId = std::string(vcsTabs[i]) + "##vcs_tab_" + std::to_string(i);
+        if (ImGui::Button(btnId.c_str())) {
+            vcsActiveTab_ = i;
+        }
+        ImGui::PopStyleColor(4);
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::Separator();
+
+    if (vcsActiveTab_ == 0) {
+        ImGui::InputTextMultiline("##zd_commit_msg", commitMsgBuf_, sizeof(commitMsgBuf_), ImVec2(-1, 46));
+        if (ImGui::Button(hasJj ? "Describe (jj)" : "Commit") && commitMsgBuf_[0] != '\0') {
+            auto r = vcs_.commitOrDescribe(commitMsgBuf_);
+            if (r.ok) {
+                pushToast(hasJj ? "Change described" : "Committed changes", ToastKind::Success);
+                commitMsgBuf_[0] = '\0';
+            } else {
+                pushToast(r.stderrText.empty() ? "VCS commit failed" : r.stderrText, ToastKind::Error);
+            }
+            refreshVcs();
+        }
+        if (hasJj) {
+            wrapBeforeButton("New");
+            if (ImGui::Button("New")) {
+                auto r = vcs_.newChange(commitMsgBuf_);
+                if (r.ok) { pushToast("New jj change", ToastKind::Info); commitMsgBuf_[0] = '\0'; }
+                else pushToast(r.stderrText, ToastKind::Error);
+                refreshVcs();
+            }
+            wrapBeforeButton("Squash");
+            if (ImGui::Button("Squash")) {
+                auto r = vcs_.jjSquash();
+                pushToast(r.ok ? "jj squash OK" : r.stderrText, r.ok ? ToastKind::Success : ToastKind::Error);
+                refreshVcs();
+            }
+        }
+        if (vcs_.isGitAvailable() && !hasJj) {
+            wrapBeforeButton("Stage All");
+            if (ImGui::SmallButton("Stage All")) { vcs_.stageAll(); refreshVcs(); }
+            wrapBeforeButton("Unstage All");
+            if (ImGui::SmallButton("Unstage All")) { vcs_.unstageAll(); refreshVcs(); }
+        }
+
+        ImGui::Separator();
+        if (vcsStatus_.empty()) {
+            ImGui::TextDisabled("Clean working copy.");
+        }
+        for (const auto& st : vcsStatus_) {
+            ImVec4 col = st.conflicted ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
+                       : st.staged     ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
+                                       : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
+            ImGui::TextColored(col, "[%s]%s %s", st.code.c_str(), st.staged ? "*" : "", st.path.c_str());
+            if (vcs_.isGitAvailable()) {
+                if (st.staged) {
+                    if (ImGui::SmallButton(("Unstage##us_" + st.path).c_str())) { vcs_.unstageFile(st.path); refreshVcs(); }
                 } else {
-                    pushToast(r.stderrText.empty() ? "VCS commit failed" : r.stderrText, ToastKind::Error);
+                    if (ImGui::SmallButton(("Stage##st_" + st.path).c_str())) { vcs_.stageFile(st.path); refreshVcs(); }
                 }
+                wrapBeforeButton("Diff");
+            }
+            if (ImGui::SmallButton(("Diff##" + st.path).c_str())) openDiffForFile(st.path);
+            wrapBeforeButton("Edit");
+            if (ImGui::SmallButton(("Edit##" + st.path).c_str())) openFileAtLocation(vcs_.root() / st.path, 1, 1);
+            wrapBeforeButton("Revert");
+            if (ImGui::SmallButton(("Revert##" + st.path).c_str())) {
+                const auto full = vcs_.root() / st.path;
+                const std::string cur = readFileText(full);
+                if (!cur.empty()) preservation_.atomicSave(full, cur, "pre-revert-backup");
+                auto rr = vcs_.discardFile(st.path);
+                pushToast(rr.ok ? ("Reverted " + st.path) : rr.stderrText,
+                          rr.ok ? ToastKind::Warning : ToastKind::Error);
                 refreshVcs();
             }
-            if (hasJj) {
-                ImGui::SameLine();
-                if (ImGui::Button("New")) {
-                    auto r = vcs_.newChange(commitMsgBuf_);
-                    if (r.ok) { pushToast("New jj change", ToastKind::Info); commitMsgBuf_[0] = '\0'; }
-                    else pushToast(r.stderrText, ToastKind::Error);
-                    refreshVcs();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Squash")) {
-                    auto r = vcs_.jjSquash();
-                    pushToast(r.ok ? "jj squash OK" : r.stderrText, r.ok ? ToastKind::Success : ToastKind::Error);
-                    refreshVcs();
-                }
-            }
-            if (vcs_.isGitAvailable() && !hasJj) {
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Stage All")) { vcs_.stageAll(); refreshVcs(); }
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Unstage All")) { vcs_.unstageAll(); refreshVcs(); }
-            }
-
-            ImGui::Separator();
-            if (vcsStatus_.empty()) {
-                ImGui::TextDisabled("Clean working copy.");
-            }
-            for (const auto& st : vcsStatus_) {
-                ImVec4 col = st.conflicted ? ImVec4(1.0f, 0.35f, 0.35f, 1.0f)
-                           : st.staged     ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
-                                           : ImVec4(0.918f, 0.894f, 0.843f, 1.0f);
-                ImGui::TextColored(col, "[%s]%s %s", st.code.c_str(), st.staged ? "*" : "", st.path.c_str());
-                if (vcs_.isGitAvailable()) {
-                    if (st.staged) {
-                        if (ImGui::SmallButton(("Unstage##us_" + st.path).c_str())) { vcs_.unstageFile(st.path); refreshVcs(); }
-                    } else {
-                        if (ImGui::SmallButton(("Stage##st_" + st.path).c_str())) { vcs_.stageFile(st.path); refreshVcs(); }
-                    }
-                    ImGui::SameLine();
-                }
-                if (ImGui::SmallButton(("Diff##" + st.path).c_str())) openDiffForFile(st.path);
-                ImGui::SameLine();
-                if (ImGui::SmallButton(("Edit##" + st.path).c_str())) openFileAtLocation(vcs_.root() / st.path, 1, 1);
-                ImGui::SameLine();
-                if (ImGui::SmallButton(("Revert##" + st.path).c_str())) {
-                    const auto full = vcs_.root() / st.path;
-                    const std::string cur = readFileText(full);
-                    if (!cur.empty()) preservation_.atomicSave(full, cur, "pre-revert-backup");
-                    auto rr = vcs_.discardFile(st.path);
-                    pushToast(rr.ok ? ("Reverted " + st.path) : rr.stderrText,
-                              rr.ok ? ToastKind::Warning : ToastKind::Error);
-                    refreshVcs();
-                }
-            }
-            ImGui::EndTabItem();
         }
-
-        if (ImGui::BeginTabItem("Graph")) {
-            static const ImU32 kLaneCols[] = {
-                IM_COL32(224, 72, 86, 255),
-                IM_COL32(95, 215, 130, 255),
-                IM_COL32(100, 175, 248, 255),
-                IM_COL32(240, 195, 78, 255),
-                IM_COL32(195, 145, 245, 255),
-            };
-            const auto& entries = vcsGraphLog_.empty() ? vcsLog_ : vcsGraphLog_;
-            std::vector<std::string> lanes;
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            if (ImGui::BeginChild("##zd_vcs_graph", ImVec2(0, 0), false)) {
-                for (std::size_t row = 0; row < entries.size(); ++row) {
-                    const auto& e = entries[row];
-                    int lane = -1;
-                    for (int li = 0; li < static_cast<int>(lanes.size()); ++li) {
-                        if (lanes[li] == e.id) { lane = li; break; }
-                    }
-                    if (lane < 0) {
-                        lane = static_cast<int>(lanes.size());
-                        lanes.push_back(e.id);
-                    }
-                    const ImVec2 sp = ImGui::GetCursorScreenPos();
-                    const float rowH = 22.0f;
-                    const float laneW = 11.0f;
-                    const int maxLanes = std::min<int>(5, std::max<int>(1, static_cast<int>(lanes.size())));
-                    const float graphW = 8.0f + laneW * static_cast<float>(maxLanes);
-
-                    for (int li = 0; li < maxLanes; ++li) {
-                        const float lx = sp.x + 6.0f + li * laneW;
-                        dl->AddLine(ImVec2(lx, sp.y), ImVec2(lx, sp.y + rowH),
-                                    kLaneCols[li % 5], li == lane ? 2.0f : 1.0f);
-                    }
-                    const float cx = sp.x + 6.0f + std::min(lane, 4) * laneW;
-                    const float cy = sp.y + rowH * 0.5f;
-                    dl->AddCircleFilled(ImVec2(cx, cy), e.isWorkingCopy ? 4.5f : 3.5f, kLaneCols[lane % 5]);
-
-                    if (!e.parents.empty()) {
-                        lanes[lane] = e.parents[0];
-                        for (std::size_t pi = 1; pi < e.parents.size() && lanes.size() < 5; ++pi) {
-                            lanes.push_back(e.parents[pi]);
-                        }
-                    } else {
-                        lanes.erase(lanes.begin() + lane);
-                    }
-
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + graphW + 4.0f);
-                    std::string lbl = e.id + " " + e.summary;
-                    if (!e.refs.empty()) lbl = "[" + e.refs + "] " + lbl;
-                    if (ImGui::Selectable((lbl + "##gr_" + e.id).c_str(), activeCommitDiffId_ == e.id,
-                                          0, ImVec2(0, rowH - 2.0f))) {
-                        openCommitDiff(e.id);
-                    }
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("%s\nAuthor: %s\nDate: %s\nClick to inspect diff",
-                                          e.summary.c_str(), e.author.c_str(), e.timestamp.c_str());
-                    }
+    } else if (vcsActiveTab_ == 1) {
+        static const ImU32 kLaneCols[] = {
+            IM_COL32(224, 72, 86, 255),
+            IM_COL32(95, 215, 130, 255),
+            IM_COL32(100, 175, 248, 255),
+            IM_COL32(240, 195, 78, 255),
+            IM_COL32(195, 145, 245, 255),
+        };
+        const auto& entries = vcsGraphLog_.empty() ? vcsLog_ : vcsGraphLog_;
+        std::vector<std::string> lanes;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (beginHiddenScroll("##zd_vcs_graph", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar)) {
+            for (std::size_t row = 0; row < entries.size(); ++row) {
+                const auto& e = entries[row];
+                int lane = -1;
+                for (int li = 0; li < static_cast<int>(lanes.size()); ++li) {
+                    if (lanes[li] == e.id) { lane = li; break; }
                 }
-            }
-            ImGui::EndChild();
-            ImGui::EndTabItem();
-        }
+                if (lane < 0) {
+                    lane = static_cast<int>(lanes.size());
+                    lanes.push_back(e.id);
+                }
+                const ImVec2 sp = ImGui::GetCursorScreenPos();
+                const float rowH = 22.0f;
+                const float laneW = 11.0f;
+                const int maxLanes = std::min<int>(5, std::max<int>(1, static_cast<int>(lanes.size())));
+                const float graphW = 8.0f + laneW * static_cast<float>(maxLanes);
 
-        if (ImGui::BeginTabItem("Branches")) {
-            ImGui::SetNextItemWidth(-64.0f);
-            ImGui::InputTextWithHint("##zd_new_br", "New branch...", newBranchBuf_, sizeof(newBranchBuf_));
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Create") && newBranchBuf_[0] != '\0') {
-                auto r = vcs_.createBranch(newBranchBuf_);
-                pushToast(r.ok ? ("Switched to " + std::string(newBranchBuf_)) : r.stderrText,
-                          r.ok ? ToastKind::Success : ToastKind::Error);
-                newBranchBuf_[0] = '\0';
-                refreshVcs();
-            }
-            ImGui::Separator();
-            for (const auto& b : vcsBranches_) {
-                if (b.isCurrent) {
-                    ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "* %s", b.name.c_str());
+                for (int li = 0; li < maxLanes; ++li) {
+                    const float lx = sp.x + 6.0f + li * laneW;
+                    dl->AddLine(ImVec2(lx, sp.y), ImVec2(lx, sp.y + rowH),
+                                kLaneCols[li % 5], li == lane ? 2.0f : 1.0f);
+                }
+                const float cx = sp.x + 6.0f + std::min(lane, 4) * laneW;
+                const float cy = sp.y + rowH * 0.5f;
+                dl->AddCircleFilled(ImVec2(cx, cy), e.isWorkingCopy ? 4.5f : 3.5f, kLaneCols[lane % 5]);
+
+                if (!e.parents.empty()) {
+                    lanes[lane] = e.parents[0];
+                    for (std::size_t pi = 1; pi < e.parents.size() && lanes.size() < 5; ++pi) {
+                        lanes.push_back(e.parents[pi]);
+                    }
                 } else {
-                    if (ImGui::Selectable((b.name + "##br_" + b.name).c_str())) {
-                        auto r = vcs_.checkoutBranch(b.name);
-                        pushToast(r.ok ? ("Checked out " + b.name) : r.stderrText,
-                                  r.ok ? ToastKind::Success : ToastKind::Error);
-                        refreshVcs();
-                    }
+                    lanes.erase(lanes.begin() + lane);
+                }
+
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + graphW + 4.0f);
+                std::string lbl = e.id + " " + e.summary;
+                if (!e.refs.empty()) lbl = "[" + e.refs + "] " + lbl;
+                if (ImGui::Selectable((lbl + "##gr_" + e.id).c_str(), activeCommitDiffId_ == e.id,
+                                      0, ImVec2(0, rowH - 2.0f))) {
+                    openCommitDiff(e.id);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s\nAuthor: %s\nDate: %s\nClick to inspect diff",
+                                      e.summary.c_str(), e.author.c_str(), e.timestamp.c_str());
                 }
             }
-            ImGui::Separator();
-            ImGui::TextDisabled("Stash");
-            ImGui::InputTextWithHint("##zd_stash_msg", "Stash message...", stashMsgBuf_, sizeof(stashMsgBuf_));
-            if (ImGui::SmallButton("Stash Push")) {
-                auto r = vcs_.stashPush(stashMsgBuf_);
-                pushToast(r.ok ? "Stashed working changes" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
-                stashMsgBuf_[0] = '\0';
-                refreshVcs();
+        }
+        endHiddenScroll();
+    } else if (vcsActiveTab_ == 2) {
+        ImGui::SetNextItemWidth(-64.0f);
+        ImGui::InputTextWithHint("##zd_new_br", "New branch...", newBranchBuf_, sizeof(newBranchBuf_));
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Create") && newBranchBuf_[0] != '\0') {
+            auto r = vcs_.createBranch(newBranchBuf_);
+            pushToast(r.ok ? ("Switched to " + std::string(newBranchBuf_)) : r.stderrText,
+                      r.ok ? ToastKind::Success : ToastKind::Error);
+            newBranchBuf_[0] = '\0';
+            refreshVcs();
+        }
+        ImGui::Separator();
+        for (const auto& b : vcsBranches_) {
+            if (b.isCurrent) {
+                ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "* %s", b.name.c_str());
+            } else {
+                if (ImGui::Selectable((b.name + "##br_" + b.name).c_str())) {
+                    auto r = vcs_.checkoutBranch(b.name);
+                    pushToast(r.ok ? ("Checked out " + b.name) : r.stderrText,
+                              r.ok ? ToastKind::Success : ToastKind::Error);
+                    refreshVcs();
+                }
             }
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("Stash");
+        ImGui::InputTextWithHint("##zd_stash_msg", "Stash message...", stashMsgBuf_, sizeof(stashMsgBuf_));
+        if (ImGui::SmallButton("Stash Push")) {
+            auto r = vcs_.stashPush(stashMsgBuf_);
+            pushToast(r.ok ? "Stashed working changes" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
+            stashMsgBuf_[0] = '\0';
+            refreshVcs();
+        }
+        wrapBeforeButton("Stash Pop");
+        if (ImGui::SmallButton("Stash Pop")) {
+            auto r = vcs_.stashPop();
+            pushToast(r.ok ? "Popped stash" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
+            refreshVcs();
+        }
+    } else if (vcsActiveTab_ == 3) {
+        for (const auto& ws : workspaces_) {
+            ImGui::BulletText("%s [%s]", ws.name.c_str(), zd::vcs::workspaceRoleLabel(ws.role));
+            if (ImGui::SmallButton(("Open##" + ws.name).c_str())) setWorkspaceRoot(ws.path);
+            if (!ws.isPrimary) {
+                wrapBeforeButton("Forget");
+                if (ImGui::SmallButton(("Forget##" + ws.name).c_str())) {
+                    vcs_.removeWorkspace(ws);
+                    refreshVcs();
+                }
+            }
+        }
+        ImGui::Separator();
+        ImGui::InputText("Name", newWsName_, sizeof(newWsName_));
+        const char* roles[] = {"Primary", "Feature", "Bugfix", "Agent"};
+        ImGui::Combo("Role", &newWsRole_, roles, 4);
+        if (ImGui::Button("Create Isolated") && newWsName_[0] != '\0') {
+            auto r = vcs_.createWorkspace(newWsName_, vcs_.root().parent_path() / newWsName_,
+                                          static_cast<zd::vcs::WorkspaceRole>(newWsRole_));
+            statusMessage_ = r.ok ? "Created workspace" : r.stderrText;
+            newWsName_[0] = '\0';
+            refreshVcs();
+        }
+    } else if (vcsActiveTab_ == 4) {
+        if (vcs_.isJjAvailable() && ImGui::SmallButton("Undo Last jj Op")) {
+            vcs_.undoLastOperation();
+            refreshVcs();
+        }
+        for (const auto& op : vcsOpLog_) {
+            ImGui::TextDisabled("%s", op.opId.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("Stash Pop")) {
-                auto r = vcs_.stashPop();
-                pushToast(r.ok ? "Popped stash" : r.stderrText, r.ok ? ToastKind::Info : ToastKind::Error);
-                refreshVcs();
-            }
-            ImGui::EndTabItem();
+            ImGui::TextWrapped("%s", op.description.c_str());
         }
-
-        if (ImGui::BeginTabItem("Spaces")) {
-            for (const auto& ws : workspaces_) {
-                ImGui::BulletText("%s [%s]", ws.name.c_str(), zd::vcs::workspaceRoleLabel(ws.role));
-                if (ImGui::SmallButton(("Open##" + ws.name).c_str())) setWorkspaceRoot(ws.path);
-                if (!ws.isPrimary) {
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton(("Forget##" + ws.name).c_str())) {
-                        vcs_.removeWorkspace(ws);
-                        refreshVcs();
-                    }
-                }
-            }
-            ImGui::Separator();
-            ImGui::InputText("Name", newWsName_, sizeof(newWsName_));
-            const char* roles[] = {"Primary", "Feature", "Bugfix", "Agent"};
-            ImGui::Combo("Role", &newWsRole_, roles, 4);
-            if (ImGui::Button("Create Isolated") && newWsName_[0] != '\0') {
-                auto r = vcs_.createWorkspace(newWsName_, vcs_.root().parent_path() / newWsName_,
-                                              static_cast<zd::vcs::WorkspaceRole>(newWsRole_));
-                statusMessage_ = r.ok ? "Created workspace" : r.stderrText;
-                newWsName_[0] = '\0';
-                refreshVcs();
-            }
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Undo")) {
-            if (vcs_.isJjAvailable() && ImGui::SmallButton("Undo Last jj Op")) {
-                vcs_.undoLastOperation();
-                refreshVcs();
-            }
-            for (const auto& op : vcsOpLog_) {
-                ImGui::TextDisabled("%s", op.opId.c_str());
-                ImGui::SameLine();
-                ImGui::TextWrapped("%s", op.description.c_str());
-            }
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
     }
 }
 
@@ -4419,6 +4441,16 @@ void IdeShell::handleShortcuts() {
         }
         return;
     }
+    // F1: Searchable Documentation Browser
+    if (!ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_F1, false)) {
+        showDocsBrowserModal_ = !showDocsBrowserModal_;
+        return;
+    }
+    // Ctrl+Shift+K: Keyboard Shortcuts Modal
+    if (ctrl && shift && !alt && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
+        showKeybindsModal_ = !showKeybindsModal_;
+        return;
+    }
     // Ctrl+Shift+B: Build
     if (ctrl && shift && ImGui::IsKeyPressed(ImGuiKey_B, false)) {
         triggerBuild();
@@ -4477,7 +4509,8 @@ void IdeShell::renderSplitters() {
                             showPkgModal_ || showTestAdaptersModal_ || showExplorerModal_ ||
                             showCrashDumpModal_ || showDocGenModal_ || showTelemetryModal_ ||
                             showBloatModal_ || showFormatStudioModal_ || showCMakeGraphModal_ ||
-                            showClipboardRingModal_ || showHealthAuditModal_ || showCppPreviewModal_;
+                            showClipboardRingModal_ || showHealthAuditModal_ || showCppPreviewModal_ ||
+                            showDocsBrowserModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4959,6 +4992,9 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::ProjectHealthAudit::kExtensionId && en) {
                 wrapBeforeButton("Open##ext_open_ha");
                 if (ImGui::SmallButton("Open##ext_open_ha")) showHealthAuditModal_ = true;
+            } else if (m.id == zd::extensions::DocsBrowser::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_db");
+                if (ImGui::SmallButton("Open##ext_open_db")) showDocsBrowserModal_ = true;
             }
         }
         }
@@ -5494,7 +5530,8 @@ void IdeShell::renderCommandPaletteModal() {
             }
         });
     }
-    add("Keybinds", "Open Keybind & Shortcut Remapper", "", [&]() { showKeybindsModal_ = true; });
+    add("Keybinds", "Open Keybind & Shortcut Remapper", "Ctrl+Shift+K", [&]() { showKeybindsModal_ = true; });
+    add("Docs", "Open Searchable Documentation Browser", "F1", [&]() { showDocsBrowserModal_ = true; });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
@@ -6172,9 +6209,14 @@ void IdeShell::renderThemesModal() {
 
 void IdeShell::renderKeybindsModal() {
     if (!showKeybindsModal_) return;
-    drawModalBackdrop(0.45f);
-    ImGui::SetNextWindowSize(ImVec2(720.0f, 480.0f), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Keybind & Shortcut Remapper (zd.ui.keybinds)", &showKeybindsModal_)) {
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(820.0f, vp->Size.x - 64.0f), std::min(560.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f),
+                            ImGuiCond_Appearing);
+    if (!ImGui::Begin("Keyboard Shortcuts & Remapper (zd.ui.keybinds)", &showKeybindsModal_)) {
         ImGui::End();
         return;
     }
@@ -6183,11 +6225,25 @@ void IdeShell::renderKeybindsModal() {
                  ImGui::GetWindowPos().y + 1.0f, palette::kIceBlue);
 
     const auto conflicts = keybindManager_.detectConflicts();
+    std::vector<std::string> conflictCmdIds;
+    for (const auto& c : conflicts) {
+        for (const auto& cid : c.commandIds) conflictCmdIds.push_back(cid);
+    }
+    auto isConflicted = [&](const std::string& cid) {
+        return std::find(conflictCmdIds.begin(), conflictCmdIds.end(), cid) != conflictCmdIds.end();
+    };
+
     if (!conflicts.empty()) {
         ImGui::TextColored(palette::crimsonVec(), "CONFLICTS DETECTED (%zu): duplicate shortcut chords",
                            conflicts.size());
     } else {
-        ImGui::TextColored(palette::emeraldVec(), "● No duplicate shortcut conflicts.");
+        ImGui::TextColored(palette::emeraldVec(), "No duplicate conflicts (%zu bindings)",
+                           keybindManager_.all().size());
+    }
+    wrapBeforeButton("Copy Markdown");
+    if (ImGui::SmallButton("Copy Markdown")) {
+        ImGui::SetClipboardText(keybindManager_.exportMarkdown().c_str());
+        pushToast("Copied keyboard shortcuts Markdown", ToastKind::Success);
     }
     wrapBeforeButton("Reset Defaults");
     if (ImGui::SmallButton("Reset Defaults")) {
@@ -6196,37 +6252,221 @@ void IdeShell::renderKeybindsModal() {
         keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
                                    preservation_, opCoordinator_, pulse_, &err);
         editingKeybindId_.clear();
+        pushToast("Reset keybinds to defaults", ToastKind::Info);
+    }
+
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##zd_kb_filter", "Search shortcuts by action, command id, category, or chord...",
+                             keybindFilterBuf_, sizeof(keybindFilterBuf_));
+
+    static const char* kKbCats[] = {"All", "General", "View", "Build", "Debug", "C++", "VCS", "Extensions"};
+    for (int i = 0; i < 8; ++i) {
+        if (i > 0) wrapBeforeButton(kKbCats[i]);
+        const bool active = (keybindCatIdx_ == i);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.45f, 0.72f, 0.90f));
+        const std::string bid = std::string(kKbCats[i]) + "##kbcat_" + std::to_string(i);
+        if (ImGui::SmallButton(bid.c_str())) keybindCatIdx_ = i;
+        if (active) ImGui::PopStyleColor();
     }
     ImGui::Separator();
 
+    std::string qLow = keybindFilterBuf_;
+    std::transform(qLow.begin(), qLow.end(), qLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string wantCat = (keybindCatIdx_ > 0 && keybindCatIdx_ < 8) ? kKbCats[keybindCatIdx_] : "";
+
     if (beginHiddenScroll("##zd_kb_list", ImVec2(0, 0), true)) {
-        for (const auto& b : keybindManager_.all()) {
-            ImGui::TextDisabled("[%s]", b.category.c_str());
-            ImGui::SameLine();
-            ImGui::Text("%s", b.label.c_str());
-            ImGui::SameLine();
-            if (editingKeybindId_ == b.commandId) {
-                ImGui::SetNextItemWidth(140.0f);
-                ImGui::InputText(("##kbe_" + b.commandId).c_str(), keybindEditBuf_, sizeof(keybindEditBuf_));
-                ImGui::SameLine();
-                if (ImGui::SmallButton(("Save##kbs_" + b.commandId).c_str())) {
-                    std::string err;
-                    if (keybindManager_.setChord(b.commandId, keybindEditBuf_, opCoordinator_, pulse_, &err)) {
-                        keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
-                                                   preservation_, opCoordinator_, pulse_, &err);
-                    }
-                    editingKeybindId_.clear();
+        if (ImGui::BeginTable("##zd_kb_tbl", 4,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                  ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY)) {
+            ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed, 92.0f);
+            ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("Shortcut", ImGuiTableColumnFlags_WidthFixed, 175.0f);
+            ImGui::TableSetupColumn("Edit", ImGuiTableColumnFlags_WidthFixed, 118.0f);
+            ImGui::TableHeadersRow();
+
+            for (const auto& b : keybindManager_.all()) {
+                if (!wantCat.empty() && b.category != wantCat) continue;
+                if (!qLow.empty()) {
+                    std::string hay = b.label + " " + b.commandId + " " + b.category + " " + b.chord;
+                    std::transform(hay.begin(), hay.end(), hay.begin(),
+                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (hay.find(qLow) == std::string::npos) continue;
                 }
-            } else {
-                renderKeycapChip(b.chord.empty() ? "(unbound)" : b.chord.c_str(), true);
-                if (ImGui::SmallButton(("Edit##kbt_" + b.commandId).c_str())) {
-                    editingKeybindId_ = b.commandId;
-                    std::snprintf(keybindEditBuf_, sizeof(keybindEditBuf_), "%s", b.chord.c_str());
+
+                ImGui::TableNextRow();
+                const bool bad = isConflicted(b.commandId);
+                if (bad) {
+                    ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(140, 32, 42, 95));
+                }
+
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextDisabled("%s", b.category.c_str());
+
+                ImGui::TableSetColumnIndex(1);
+                if (bad) ImGui::TextColored(palette::crimsonVec(), "%s", b.label.c_str());
+                else ImGui::TextUnformatted(b.label.c_str());
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Command ID: %s", b.commandId.c_str());
+                }
+
+                ImGui::TableSetColumnIndex(2);
+                if (editingKeybindId_ == b.commandId) {
+                    ImGui::SetNextItemWidth(160.0f);
+                    ImGui::InputText(("##kbe_" + b.commandId).c_str(), keybindEditBuf_, sizeof(keybindEditBuf_));
+                } else {
+                    renderKeycapChip(b.chord.empty() ? "(unbound)" : b.chord.c_str(), true);
+                }
+
+                ImGui::TableSetColumnIndex(3);
+                if (editingKeybindId_ == b.commandId) {
+                    if (ImGui::SmallButton(("Save##kbs_" + b.commandId).c_str())) {
+                        std::string err;
+                        if (keybindManager_.setChord(b.commandId, keybindEditBuf_, opCoordinator_, pulse_, &err)) {
+                            keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
+                                                       preservation_, opCoordinator_, pulse_, &err);
+                        }
+                        editingKeybindId_.clear();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(("X##kbx_" + b.commandId).c_str())) {
+                        editingKeybindId_.clear();
+                    }
+                } else {
+                    if (ImGui::SmallButton(("Edit##kbt_" + b.commandId).c_str())) {
+                        editingKeybindId_ = b.commandId;
+                        std::snprintf(keybindEditBuf_, sizeof(keybindEditBuf_), "%s", b.chord.c_str());
+                    }
+                    if (!b.chord.empty()) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton(("Clr##kbc_" + b.commandId).c_str())) {
+                            std::string err;
+                            if (keybindManager_.setChord(b.commandId, "", opCoordinator_, pulse_, &err)) {
+                                keybindManager_.saveToFile(workspaceRoot_ / ".zerodeaths" / "keybinds.json",
+                                                           preservation_, opCoordinator_, pulse_, &err);
+                            }
+                        }
+                    }
                 }
             }
+            ImGui::EndTable();
         }
     }
     endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderDocsBrowserModal() {
+    if (!showDocsBrowserModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(860.0f, vp->Size.x - 64.0f), std::min(580.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f),
+                            ImGuiCond_Appearing);
+    if (!ImGui::Begin("Documentation Browser (zd.docs.browser)  [F1]", &showDocsBrowserModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCyan);
+
+    ImGui::SetNextItemWidth(-190.0f);
+    ImGui::InputTextWithHint("##zd_docs_filter", "Search C++20 STL, Concurrency, CMake, VCS, IDE, TUI, or workspace docs...",
+                             docsFilterBuf_, sizeof(docsFilterBuf_));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Reindex Workspace Docs")) {
+        docsBrowser_.indexWorkspaceDocs(workspaceRoot_, opCoordinator_, &pulse_);
+        pushToast("Reindexed workspace docs", ToastKind::Info);
+    }
+
+    static const char* kDocCats[] = {"All", "STL", "Concurrency", "CMake", "VCS", "IDE", "TUI", "Docs"};
+    for (int i = 0; i < 8; ++i) {
+        if (i > 0) wrapBeforeButton(kDocCats[i]);
+        const bool active = (docsCatIdx_ == i);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.52f, 0.62f, 0.90f));
+        const std::string bid = std::string(kDocCats[i]) + "##doccat_" + std::to_string(i);
+        if (ImGui::SmallButton(bid.c_str())) docsCatIdx_ = i;
+        if (active) ImGui::PopStyleColor();
+    }
+    ImGui::Separator();
+
+    const std::string wantCat = (docsCatIdx_ > 0 && docsCatIdx_ < 8) ? kDocCats[docsCatIdx_] : "";
+    const auto matches = docsBrowser_.search(docsFilterBuf_, wantCat);
+
+    const zd::extensions::DocEntry* selected = nullptr;
+    for (const auto& e : matches) {
+        if (e.id == selectedDocId_) { selected = &e; break; }
+    }
+    if (!selected && !matches.empty()) {
+        selected = &matches[0];
+        selectedDocId_ = selected->id;
+    }
+
+    if (ImGui::BeginTable("##zd_docs_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("Topics", ImGuiTableColumnFlags_WidthFixed, 270.0f);
+        ImGui::TableSetupColumn("Reference", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextRow();
+
+        ImGui::TableSetColumnIndex(0);
+        if (beginHiddenScroll("##zd_docs_topics", ImVec2(0, 0), false)) {
+            if (matches.empty()) {
+                ImGui::TextDisabled("No matching docs.");
+            }
+            for (const auto& e : matches) {
+                const bool sel = (selected && selected->id == e.id);
+                const std::string label = "[" + e.category + "] " + e.title + "##doc_" + e.id;
+                if (ImGui::Selectable(label.c_str(), sel)) {
+                    selectedDocId_ = e.id;
+                    selected = &e;
+                }
+            }
+        }
+        endHiddenScroll();
+
+        ImGui::TableSetColumnIndex(1);
+        if (beginHiddenScroll("##zd_docs_body", ImVec2(0, 0), false)) {
+            if (!selected) {
+                ImGui::TextDisabled("Select a topic from the left list.");
+            } else {
+                ImGui::TextColored(palette::ivoryVec(), "%s", selected->title.c_str());
+                ImGui::TextColored(palette::cyanVec(), "Category: %s", selected->category.c_str());
+                if (!selected->summary.empty()) {
+                    ImGui::Spacing();
+                    ImGui::TextWrapped("%s", selected->summary.c_str());
+                }
+                ImGui::Separator();
+                ImGui::TextWrapped("%s", selected->body.c_str());
+                if (!selected->example.empty()) {
+                    ImGui::Spacing();
+                    ImGui::TextColored(palette::ashVec(), "Example");
+                    if (ImGui::SmallButton("Copy Example")) {
+                        ImGui::SetClipboardText(selected->example.c_str());
+                        pushToast("Copied example snippet", ToastKind::Success);
+                    }
+                    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.055f, 0.065f, 0.090f, 1.0f));
+                    if (ImGui::BeginChild("##zd_doc_ex", ImVec2(-1, 130.0f), true)) {
+                        ImGui::TextUnformatted(selected->example.c_str());
+                    }
+                    ImGui::EndChild();
+                    ImGui::PopStyleColor();
+                }
+                if (!selected->sourceFile.empty()) {
+                    ImGui::Spacing();
+                    if (ImGui::Button("Open File in Editor")) {
+                        openFileAtLocation(selected->sourceFile, 1, 1);
+                        showDocsBrowserModal_ = false;
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", selected->sourceFile.c_str());
+                }
+            }
+        }
+        endHiddenScroll();
+
+        ImGui::EndTable();
+    }
     ImGui::End();
 }
 

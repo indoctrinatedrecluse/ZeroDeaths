@@ -38,6 +38,7 @@ class KeybindManager {
     const std::vector<KeybindEntry>& all() const { return bindings_; }
     std::string chordFor(const std::string& commandId) const;
     std::vector<KeybindConflict> detectConflicts() const;
+    std::string exportMarkdown() const;
 
     bool setChord(const std::string& commandId,
                   const std::string& newChord,

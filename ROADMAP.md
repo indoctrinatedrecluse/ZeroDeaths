@@ -126,6 +126,10 @@ This file tracks milestone progress, pinned component versions, verification det
   - Added valid WebAssembly v1 sample plugin [`plugins/hello_zd.wasm`](plugins/hello_zd.wasm) (custom `zd.meta` section) and Lua 5.4 sample plugin [`plugins/hello_zd.lua`](plugins/hello_zd.lua) ([`plugins/README.md`](plugins/README.md)), discovered automatically alongside the built-in extensions.
   - Upgraded the Foundry & Resolve sidebar with live text & kind filters (`All` / `UI` / `Tool` / `Anlz` / `Core`), hidden-scroll extension list, wrapping `Open` buttons, Lua plugin status, and a compact `Active Deps/Conflicts Only` Conflict Graph mode with crowd-aware labels.
   - Live `zd-resolve.exe` (`petgraph` + `resolvo`) verified directly against all 26 on-disk `extensions/*/manifest.json` files (`plan-26`, `valid: true`, 0 conflicts, 0 cycles).
+- **Documentation Browser, Keyboard Shortcuts & Git Studio Navigation Polish:**
+  - **Searchable Documentation Browser** (`zd.docs.browser`, `src/extensions/docs_browser.{hpp,cpp}`, `extensions/zd.docs_browser/manifest.json`, `F1`): 21 built-in C++20 STL / Concurrency / CMake / VCS / IDE / TUI reference cards plus workspace Markdown indexing (`README.md`, `ROADMAP.md`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `plugins/README.md`) under `SharedRead` lease, category pills, example copy, open-in-editor, Help menu, Foundry panel, and Unified Palette integration.
+  - **Keyboard Shortcuts Modal (`zd.ui.keybinds`, `Ctrl+Shift+K`)**: expanded to 27 bindings (adding `Ctrl+P`, `F1`, `Ctrl+Shift+K`, `Ctrl+S`, `Esc`, `Ctrl+Shift+L`, `Ctrl+Shift+H`, and unbound extension actions), centered searchable/filterable 4-column table, conflict row highlighting, inline `Edit`/`Save`/`X`/`Clr`, and `Copy Markdown` cheatsheet export.
+  - **Git Studio Full-Text Wrapping Buttons**: replaced cramped `BeginTabBar` tabs with full-text wrapping button pills (`Changes (N)`, `Graph`, `Branches (N)`, `Spaces (N)`, `Undo`), wrapping action toolbars, and hidden horizontal scroll on the Graph list.
 
 ---
 

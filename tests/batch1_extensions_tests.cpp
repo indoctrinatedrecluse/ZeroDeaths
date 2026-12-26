@@ -3,6 +3,7 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/bookmark_manager.hpp"
+#include "extensions/docs_browser.hpp"
 #include "extensions/extension_manager.hpp"
 #include "extensions/keybind_manager.hpp"
 #include "extensions/task_runner.hpp"
@@ -13,6 +14,7 @@
 #include "toolchains/inventory.hpp"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -113,10 +115,30 @@ int main() {
     check(kbsLoaded.loadFromFile(tmpDir / "keybinds.json", &pulse) &&
               kbsLoaded.chordFor("zd.build.run") == "Ctrl+Shift+P",
           "keybinds round-trip");
+    check(kbs.all().size() >= 25, "keybinds seeds expanded shortcut catalog");
+    const std::string kbMd = kbs.exportMarkdown();
+    check(kbMd.find("# Zero Deaths Keyboard Shortcuts") != std::string::npos &&
+              kbMd.find("Ctrl+Shift+K") != std::string::npos &&
+              kbMd.find("F1") != std::string::npos,
+          "keybinds exports markdown cheatsheet");
 
-    // Resolve full graph check with all 5 Batch 1 extensions enabled
+    // 6. Searchable Documentation Browser (`zd.docs.browser`)
+    DocsBrowser docs;
+    docs.registerWithIde(foundry, &pulse);
+    check(hasEnabledManifest(foundry, DocsBrowser::kExtensionId), "docs browser manifest registered");
+    check(docs.all().size() >= 20, "docs browser seeds built-in reference topics");
+    check(!docs.search("jthread", "Concurrency").empty(), "docs browser finds std::jthread in Concurrency");
+    check(docs.search("jthread", "CMake").empty(), "docs browser respects category filter");
+    {
+        std::ofstream docFile(tmpDir / "README.md");
+        docFile << "# Sample Repo\n\nSearchable needle token.\n";
+    }
+    docs.indexWorkspaceDocs(tmpDir, coord, &pulse);
+    check(!docs.search("needle token", "Docs").empty(), "docs browser indexes workspace README.md");
+
+    // Resolve full graph check with all 5 Batch 1 extensions + Docs Browser enabled
     auto plan = foundry.analyzeConflicts(inv);
-    check(plan.valid, "Resolve produces conflict-free plan with all Batch 1 extensions");
+    check(plan.valid, "Resolve produces conflict-free plan with all Batch 1 + Docs Browser extensions");
     check(pulse.totalCount() >= 10, "Pulse received lifecycle & action events from Batch 1 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);

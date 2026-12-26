@@ -22,6 +22,7 @@
 #include "extensions/compiler_explorer.hpp"
 #include "extensions/crashdump_analyzer.hpp"
 #include "extensions/doc_generator.hpp"
+#include "extensions/docs_browser.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
 #include "extensions/file_timeline.hpp"
@@ -219,6 +220,7 @@ class IdeShell {
     void renderCMakeGraphModal();
     void renderClipboardRingModal();
     void renderHealthAuditModal();
+    void renderDocsBrowserModal();
     void startAsyncTestDiscovery();
     void runCompilerExplorer(zd::extensions::CompilerViewMode mode);
     void applyLayoutPreset(const zd::extensions::LayoutPreset& p);
@@ -355,6 +357,7 @@ class IdeShell {
     zd::extensions::CompilerExplorerBridge compilerExplorer_;
     zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
     zd::extensions::DocGenerator docGenerator_;
+    zd::extensions::DocsBrowser docsBrowser_;
     zd::extensions::TelemetryStrip telemetryStrip_;
     zd::extensions::BinarySizeAnalyzer binarySizeAnalyzer_;
     zd::extensions::FormatStudio formatStudio_;
@@ -392,6 +395,13 @@ class IdeShell {
     bool showCMakeGraphModal_ = false;
     bool showClipboardRingModal_ = false;
     bool showHealthAuditModal_ = false;
+    bool showDocsBrowserModal_ = false;
+    char docsFilterBuf_[128]{};
+    int docsCatIdx_ = 0;
+    std::string selectedDocId_;
+    char keybindFilterBuf_[128]{};
+    int keybindCatIdx_ = 0;
+    int vcsActiveTab_ = 0; // 0=Changes, 1=Graph, 2=Branches, 3=Spaces, 4=Undo
     char bloatInputBuf_[4096]{};
     zd::extensions::BloatReport bloatReport_;
     zd::extensions::ClangFormatConfig formatConfig_;
