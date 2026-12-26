@@ -1915,6 +1915,16 @@ void IdeShell::openDiffForFile(const std::string& relativePath) {
         std::error_code ec;
         std::filesystem::remove(tmp, ec);
     }
+
+    // Mirror single-file diff into the full Editor Diff Canvas
+    zd::diff::FileDiffDocument doc;
+    doc.relativePath = relativePath;
+    doc.statusBadge = beforeText.empty() && !afterText.empty() ? "A"
+                    : (!beforeText.empty() && afterText.empty() ? "D" : "M");
+    doc.hunks = activeHunks_;
+    doc.stats = zd::diff::DiffEngine::computeStats(activeHunks_);
+    doc.astDiff = activeAstDiff_;
+    openMultiDiffOnCanvas(relativePath, {std::move(doc)}, false);
 }
 
 void IdeShell::updateLayout() {
@@ -1950,7 +1960,9 @@ void IdeShell::render() {
     renderSplitters();
     renderStatusBar();
 
-    if (welcome_.visible) {
+    if (showDiffCanvas_) {
+        renderEditorDiffCanvas();
+    } else if (welcome_.visible) {
         WelcomeCallbacks cbs;
         cbs.onOpenBuild = [&]() { activeSidebar_ = SidebarView::Build; sidebarOpen_ = true; };
         cbs.onOpenVcsStudio = [&]() { activeSidebar_ = SidebarView::Vcs; sidebarOpen_ = true; refreshVcs(); };
@@ -4045,7 +4057,9 @@ void IdeShell::renderSidebarAi() {
                         tb.expanded = true;
                         if (!tb.detail.empty()) ImGui::TextWrapped("%s", tb.detail.c_str());
                         if (tb.kind == "write" && !tb.targetPath.empty()) {
-                            if (ImGui::SmallButton("Open Diff")) openDiffForFile(tb.targetPath);
+                            if (ImGui::SmallButton("Open Diff")) {
+                                openFileDiffOnCanvas(tb.targetPath, tb.beforeText, tb.afterText);
+                            }
                         }
                     } else {
                         tb.expanded = false;
@@ -4057,8 +4071,17 @@ void IdeShell::renderSidebarAi() {
                 // 3. Main assistant answer text
                 ImGui::TextWrapped("%s", msg.text.c_str());
 
-                // 4. End-of-query-run Summary (writes + commands only, minimized by default)
+                // 4. End-of-query-run Summary (writes + commands only, minimized by default) + final Review button
                 if (writeCount > 0 || cmdCount > 0) {
+                    if (writeCount > 0) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.50f, 0.34f, 0.92f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.64f, 0.42f, 1.0f));
+                        if (ImGui::SmallButton("Review")) {
+                            openAiReviewAllOnCanvas(msg);
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::SameLine();
+                    }
                     const std::string sumHdr = "Run Summary (" + std::to_string(writeCount) + " write(s), " +
                                                std::to_string(cmdCount) + " command(s))";
                     if (ImGui::CollapsingHeader(sumHdr.c_str(),
@@ -4070,7 +4093,7 @@ void IdeShell::renderSidebarAi() {
                                 if (tb.kind == "write" && !tb.targetPath.empty()) {
                                     ImGui::SameLine();
                                     if (ImGui::SmallButton(("Diff##sd_" + tb.title).c_str())) {
-                                        openDiffForFile(tb.targetPath);
+                                        openFileDiffOnCanvas(tb.targetPath, tb.beforeText, tb.afterText);
                                     }
                                 }
                             }
@@ -4732,6 +4755,10 @@ void IdeShell::renderBottomDiff() {
     if (modeChanged) {
         diffMode_ = static_cast<zd::diff::DiffMode>(mode);
         if (!activeDiffRelPath_.empty()) openDiffForFile(activeDiffRelPath_);
+    }
+    if (!activeDiffRelPath_.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Open in Canvas")) openDiffForFile(activeDiffRelPath_);
     }
     if (ImGui::BeginChild("##zd_diff_scroll", ImVec2(0, 0), true)) {
         if (!activeConflicts_.empty() && !activeDiffRelPath_.empty()) {
@@ -6055,6 +6082,7 @@ bool IdeShell::closeTopModal() {
     if (showDepMatrixModal_) { showDepMatrixModal_ = false; return true; }
     if (showLogViewerModal_) { showLogViewerModal_ = false; return true; }
     if (showWorkspaceHudModal_) { showWorkspaceHudModal_ = false; return true; }
+    if (showDiffCanvas_) { showDiffCanvas_ = false; return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
     if (showSnippetsModal_) { showSnippetsModal_ = false; return true; }
@@ -7862,6 +7890,15 @@ void IdeShell::renderPrStudioModal() {
                 if (!prDiffPreview_.empty()) {
                     ImGui::Separator();
                     ImGui::TextColored(palette::cyanVec(), "Diff Preview");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Open in Diff Canvas")) {
+                        auto docs = zd::diff::DiffEngine::parseUnifiedDiffText(prDiffPreview_);
+                        if (!docs.empty()) {
+                            openMultiDiffOnCanvas("PR #" + std::to_string(sel->number) + " Review",
+                                                  std::move(docs), true);
+                            showPrStudioModal_ = false;
+                        }
+                    }
                     ImGui::TextUnformatted(prDiffPreview_.c_str());
                 }
             }
@@ -9605,6 +9642,355 @@ void IdeShell::probeAllCliAgents() {
         cliAgentStatus_[spec.id] = aiChatSuite_.probeCliAgent(
             spec.id, cliManualPaths_[spec.id], opCoordinator_, &pulse_);
     }
+}
+
+void IdeShell::openFileDiffOnCanvas(const std::string& pathOrRel,
+                                      const std::string& beforeOpt,
+                                      const std::string& afterOpt) {
+    if (pathOrRel.empty()) return;
+    std::filesystem::path fullPath = pathOrRel;
+    std::string rel = pathOrRel;
+    if (fullPath.is_relative() && !workspaceRoot_.empty()) {
+        fullPath = (workspaceRoot_ / fullPath).lexically_normal();
+    } else if (!workspaceRoot_.empty()) {
+        std::error_code ec;
+        const auto rp = std::filesystem::relative(fullPath, workspaceRoot_, ec);
+        if (!ec) rel = rp.generic_string();
+    }
+    std::string beforeText = beforeOpt;
+    std::string afterText = afterOpt;
+    if (afterText.empty()) afterText = readFileText(fullPath);
+    if (beforeText.empty() && vcs_.isGitAvailable()) {
+        const auto headRes = vcs_.readHeadFile(rel);
+        if (headRes.ok) beforeText = headRes.stdoutText;
+    }
+
+    zd::diff::FileDiffDocument doc;
+    doc.relativePath = rel;
+    doc.statusBadge = beforeText.empty() && !afterText.empty() ? "A"
+                    : (!beforeText.empty() && afterText.empty() ? "D" : "M");
+    doc.hunks = zd::diff::DiffEngine::computeLineDiff(beforeText, afterText, 3);
+    doc.stats = zd::diff::DiffEngine::computeStats(doc.hunks);
+    openMultiDiffOnCanvas(rel, {std::move(doc)}, false);
+}
+
+void IdeShell::openMultiDiffOnCanvas(const std::string& title,
+                                     std::vector<zd::diff::FileDiffDocument> docs,
+                                     bool showAll) {
+    diffCanvasTitle_ = title;
+    diffCanvasDocs_ = std::move(docs);
+    diffCanvasSelectedIdx_ = 0;
+    diffCanvasShowAll_ = showAll && (diffCanvasDocs_.size() > 1);
+    diffCanvasScrollHunk_ = -1;
+    diffCanvasNeedsScroll_ = false;
+    showDiffCanvas_ = true;
+    welcome_.visible = false;
+}
+
+void IdeShell::openAiReviewAllOnCanvas(const zd::ai::ChatBubbleMessage& msg) {
+    std::vector<zd::diff::FileDiffDocument> docs;
+    std::unordered_map<std::string, std::size_t> seen;
+    for (const auto& tb : msg.tools) {
+        if (tb.kind != "write" || tb.targetPath.empty()) continue;
+        std::filesystem::path fullPath = tb.targetPath;
+        std::string rel = tb.targetPath;
+        if (fullPath.is_relative() && !workspaceRoot_.empty()) {
+            fullPath = (workspaceRoot_ / fullPath).lexically_normal();
+        } else if (!workspaceRoot_.empty()) {
+            std::error_code ec;
+            const auto rp = std::filesystem::relative(fullPath, workspaceRoot_, ec);
+            if (!ec) rel = rp.generic_string();
+        }
+        std::string beforeText = tb.beforeText;
+        std::string afterText = tb.afterText.empty() ? readFileText(fullPath) : tb.afterText;
+        if (beforeText.empty() && vcs_.isGitAvailable()) {
+            const auto headRes = vcs_.readHeadFile(rel);
+            if (headRes.ok) beforeText = headRes.stdoutText;
+        }
+        zd::diff::FileDiffDocument doc;
+        doc.relativePath = rel;
+        doc.statusBadge = beforeText.empty() && !afterText.empty() ? "A"
+                        : (!beforeText.empty() && afterText.empty() ? "D" : "M");
+        doc.hunks = zd::diff::DiffEngine::computeLineDiff(beforeText, afterText, 3);
+        doc.stats = zd::diff::DiffEngine::computeStats(doc.hunks);
+
+        if (auto it = seen.find(rel); it != seen.end()) {
+            docs[it->second] = std::move(doc);
+        } else {
+            seen[rel] = docs.size();
+            docs.push_back(std::move(doc));
+        }
+    }
+    if (docs.empty()) {
+        pushToast("No modified/created files in this run to review.", ToastKind::Info);
+        return;
+    }
+    openMultiDiffOnCanvas("AI Run Total Review (" + std::to_string(docs.size()) + " file(s))",
+                          std::move(docs), true);
+}
+
+void IdeShell::renderEditorDiffCanvas() {
+    ImGui::SetNextWindowPos(ImVec2(centerRect_.x, centerRect_.y));
+    ImGui::SetNextWindowSize(ImVec2(centerRect_.w, centerRect_.h));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.051f, 0.071f, 1.0f));
+
+    if (!ImGui::Begin("##zd_editor_diff_canvas", nullptr,
+                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_NoDocking)) {
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
+        return;
+    }
+
+    // Aggregate stats across all loaded documents
+    std::size_t totalAdded = 0, totalRemoved = 0, totalHunks = 0;
+    for (const auto& d : diffCanvasDocs_) {
+        totalAdded += d.stats.added;
+        totalRemoved += d.stats.removed;
+        totalHunks += d.stats.hunks;
+    }
+
+    // Header toolbar
+    ImGui::TextColored(palette::ivoryVec(), "DIFF REVIEW  ");
+    ImGui::SameLine();
+    ImGui::TextColored(palette::cyanVec(), "%s", diffCanvasTitle_.c_str());
+    ImGui::SameLine(0.0f, 14.0f);
+    ImGui::TextColored(palette::emeraldVec(), "+%zu", totalAdded);
+    ImGui::SameLine(0.0f, 6.0f);
+    ImGui::TextColored(palette::crimsonVec(), "-%zu", totalRemoved);
+    ImGui::SameLine(0.0f, 14.0f);
+
+    if (ImGui::SmallButton(diffCanvasSplitMode_ ? "[Split]" : "Split")) diffCanvasSplitMode_ = true;
+    ImGui::SameLine();
+    if (ImGui::SmallButton(!diffCanvasSplitMode_ ? "[Inline]" : "Inline")) diffCanvasSplitMode_ = false;
+
+    if (diffCanvasDocs_.size() > 1) {
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::SmallButton(diffCanvasShowAll_ ? "[All Files]" : "All Files")) {
+            diffCanvasShowAll_ = true;
+        }
+    }
+    if (totalHunks > 0) {
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::SmallButton("Prev Hunk")) {
+            diffCanvasScrollHunk_ = std::max(0, diffCanvasScrollHunk_ - 1);
+            diffCanvasNeedsScroll_ = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Next Hunk")) {
+            diffCanvasScrollHunk_ = (diffCanvasScrollHunk_ + 1) % static_cast<int>(totalHunks);
+            diffCanvasNeedsScroll_ = true;
+        }
+    }
+    if (!diffCanvasDocs_.empty()) {
+        const int idx = std::clamp(diffCanvasSelectedIdx_, 0, static_cast<int>(diffCanvasDocs_.size()) - 1);
+        ImGui::SameLine(0.0f, 10.0f);
+        if (ImGui::SmallButton("Open File")) {
+            const auto p = diffCanvasDocs_[idx].relativePath;
+            showDiffCanvas_ = false;
+            openFileAtLocation(p, 1, 1);
+        }
+    }
+    ImGui::SameLine(ImGui::GetWindowWidth() - 78.0f);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.60f, 0.16f, 0.22f, 0.90f));
+    if (ImGui::SmallButton("Close (Esc)")) showDiffCanvas_ = false;
+    ImGui::PopStyleColor();
+
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetCursorScreenPos().y + 2.0f, palette::kCrimson);
+    ImGui::Dummy(ImVec2(0, 6.0f));
+
+    // Helper: draw one text line with intra-line word highlight spans
+    auto drawHighlightedText = [](ImDrawList* dl, ImVec2 pos, const std::string& text,
+                                  const std::vector<zd::diff::InlineSpan>& spans,
+                                  ImU32 highlightBg, ImU32 fg) {
+        const float lineH = ImGui::GetTextLineHeight();
+        for (const auto& sp : spans) {
+            if (sp.start >= text.size() || sp.length == 0) continue;
+            const std::size_t end = std::min(text.size(), sp.start + sp.length);
+            const float x0 = pos.x + ImGui::CalcTextSize(text.c_str(), text.c_str() + sp.start).x;
+            const float x1 = pos.x + ImGui::CalcTextSize(text.c_str(), text.c_str() + end).x;
+            dl->AddRectFilled(ImVec2(x0 - 1.0f, pos.y), ImVec2(x1 + 1.0f, pos.y + lineH + 2.0f),
+                              highlightBg, 2.0f);
+        }
+        dl->AddText(pos, fg, text.c_str());
+    };
+
+    const bool showFileRail = (diffCanvasDocs_.size() > 1);
+    const float railW = showFileRail ? 230.0f : 0.0f;
+    if (showFileRail) {
+        ImGui::BeginChild("##zd_dc_files", ImVec2(railW, 0), true);
+        ImGui::TextDisabled("FILES (%zu)", diffCanvasDocs_.size());
+        ImGui::Separator();
+        for (std::size_t fi = 0; fi < diffCanvasDocs_.size(); ++fi) {
+            const auto& d = diffCanvasDocs_[fi];
+            const bool sel = (!diffCanvasShowAll_ && diffCanvasSelectedIdx_ == static_cast<int>(fi));
+            const ImVec4 bc = (d.statusBadge == "A") ? palette::emeraldVec()
+                            : (d.statusBadge == "D") ? palette::crimsonVec()
+                                                     : palette::goldVec();
+            ImGui::TextColored(bc, "[%s]", d.statusBadge.c_str());
+            ImGui::SameLine();
+            const std::string lbl = std::filesystem::path(d.relativePath).filename().string() +
+                                    "##dcf_" + std::to_string(fi);
+            if (ImGui::Selectable(lbl.c_str(), sel)) {
+                diffCanvasSelectedIdx_ = static_cast<int>(fi);
+                diffCanvasShowAll_ = false;
+            }
+            ImGui::TextDisabled("    +%zu / -%zu  %s", d.stats.added, d.stats.removed, d.relativePath.c_str());
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+
+    // Main scrollable diff surface (supports Total Multi-File Review OR single file)
+    if (beginHiddenScroll("##zd_dc_scroll", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        int hunkCursor = 0;
+        const float lineH = ImGui::GetTextLineHeight() + 4.0f;
+        const float gutterW = 46.0f;
+
+        auto renderOneDoc = [&](const zd::diff::FileDiffDocument& doc) {
+            // File header bar
+            const ImVec2 hp = ImGui::GetCursorScreenPos();
+            const float fullW = std::max(400.0f, ImGui::GetContentRegionAvail().x);
+            dl->AddRectFilled(hp, ImVec2(hp.x + fullW, hp.y + 26.0f), IM_COL32(22, 27, 38, 255), 4.0f);
+            dl->AddLine(ImVec2(hp.x, hp.y + 26.0f), ImVec2(hp.x + fullW, hp.y + 26.0f), palette::kSteel);
+            ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + 10.0f, ImGui::GetCursorPosY() + 4.0f));
+            ImGui::TextColored(palette::ivoryVec(), "[%s] %s", doc.statusBadge.c_str(), doc.relativePath.c_str());
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::TextColored(palette::emeraldVec(), "+%zu", doc.stats.added);
+            ImGui::SameLine(0.0f, 6.0f);
+            ImGui::TextColored(palette::crimsonVec(), "-%zu", doc.stats.removed);
+            ImGui::SameLine(0.0f, 14.0f);
+            if (ImGui::SmallButton(("Open##dco_" + doc.relativePath).c_str())) {
+                showDiffCanvas_ = false;
+                openFileAtLocation(doc.relativePath, 1, 1);
+            }
+            ImGui::Dummy(ImVec2(0, 6.0f));
+
+            if (doc.hunks.empty()) {
+                ImGui::TextDisabled("  (No textual differences detected.)");
+                ImGui::Spacing();
+                return;
+            }
+
+            if (diffCanvasSplitMode_) {
+                // SIDE-BY-SIDE SPLIT VIEW with intra-line token highlighting
+                const auto rows = zd::diff::DiffEngine::computeSplitRows(doc.hunks);
+                const float colW = std::max(280.0f, (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f);
+                for (const auto& r : rows) {
+                    if (r.isHunkHeader) {
+                        if (diffCanvasNeedsScroll_ && hunkCursor == diffCanvasScrollHunk_) {
+                            ImGui::SetScrollHereY(0.15f);
+                            diffCanvasNeedsScroll_ = false;
+                        }
+                        ++hunkCursor;
+                        const ImVec2 sp = ImGui::GetCursorScreenPos();
+                        dl->AddRectFilled(sp, ImVec2(sp.x + colW * 2.0f + 6.0f, sp.y + lineH),
+                                          IM_COL32(28, 36, 52, 240));
+                        dl->AddText(ImVec2(sp.x + 8.0f, sp.y + 2.0f), palette::kIceBlue, r.hunkLabel.c_str());
+                        ImGui::Dummy(ImVec2(colW * 2.0f + 6.0f, lineH));
+                        continue;
+                    }
+                    const ImVec2 sp = ImGui::GetCursorScreenPos();
+                    const float rightX = sp.x + colW + 4.0f;
+
+                    // Left pane (old)
+                    const ImU32 lBg = !r.hasLeft ? IM_COL32(14, 17, 24, 180)
+                                    : (r.leftKind == zd::diff::DiffLineKind::Removed)
+                                          ? IM_COL32(88, 26, 32, 165)
+                                          : IM_COL32(12, 15, 22, 255);
+                    dl->AddRectFilled(sp, ImVec2(sp.x + colW, sp.y + lineH), lBg);
+                    if (r.hasLeft) {
+                        char ln[16]{};
+                        std::snprintf(ln, sizeof(ln), "%4d", r.leftLine);
+                        dl->AddText(ImVec2(sp.x + 4.0f, sp.y + 2.0f), palette::kDim, ln);
+                        drawHighlightedText(dl, ImVec2(sp.x + gutterW, sp.y + 2.0f),
+                                            r.leftText, r.leftHighlights,
+                                            IM_COL32(185, 48, 60, 175),
+                                            r.leftKind == zd::diff::DiffLineKind::Removed
+                                                ? palette::kIvory : palette::kBone);
+                    }
+
+                    // Divider
+                    dl->AddLine(ImVec2(sp.x + colW + 2.0f, sp.y), ImVec2(sp.x + colW + 2.0f, sp.y + lineH),
+                                palette::kSteel);
+
+                    // Right pane (new)
+                    const ImU32 rBg = !r.hasRight ? IM_COL32(14, 17, 24, 180)
+                                    : (r.rightKind == zd::diff::DiffLineKind::Added)
+                                          ? IM_COL32(22, 74, 44, 165)
+                                          : IM_COL32(12, 15, 22, 255);
+                    dl->AddRectFilled(ImVec2(rightX, sp.y), ImVec2(rightX + colW, sp.y + lineH), rBg);
+                    if (r.hasRight) {
+                        char rn[16]{};
+                        std::snprintf(rn, sizeof(rn), "%4d", r.rightLine);
+                        dl->AddText(ImVec2(rightX + 4.0f, sp.y + 2.0f), palette::kDim, rn);
+                        drawHighlightedText(dl, ImVec2(rightX + gutterW, sp.y + 2.0f),
+                                            r.rightText, r.rightHighlights,
+                                            IM_COL32(46, 158, 86, 175),
+                                            r.rightKind == zd::diff::DiffLineKind::Added
+                                                ? palette::kIvory : palette::kBone);
+                    }
+
+                    ImGui::Dummy(ImVec2(colW * 2.0f + 6.0f, lineH));
+                }
+            } else {
+                // INLINE UNIFIED VIEW
+                const float rowW = std::max(500.0f, ImGui::GetContentRegionAvail().x);
+                for (const auto& h : doc.hunks) {
+                    if (diffCanvasNeedsScroll_ && hunkCursor == diffCanvasScrollHunk_) {
+                        ImGui::SetScrollHereY(0.15f);
+                        diffCanvasNeedsScroll_ = false;
+                    }
+                    ++hunkCursor;
+                    const ImVec2 hp2 = ImGui::GetCursorScreenPos();
+                    const std::string hLbl = "@@ -" + std::to_string(h.oldStart) + "," + std::to_string(h.oldCount) +
+                                             " +" + std::to_string(h.newStart) + "," + std::to_string(h.newCount) + " @@";
+                    dl->AddRectFilled(hp2, ImVec2(hp2.x + rowW, hp2.y + lineH), IM_COL32(28, 36, 52, 240));
+                    dl->AddText(ImVec2(hp2.x + 8.0f, hp2.y + 2.0f), palette::kIceBlue, hLbl.c_str());
+                    ImGui::Dummy(ImVec2(rowW, lineH));
+
+                    for (const auto& l : h.lines) {
+                        const ImVec2 sp = ImGui::GetCursorScreenPos();
+                        const ImU32 bg = (l.kind == zd::diff::DiffLineKind::Added) ? IM_COL32(22, 74, 44, 165)
+                                       : (l.kind == zd::diff::DiffLineKind::Removed) ? IM_COL32(88, 26, 32, 165)
+                                                                                     : IM_COL32(12, 15, 22, 255);
+                        dl->AddRectFilled(sp, ImVec2(sp.x + rowW, sp.y + lineH), bg);
+                        char gbuf[24]{};
+                        std::snprintf(gbuf, sizeof(gbuf), "%4s %4s %c",
+                                      l.oldLine > 0 ? std::to_string(l.oldLine).c_str() : "",
+                                      l.newLine > 0 ? std::to_string(l.newLine).c_str() : "",
+                                      l.kind == zd::diff::DiffLineKind::Added ? '+' :
+                                      l.kind == zd::diff::DiffLineKind::Removed ? '-' : ' ');
+                        dl->AddText(ImVec2(sp.x + 4.0f, sp.y + 2.0f), palette::kDim, gbuf);
+                        dl->AddText(ImVec2(sp.x + 92.0f, sp.y + 2.0f),
+                                    l.kind == zd::diff::DiffLineKind::Context ? palette::kBone : palette::kIvory,
+                                    l.text.c_str());
+                        ImGui::Dummy(ImVec2(rowW, lineH));
+                    }
+                }
+            }
+            ImGui::Spacing();
+        };
+
+        if (diffCanvasShowAll_) {
+            for (const auto& doc : diffCanvasDocs_) renderOneDoc(doc);
+        } else if (!diffCanvasDocs_.empty()) {
+            const int idx = std::clamp(diffCanvasSelectedIdx_, 0, static_cast<int>(diffCanvasDocs_.size()) - 1);
+            renderOneDoc(diffCanvasDocs_[idx]);
+        }
+    }
+    endHiddenScroll();
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
 }
 
 void IdeShell::renderApiKeyVaultModal() {

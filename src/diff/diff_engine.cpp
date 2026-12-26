@@ -517,4 +517,176 @@ std::string DiffEngine::runDifftastic(const std::filesystem::path& difftasticExe
 #endif
 }
 
+void DiffEngine::computeIntraLineHighlights(const std::string& beforeLine,
+                                            const std::string& afterLine,
+                                            std::vector<InlineSpan>& leftOut,
+                                            std::vector<InlineSpan>& rightOut) {
+    leftOut.clear();
+    rightOut.clear();
+    if (beforeLine == afterLine) return;
+
+    const std::size_t maxPref = std::min(beforeLine.size(), afterLine.size());
+    std::size_t prefix = 0;
+    while (prefix < maxPref && beforeLine[prefix] == afterLine[prefix]) {
+        ++prefix;
+    }
+
+    std::size_t bEnd = beforeLine.size();
+    std::size_t aEnd = afterLine.size();
+    while (bEnd > prefix && aEnd > prefix && beforeLine[bEnd - 1] == afterLine[aEnd - 1]) {
+        --bEnd;
+        --aEnd;
+    }
+
+    if (bEnd > prefix) leftOut.push_back({prefix, bEnd - prefix});
+    if (aEnd > prefix) rightOut.push_back({prefix, aEnd - prefix});
+}
+
+std::vector<SideBySideRow> DiffEngine::computeSplitRows(const std::vector<DiffHunk>& hunks) {
+    std::vector<SideBySideRow> rows;
+    for (const auto& h : hunks) {
+        SideBySideRow hdr;
+        hdr.isHunkHeader = true;
+        hdr.hunkLabel = "@@ -" + std::to_string(h.oldStart) + "," + std::to_string(h.oldCount) +
+                        " +" + std::to_string(h.newStart) + "," + std::to_string(h.newCount) + " @@";
+        rows.push_back(std::move(hdr));
+
+        std::size_t i = 0;
+        const std::size_t n = h.lines.size();
+        while (i < n) {
+            if (h.lines[i].kind == DiffLineKind::Context) {
+                SideBySideRow r;
+                r.hasLeft = r.hasRight = true;
+                r.leftLine = h.lines[i].oldLine;
+                r.rightLine = h.lines[i].newLine;
+                r.leftKind = r.rightKind = DiffLineKind::Context;
+                r.leftText = r.rightText = h.lines[i].text;
+                rows.push_back(std::move(r));
+                ++i;
+                continue;
+            }
+
+            std::vector<const DiffLine*> removed;
+            std::vector<const DiffLine*> added;
+            while (i < n && h.lines[i].kind == DiffLineKind::Removed) {
+                removed.push_back(&h.lines[i]);
+                ++i;
+            }
+            while (i < n && h.lines[i].kind == DiffLineKind::Added) {
+                added.push_back(&h.lines[i]);
+                ++i;
+            }
+
+            const std::size_t paired = std::max(removed.size(), added.size());
+            for (std::size_t k = 0; k < paired; ++k) {
+                SideBySideRow r;
+                if (k < removed.size()) {
+                    r.hasLeft = true;
+                    r.leftLine = removed[k]->oldLine;
+                    r.leftKind = DiffLineKind::Removed;
+                    r.leftText = removed[k]->text;
+                }
+                if (k < added.size()) {
+                    r.hasRight = true;
+                    r.rightLine = added[k]->newLine;
+                    r.rightKind = DiffLineKind::Added;
+                    r.rightText = added[k]->text;
+                }
+                if (r.hasLeft && r.hasRight) {
+                    computeIntraLineHighlights(r.leftText, r.rightText, r.leftHighlights, r.rightHighlights);
+                }
+                rows.push_back(std::move(r));
+            }
+        }
+    }
+    return rows;
+}
+
+DiffStats DiffEngine::computeStats(const std::vector<DiffHunk>& hunks) {
+    DiffStats st;
+    st.hunks = hunks.size();
+    for (const auto& h : hunks) {
+        for (const auto& l : h.lines) {
+            if (l.kind == DiffLineKind::Added) ++st.added;
+            else if (l.kind == DiffLineKind::Removed) ++st.removed;
+        }
+    }
+    return st;
+}
+
+std::vector<FileDiffDocument> DiffEngine::parseUnifiedDiffText(const std::string& unifiedDiff) {
+    std::vector<FileDiffDocument> docs;
+    FileDiffDocument* curDoc = nullptr;
+    DiffHunk* curHunk = nullptr;
+    int oldLine = 0, newLine = 0;
+
+    std::istringstream iss(unifiedDiff);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        if (line.rfind("diff --git ", 0) == 0) {
+            docs.emplace_back();
+            curDoc = &docs.back();
+            curHunk = nullptr;
+            const auto bPos = line.rfind(" b/");
+            if (bPos != std::string::npos) {
+                curDoc->relativePath = line.substr(bPos + 3);
+            }
+            continue;
+        }
+        if (!curDoc) {
+            if (line.rfind("+++ b/", 0) == 0) {
+                docs.emplace_back();
+                curDoc = &docs.back();
+                curDoc->relativePath = line.substr(6);
+            }
+            continue;
+        }
+        if (line.rfind("new file mode", 0) == 0) {
+            curDoc->statusBadge = "A";
+            continue;
+        }
+        if (line.rfind("deleted file mode", 0) == 0) {
+            curDoc->statusBadge = "D";
+            continue;
+        }
+        if (line.rfind("+++ b/", 0) == 0) {
+            curDoc->relativePath = line.substr(6);
+            continue;
+        }
+        if (line.rfind("@@ ", 0) == 0) {
+            DiffHunk h;
+            int os = 0, oc = 1, ns = 0, nc = 1;
+            const std::size_t minusPos = line.find('-');
+            const std::size_t plusPos = line.find('+');
+            if (minusPos != std::string::npos) {
+                if (std::sscanf(line.c_str() + minusPos + 1, "%d,%d", &os, &oc) == 1) oc = 1;
+            }
+            if (plusPos != std::string::npos) {
+                if (std::sscanf(line.c_str() + plusPos + 1, "%d,%d", &ns, &nc) == 1) nc = 1;
+            }
+            h.oldStart = os;
+            h.oldCount = oc;
+            h.newStart = ns;
+            h.newCount = nc;
+            oldLine = os;
+            newLine = ns;
+            curDoc->hunks.push_back(std::move(h));
+            curHunk = &curDoc->hunks.back();
+            continue;
+        }
+        if (!curHunk) continue;
+        if (!line.empty() && line[0] == '+') {
+            curHunk->lines.push_back({DiffLineKind::Added, 0, newLine++, line.substr(1)});
+        } else if (!line.empty() && line[0] == '-') {
+            curHunk->lines.push_back({DiffLineKind::Removed, oldLine++, 0, line.substr(1)});
+        } else if (!line.empty() && line[0] == ' ') {
+            curHunk->lines.push_back({DiffLineKind::Context, oldLine++, newLine++, line.substr(1)});
+        }
+    }
+    for (auto& d : docs) d.stats = computeStats(d.hunks);
+    return docs;
+}
+
 } // namespace zd::diff

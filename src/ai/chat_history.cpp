@@ -144,7 +144,8 @@ std::string ChatHistoryStore::toJson(const ChatSessionDoc& doc) {
         for (const auto& t : m.tools) {
             tools.push_back({
                 {"kind", t.kind}, {"title", t.title}, {"detail", t.detail},
-                {"targetPath", t.targetPath}, {"ok", t.ok},
+                {"targetPath", t.targetPath}, {"beforeText", t.beforeText},
+                {"afterText", t.afterText}, {"ok", t.ok},
             });
         }
         msgs.push_back({
@@ -187,6 +188,8 @@ bool ChatHistoryStore::fromJson(const std::string& jsonText, ChatSessionDoc& out
                         jt.value("title", std::string{}),
                         jt.value("detail", std::string{}),
                         jt.value("targetPath", std::string{}),
+                        jt.value("beforeText", std::string{}),
+                        jt.value("afterText", std::string{}),
                         jt.value("ok", true),
                         false,
                     });

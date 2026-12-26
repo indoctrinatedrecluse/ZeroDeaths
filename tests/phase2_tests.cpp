@@ -229,6 +229,57 @@ void testDiffmanticJsonParser() {
           "malformed diffmantic JSON ignored safely");
 }
 
+void testSplitInlineAndUnifiedDiffParser() {
+    using namespace zd::diff;
+    std::vector<InlineSpan> ls, rs;
+    DiffEngine::computeIntraLineHighlights("int count = 10;", "int count = 42;", ls, rs);
+    check(ls.size() == 1 && rs.size() == 1 && ls[0].start == 12 && ls[0].length == 2 &&
+              rs[0].start == 12 && rs[0].length == 2,
+          "intra-line highlights pinpoint changed token exactly");
+
+    const std::string before = "line1\nint count = 10;\nline3\n";
+    const std::string after  = "line1\nint count = 42;\nline3\nline4\n";
+    const auto hunks = DiffEngine::computeLineDiff(before, after, 3);
+    const auto stats = DiffEngine::computeStats(hunks);
+    check(stats.added == 2 && stats.removed == 1 && stats.hunks == 1, "diff stats count added/removed/hunks");
+
+    const auto split = DiffEngine::computeSplitRows(hunks);
+    bool foundHdr = false, foundPairedHighlight = false;
+    for (const auto& r : split) {
+        if (r.isHunkHeader) foundHdr = true;
+        if (r.hasLeft && r.hasRight && !r.leftHighlights.empty() && !r.rightHighlights.empty()) {
+            foundPairedHighlight = true;
+        }
+    }
+    check(foundHdr && foundPairedHighlight, "split rows contain hunk header and paired intra-line highlights");
+
+    const std::string patch =
+        "diff --git a/src/a.cpp b/src/a.cpp\n"
+        "--- a/src/a.cpp\n"
+        "+++ b/src/a.cpp\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-int x = 1;\n"
+        "+int x = 2;\n"
+        " return x;\n"
+        "diff --git a/src/b.hpp b/src/b.hpp\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/src/b.hpp\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+#pragma once\n"
+        "+int helper();\n";
+    const auto docs = DiffEngine::parseUnifiedDiffText(patch);
+    check(docs.size() == 2, "unified diff parser extracts multiple files");
+    if (docs.size() == 2) {
+        check(docs[0].relativePath == "src/a.cpp" && docs[0].statusBadge == "M" &&
+                  docs[0].stats.added == 1 && docs[0].stats.removed == 1,
+              "modified file parsed accurately");
+        check(docs[1].relativePath == "src/b.hpp" && docs[1].statusBadge == "A" &&
+                  docs[1].stats.added == 2 && docs[1].stats.removed == 0,
+              "created file parsed accurately");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -238,6 +289,7 @@ int main() {
     std::cout << "-> testLineDiff" << std::endl; testLineDiff();
     std::cout << "-> testConflictParsingAndAtomicResolve" << std::endl; testConflictParsingAndAtomicResolve();
     std::cout << "-> testDiffmanticJsonParser" << std::endl; testDiffmanticJsonParser();
+    std::cout << "-> testSplitInlineAndUnifiedDiffParser" << std::endl; testSplitInlineAndUnifiedDiffParser();
 
     if (gFailures > 0) {
         std::cerr << "\nPhase 2 tests failed: " << gFailures << std::endl;

@@ -274,6 +274,14 @@ class IdeShell {
     void renderDepMatrixModal();
     void renderLogViewerModal();
     void renderWorkspaceHudModal();
+    void renderEditorDiffCanvas();
+    void openFileDiffOnCanvas(const std::string& pathOrRel,
+                              const std::string& beforeOpt = {},
+                              const std::string& afterOpt = {});
+    void openMultiDiffOnCanvas(const std::string& title,
+                               std::vector<zd::diff::FileDiffDocument> docs,
+                               bool showAll = true);
+    void openAiReviewAllOnCanvas(const zd::ai::ChatBubbleMessage& msg);
     void renderApiKeyVaultModal();
     void renderAiHistoryModal();
     void loadWorkspaceAiHistory();
@@ -497,6 +505,16 @@ class IdeShell {
     zd::ai::ChatSessionDoc activeChatDoc_;
     std::vector<zd::ai::ChatArchiveMeta> archivedChats_;
     bool aiContextPopupOpen_ = false;
+
+    // Industry-grade Editor Canvas Diff Viewer (Split / Inline + multi-file Review)
+    bool showDiffCanvas_ = false;
+    bool diffCanvasSplitMode_ = true;
+    bool diffCanvasShowAll_ = true;
+    std::string diffCanvasTitle_;
+    std::vector<zd::diff::FileDiffDocument> diffCanvasDocs_;
+    int diffCanvasSelectedIdx_ = 0;
+    int diffCanvasScrollHunk_ = -1;
+    bool diffCanvasNeedsScroll_ = false;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

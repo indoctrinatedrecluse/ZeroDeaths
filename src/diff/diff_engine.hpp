@@ -84,6 +84,40 @@ enum class DiffMode {
     Difftastic
 };
 
+struct InlineSpan {
+    std::size_t start = 0;
+    std::size_t length = 0;
+};
+
+struct SideBySideRow {
+    bool isHunkHeader = false;
+    std::string hunkLabel;
+    bool hasLeft = false;
+    int leftLine = 0;
+    DiffLineKind leftKind = DiffLineKind::Context;
+    std::string leftText;
+    std::vector<InlineSpan> leftHighlights;
+    bool hasRight = false;
+    int rightLine = 0;
+    DiffLineKind rightKind = DiffLineKind::Context;
+    std::string rightText;
+    std::vector<InlineSpan> rightHighlights;
+};
+
+struct DiffStats {
+    std::size_t added = 0;
+    std::size_t removed = 0;
+    std::size_t hunks = 0;
+};
+
+struct FileDiffDocument {
+    std::string relativePath;
+    std::string statusBadge = "M"; // "M", "A", "D", "R"
+    std::vector<DiffHunk> hunks;
+    DiffStats stats;
+    std::vector<AstDiffEntry> astDiff;
+};
+
 /// Unified diff, 3-way merge conflict resolution, and optional AST diff engine
 /// supporting `diffmantic` (MIT, JSON AST diff) and `difftastic` (MIT, CLI syntax diff).
 class DiffEngine {
@@ -94,6 +128,21 @@ class DiffEngine {
     static std::vector<DiffHunk> computeLineDiff(const std::string& before,
                                                  const std::string& after,
                                                  int contextLines = 3);
+
+    /// Computes word/character intra-line changed spans between two paired lines.
+    static void computeIntraLineHighlights(const std::string& beforeLine,
+                                           const std::string& afterLine,
+                                           std::vector<InlineSpan>& leftOut,
+                                           std::vector<InlineSpan>& rightOut);
+
+    /// Converts contextual hunks into aligned side-by-side rows with intra-line highlights.
+    static std::vector<SideBySideRow> computeSplitRows(const std::vector<DiffHunk>& hunks);
+
+    /// Counts added lines, removed lines, and hunk totals.
+    static DiffStats computeStats(const std::vector<DiffHunk>& hunks);
+
+    /// Parses standard unified diff (`git diff` / `gh pr diff`) into multi-file diff documents.
+    static std::vector<FileDiffDocument> parseUnifiedDiffText(const std::string& unifiedDiff);
 
     /// Parses standard Git/diff3 conflict blocks (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`).
     static std::vector<ConflictBlock> parseConflicts(const std::string& text);

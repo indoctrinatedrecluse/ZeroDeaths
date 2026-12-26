@@ -15,6 +15,8 @@ struct ChatToolBubble {
     std::string title;      // short summary label
     std::string detail;     // stdout / diff / args
     std::string targetPath; // non-empty for file writes (click opens diff)
+    std::string beforeText; // optional pre-write content for instant canvas diff
+    std::string afterText;  // optional post-write content for instant canvas diff
     bool ok = true;
     bool expanded = false;  // minimized by default per spec
 };
