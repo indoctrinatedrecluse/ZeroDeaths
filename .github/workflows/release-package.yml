@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-latest
     env:
       VCPKG_ROOT: C:\vcpkg
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-bincache
+      VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-bincache
     steps:
       - name: Checkout repository with pinned submodules
         uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
       - name: Cache vcpkg binary archives
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}\vcpkg-bincache
+          path: C:\vcpkg-bincache
           key: vcpkg-release-${{ runner.os }}-x64-static-${{ hashFiles('vcpkg.json', 'vcpkg-overlay-ports/**', 'CMakePresets.json') }}
           restore-keys: |
             vcpkg-release-${{ runner.os }}-x64-static-
