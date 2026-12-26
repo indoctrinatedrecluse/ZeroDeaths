@@ -295,6 +295,9 @@ class IdeShell {
     void renderEditorDiffCanvas();
     void renderLivePreviewPane();
     void renderUnsavedChangesModal();
+    void renderFileOpModal();
+    void exportDiagnosticsBundle();
+    void launchAiInIsolatedWorkspace();
     void openLiveDocPreview(const std::filesystem::path& filePath);
     void closeLiveDocPreview();
     void runSupportedScriptFile(const std::filesystem::path& filePath);
@@ -586,6 +589,12 @@ class IdeShell {
     bool forceExitApproved_ = false;
     bool exitAfterSaveAll_ = false;
     int exitAfterSaveAllFrames_ = 0;
+
+    // Explorer file-operation modal state (0=none, 1=rename, 2=duplicate, 3=delete)
+    int fileOpKind_ = 0;
+    bool showFileOpModal_ = false;
+    std::filesystem::path fileOpTarget_;
+    char fileOpNameBuf_[260]{};
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

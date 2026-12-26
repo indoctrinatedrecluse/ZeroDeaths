@@ -43,6 +43,19 @@ jobs:
       - name: Install Rust toolchain for zd-ai and zd-resolve sidecars
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo registry and sidecar build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index\
+            ~\.cargo\registry\cache\
+            ~\.cargo\git\db\
+            sidecar\zd-ai\target\
+            sidecar\zd-resolve\target\
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('sidecar/zd-ai/Cargo.lock', 'sidecar/zd-resolve/Cargo.lock') }}
+          restore-keys: |
+            cargo-release-${{ runner.os }}-
+
       - name: Build Rust sidecars (zd-ai & zd-resolve)
         shell: pwsh
         run: |

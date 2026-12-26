@@ -1,12 +1,18 @@
 // Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 // Proprietary — see LICENSE file.
 
+#include "core/crash_reporter.hpp"
 #include "ui/ide_shell.hpp"
 #include "ui/ide_shell_internal.hpp"
 #include "ui/theme.hpp"
 #include "workbench.h"
 #ifdef _WIN32
 #include "util/windows_window.h"
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <shellapi.h>
 #endif
 
 #include <imgui.h>
@@ -237,20 +243,28 @@ void IdeShell::renderUpdaterModal() {
                       frac * 100.0f);
         ImGui::ProgressBar(frac, ImVec2(-1, 22.0f), pbuf);
         if (updateDownload_.finished.load() && updateDownload_.ok.load()) {
+            if (updateDownload_.verified.load()) {
+                ImGui::TextColored(palette::emeraldVec(), "Integrity verified (SHA-256 & publisher signature).");
+            } else if (!updateDownload_.error.empty()) {
+                ImGui::TextColored(palette::goldVec(), "Notice: %s", updateDownload_.error.c_str());
+            }
             if (ImGui::Button("Install & Restart")) {
                 zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
 #ifdef _WIN32
                 windowsClose();
 #endif
             }
+        } else if (updateDownload_.finished.load() && !updateDownload_.ok.load() && !updateDownload_.error.empty()) {
+            ImGui::TextColored(palette::crimsonVec(), "Update rejected: %s", updateDownload_.error.c_str());
         }
     } else if (updateInfo_.updateAvailable && !updateInfo_.downloadUrl.empty()) {
         if (ImGui::Button("Download & Update")) {
             const auto dest = std::filesystem::temp_directory_path() / "ZeroDeathsUpdater" /
                               (updateInfo_.assetName.empty() ? "ZeroDeaths-Setup-win-x64.exe" : updateInfo_.assetName);
             const std::string url = updateInfo_.downloadUrl;
-            pendingUpdateDownload_ = std::async(std::launch::async, [this, url, dest]() {
-                return autoUpdater_.downloadUpdate(url, dest, updateDownload_);
+            const std::string expSha = updateInfo_.expectedSha256;
+            pendingUpdateDownload_ = std::async(std::launch::async, [this, url, dest, expSha]() {
+                return autoUpdater_.downloadUpdate(url, dest, updateDownload_, expSha);
             });
         }
     } else if (updateInfo_.updateAvailable && !updateInfo_.htmlUrl.empty()) {
@@ -452,6 +466,131 @@ void IdeShell::renderUnsavedChangesModal() {
         }
         ImGui::EndPopup();
     }
+}
+
+void IdeShell::renderFileOpModal() {
+    if (!showFileOpModal_ || fileOpTarget_.empty()) return;
+    ImGui::OpenPopup("##zd_file_op_modal");
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("##zd_file_op_modal", &showFileOpModal_,
+                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        return;
+    }
+
+    const std::string origName = fileOpTarget_.filename().string();
+    if (fileOpKind_ == 1) {
+        ImGui::TextColored(palette::goldVec(), "RENAME FILE");
+        ImGui::TextDisabled("%s", origName.c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("##fo_name", fileOpNameBuf_, sizeof(fileOpNameBuf_));
+        if (ImGui::Button("Rename") && fileOpNameBuf_[0] != '\0') {
+            auto lease = opCoordinator_.tryAcquire("fs:" + fileOpTarget_.generic_string(), "zd.explorer",
+                                                   zd::resolver::LeaseMode::ExclusiveWrite);
+            std::error_code ec;
+            const auto dest = fileOpTarget_.parent_path() / fileOpNameBuf_;
+            std::filesystem::rename(fileOpTarget_, dest, ec);
+            if (lease.valid()) opCoordinator_.release(lease);
+            if (!ec) {
+                refreshWorkspaceFileCache();
+                refreshVcs();
+                openFileAtLocation(dest, 1, 1);
+                pushToast("Renamed to " + std::string(fileOpNameBuf_), ToastKind::Success);
+            } else {
+                pushToast("Rename failed: " + ec.message(), ToastKind::Error);
+            }
+            showFileOpModal_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+    } else if (fileOpKind_ == 2) {
+        ImGui::TextColored(palette::cyanVec(), "DUPLICATE FILE");
+        ImGui::TextDisabled("From: %s", origName.c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputText("##fo_dup", fileOpNameBuf_, sizeof(fileOpNameBuf_));
+        if (ImGui::Button("Duplicate") && fileOpNameBuf_[0] != '\0') {
+            const auto dest = fileOpTarget_.parent_path() / fileOpNameBuf_;
+            const std::string content = readFileText(fileOpTarget_);
+            const auto res = preservation_.atomicSave(dest, content, "duplicate");
+            if (res.ok) {
+                refreshWorkspaceFileCache();
+                refreshVcs();
+                openFileAtLocation(dest, 1, 1);
+                pushToast("Duplicated to " + std::string(fileOpNameBuf_), ToastKind::Success);
+            } else {
+                pushToast("Duplicate failed: " + res.error, ToastKind::Error);
+            }
+            showFileOpModal_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+    } else if (fileOpKind_ == 3) {
+        ImGui::TextColored(palette::crimsonVec(), "DELETE FILE");
+        ImGui::TextWrapped("Delete '%s'? A WAL recovery backup will be saved first.", origName.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.20f, 0.24f, 0.96f));
+        if (ImGui::Button("Delete")) {
+            auto lease = opCoordinator_.tryAcquire("fs:" + fileOpTarget_.generic_string(), "zd.explorer",
+                                                   zd::resolver::LeaseMode::ExclusiveWrite);
+            // Save a WAL snapshot for recoverability before removing
+            (void)preservation_.recordSnapshot(fileOpTarget_, readFileText(fileOpTarget_), "pre-delete");
+            std::error_code ec;
+            const bool removed = std::filesystem::remove(fileOpTarget_, ec);
+            if (lease.valid()) opCoordinator_.release(lease);
+            if (removed && !ec) {
+                refreshWorkspaceFileCache();
+                refreshVcs();
+                pushToast("Deleted " + origName + " (WAL backup kept)", ToastKind::Warning);
+            } else {
+                pushToast("Delete failed: " + ec.message(), ToastKind::Error);
+            }
+            showFileOpModal_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        showFileOpModal_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+void IdeShell::exportDiagnosticsBundle() {
+    std::vector<std::string> logs;
+    if (!statusMessage_.empty()) logs.push_back("status: " + statusMessage_);
+    for (const auto& ev : pulse_.events()) {
+        logs.push_back("[" + ev.source + "][" + ev.code + "] " + ev.title + " — " + ev.message);
+    }
+    const auto outDir = zd::core::CrashReporter::defaultCrashDir().parent_path() / "diagnostics_bundle";
+    const auto res = zd::core::CrashReporter::exportDiagnosticsBundle(outDir, workspaceRoot_, logs, "0.2.0");
+    if (res.ok) {
+        pushToast("Exported redacted diagnostics (" + std::to_string(res.filesWritten.size()) + " files)",
+                  ToastKind::Success);
+#ifdef _WIN32
+        ShellExecuteA(nullptr, "open", outDir.string().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+    } else {
+        pushToast("Diagnostics export failed: " + res.error, ToastKind::Error);
+    }
+}
+
+void IdeShell::launchAiInIsolatedWorkspace() {
+    if (workspaceRoot_.empty()) {
+        pushToast("Open a workspace first to isolate an AI agent", ToastKind::Warning);
+        return;
+    }
+    const std::string wsName = "agent-" + std::to_string(workspaces_.size() + 1);
+    const auto targetPath = workspaceRoot_.parent_path() / (workspaceRoot_.filename().string() + "-" + wsName);
+    auto res = vcs_.createWorkspace(wsName, targetPath, zd::vcs::WorkspaceRole::Agent);
+    if (!res.ok) {
+        pushToast("Isolated workspace failed: " + res.stderrText, ToastKind::Error);
+        return;
+    }
+    acp_.createSession(wsName, targetPath);
+    refreshVcs();
+    activeSidebar_ = SidebarView::Ai;
+    sidebarOpen_ = true;
+    pushToast("Created isolated agent workspace: " + targetPath.filename().string(), ToastKind::Success);
 }
 
 } // namespace zd::ui

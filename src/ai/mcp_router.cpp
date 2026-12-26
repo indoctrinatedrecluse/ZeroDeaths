@@ -98,6 +98,72 @@ void McpRouter::registerBuiltinIdeTools(const zd::intel::ScipIndex& scip,
         });
 }
 
+void McpRouter::registerIntelligenceTools(
+    std::function<std::vector<McpDiagnosticItem>()> getDiagnostics,
+    std::function<std::vector<McpTestResultItem>()> getTestResults,
+    std::function<nlohmann::json()> getWorkspaceSummary) {
+    if (getDiagnostics) {
+        registerTool(
+            {"zerodeaths.ide.diagnostics",
+             "Return merged live IDE diagnostics across build, clangd, and clang-tidy.",
+             {{"type", "object"}, {"properties", {{"severity", {{"type", "string"}}}, {"limit", {{"type", "integer"}}}}}}},
+            [getDiagnostics = std::move(getDiagnostics)](const json& args) {
+                const std::string sevFilter = args.value("severity", std::string{});
+                const int limit = std::clamp(args.value("limit", 100), 1, 500);
+                json arr = json::array();
+                int count = 0;
+                for (const auto& d : getDiagnostics()) {
+                    if (!sevFilter.empty() && d.severity != sevFilter) continue;
+                    if (count >= limit) break;
+                    arr.push_back({
+                        {"origin", d.origin},
+                        {"severity", d.severity},
+                        {"file", d.file},
+                        {"line", d.line},
+                        {"column", d.column},
+                        {"message", d.message},
+                    });
+                    ++count;
+                }
+                return json{{"count", count}, {"diagnostics", std::move(arr)}};
+            });
+    }
+
+    if (getTestResults) {
+        registerTool(
+            {"zerodeaths.ide.test_results",
+             "Return latest CTest pass/fail results and failure messages.",
+             {{"type", "object"}, {"properties", {{"failedOnly", {{"type", "boolean"}}}}}}},
+            [getTestResults = std::move(getTestResults)](const json& args) {
+                const bool failedOnly = args.value("failedOnly", false);
+                json arr = json::array();
+                int passed = 0, failed = 0;
+                for (const auto& t : getTestResults()) {
+                    if (t.passed) ++passed;
+                    else ++failed;
+                    if (failedOnly && t.passed) continue;
+                    arr.push_back({
+                        {"name", t.name},
+                        {"passed", t.passed},
+                        {"timeSeconds", t.timeSeconds},
+                        {"failureMessage", t.failureMessage},
+                    });
+                }
+                return json{{"passed", passed}, {"failed", failed}, {"tests", std::move(arr)}};
+            });
+    }
+
+    if (getWorkspaceSummary) {
+        registerTool(
+            {"zerodeaths.ide.workspace_summary",
+             "Return active workspace root, toolchain, preset, and open file summary.",
+             {{"type", "object"}, {"properties", json::object()}}},
+            [getWorkspaceSummary = std::move(getWorkspaceSummary)](const json&) {
+                return getWorkspaceSummary();
+            });
+    }
+}
+
 std::vector<McpToolSpec> McpRouter::listTools() const {
     std::vector<McpToolSpec> out;
     out.reserve(tools_.size());

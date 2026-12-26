@@ -280,4 +280,17 @@ json AcpSessionManager::buildPromptRequest(int id,
     };
 }
 
+json AcpSessionManager::buildCancelNotification(const std::string& sessionId) {
+    return {
+        {"jsonrpc", "2.0"},
+        {"method", "session/cancel"},
+        {"params", {{"sessionId", sessionId}}},
+    };
+}
+
+bool AcpSessionManager::sendCancel(const std::string& sessionId) {
+    if (!agentRunning_.load() || sessionId.empty()) return false;
+    return sendNdjson(buildCancelNotification(sessionId));
+}
+
 } // namespace zd::ai

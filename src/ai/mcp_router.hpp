@@ -23,6 +23,22 @@ struct McpToolSpec {
 
 using McpToolHandler = std::function<nlohmann::json(const nlohmann::json& args)>;
 
+struct McpDiagnosticItem {
+    std::string origin;   // "build", "clangd", "tidy"
+    std::string severity; // "error", "warning", "info"
+    std::string file;
+    int line = 0;
+    int column = 0;
+    std::string message;
+};
+
+struct McpTestResultItem {
+    std::string name;
+    bool passed = false;
+    double timeSeconds = 0.0;
+    std::string failureMessage;
+};
+
 /// Model Context Protocol (MCP) JSON-RPC 2.0 tool registry & dispatcher.
 /// Exposes structured IDE context (SCIP, CMake targets/diagnostics, jj/Git status)
 /// without making MCP responsible for agent lifecycle or approvals (that belongs to ACP).
@@ -34,6 +50,12 @@ class McpRouter {
     void registerBuiltinIdeTools(const zd::intel::ScipIndex& scip,
                                  const zd::build::CMakeProjectProvider& cmake,
                                  const zd::vcs::WorkspaceManager& vcs);
+
+    /// Registers live IDE intelligence bridges (merged diagnostics, CTest results, workspace summary).
+    void registerIntelligenceTools(
+        std::function<std::vector<McpDiagnosticItem>()> getDiagnostics,
+        std::function<std::vector<McpTestResultItem>()> getTestResults,
+        std::function<nlohmann::json()> getWorkspaceSummary);
 
     std::vector<McpToolSpec> listTools() const;
 

@@ -4,6 +4,7 @@
 #include "ui/ide_shell.hpp"
 
 #include "build/extra_providers.hpp"
+#include "core/crash_reporter.hpp"
 #include "core/ide_state.hpp"
 #include "process/ansi_parser.hpp"
 #include "ui/skull_icons.hpp"
@@ -183,6 +184,36 @@ IdeShell::IdeShell(Workbench& workbench,
     symbolInspector_.registerWithIde(extManager_, &pulse_);
     benchTracker_.registerWithIde(extManager_, &pulse_);
     restClient_.registerWithIde(extManager_, &pulse_);
+    mcp_.registerIntelligenceTools(
+        [this]() {
+            std::vector<zd::ai::McpDiagnosticItem> out;
+            for (const auto& p : collectAllProblems()) {
+                out.push_back({p.origin, p.severity, p.file, p.line, p.column, p.message});
+            }
+            return out;
+        },
+        [this]() {
+            std::vector<zd::ai::McpTestResultItem> out;
+            for (const auto& t : ctestResults_) {
+                out.push_back({t.name, t.passed, t.timeSeconds, t.failureMessage});
+            }
+            return out;
+        },
+        [this]() {
+            std::string activeFile;
+            if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+                activeFile = api->path();
+            }
+            return nlohmann::json{
+                {"workspaceRoot", workspaceRoot_.generic_string()},
+                {"repoKind", zd::vcs::repoKindLabel(vcs_.repoKind())},
+                {"activeFile", activeFile},
+                {"targetCount", cmake_.targets().size()},
+                {"presetCount", cmake_.presets().size()},
+                {"diagnosticCount", collectAllProblems().size()},
+                {"testCount", ctestResults_.size()},
+            };
+        });
     codeMinimap_.registerWithIde(extManager_, &pulse_);
     gitHeatmap_.registerWithIde(extManager_, &pulse_);
     depMatrix_.registerWithIde(extManager_, &pulse_);
@@ -2121,6 +2152,27 @@ void IdeShell::renderFileContextMenu(const std::filesystem::path& fullPath) {
         openDiffForFile(rel.generic_string());
     }
     ImGui::Separator();
+    if (ImGui::MenuItem("Rename...")) {
+        fileOpKind_ = 1;
+        fileOpTarget_ = fullPath;
+        std::snprintf(fileOpNameBuf_, sizeof(fileOpNameBuf_), "%s", fullPath.filename().string().c_str());
+        showFileOpModal_ = true;
+    }
+    if (ImGui::MenuItem("Duplicate")) {
+        const auto stem = fullPath.stem().string();
+        const auto ext = fullPath.extension().string();
+        fileOpKind_ = 2;
+        fileOpTarget_ = fullPath;
+        std::snprintf(fileOpNameBuf_, sizeof(fileOpNameBuf_), "%s_copy%s", stem.c_str(), ext.c_str());
+        showFileOpModal_ = true;
+    }
+    if (ImGui::MenuItem("Delete...")) {
+        fileOpKind_ = 3;
+        fileOpTarget_ = fullPath;
+        fileOpNameBuf_[0] = '\0';
+        showFileOpModal_ = true;
+    }
+    ImGui::Separator();
     if (auto irExe = zd::lsp::findExecutable("ir")) {
         if (ImGui::MenuItem("Open in ir edit (TUI)")) {
             launchCommandInTerminal("ir edit " + fullPath.filename().string(),
@@ -2374,6 +2426,7 @@ void IdeShell::render() {
     }
 
     renderUnsavedChangesModal();
+    renderFileOpModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -2648,6 +2701,7 @@ void IdeShell::renderTitleBar() {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Toolchain Status")) { activeSidebar_ = SidebarView::Toolchain; sidebarOpen_ = true; }
+            if (ImGui::MenuItem("Export Diagnostics Bundle...")) exportDiagnosticsBundle();
             if (ImGui::MenuItem("About Zero Deaths")) showAbout_ = true;
             ImGui::EndPopup();
         }
@@ -4028,6 +4082,9 @@ void IdeShell::renderSidebarDebug() {
             if (ImGui::Selectable((lbl + "##bpj" + std::to_string(i)).c_str(), false, 0, ImVec2(140.0f, 0.0f))) {
                 openFileAtLocation(bp.file, bp.line, 1);
             }
+            if (!bp.condition.empty() && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Condition: %s", bp.condition.c_str());
+            }
             ImGui::SameLine();
             if (ImGui::SmallButton(("x##bpr" + std::to_string(i)).c_str())) removeIdx = static_cast<int>(i);
         }
@@ -4085,6 +4142,51 @@ void IdeShell::renderSidebarDebug() {
             }
         }
         if (frames.empty()) ImGui::TextDisabled("Not paused.");
+    }
+
+    // Inline Watch Expressions (sidebar convenience)
+    if (ImGui::CollapsingHeader("Watch Expressions", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(-46.0f);
+        const bool addEnter = ImGui::InputTextWithHint("##sb_watch_in", "Add watch expr...", watchInputBuf_,
+                                                       sizeof(watchInputBuf_), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::SmallButton("+##sb_watch_add") || addEnter) && watchInputBuf_[0] != '\0') {
+            watchExpressions_.emplace_back(watchInputBuf_);
+            watchInputBuf_[0] = '\0';
+            saveState();
+            if (dap_.isRunning() && curFid > 0) refreshScopesAndWatches(curFid);
+        }
+        std::vector<zd::debug::WatchEntry> wres;
+        {
+            std::lock_guard<std::mutex> lock(dapEventsMutex_);
+            wres = watchResults_;
+        }
+        int rmWatch = -1;
+        for (std::size_t wi = 0; wi < watchExpressions_.size(); ++wi) {
+            const std::string& expr = watchExpressions_[wi];
+            std::string val = "(not evaluated)";
+            for (const auto& r : wres) {
+                if (r.expression == expr) {
+                    val = r.error ? ("ERR: " + r.value) : r.value;
+                    break;
+                }
+            }
+            ImGui::TextColored(palette::cyanVec(), "%s", expr.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("= %s", val.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("x##sbw_" + std::to_string(wi)).c_str())) rmWatch = static_cast<int>(wi);
+        }
+        if (rmWatch >= 0) {
+            watchExpressions_.erase(watchExpressions_.begin() + rmWatch);
+            saveState();
+        }
+        if (dap_.isRunning() && curFid > 0 && !frames.empty()) {
+            const std::string& pf = frames[0].sourcePath;
+            if (!pf.empty() && zd::cpp::CppTools::isCppSource(pf) && ImGui::SmallButton("View Disasm (-S -O2)")) {
+                previewCppTransform(pf, true);
+            }
+        }
     }
 }
 
@@ -4284,6 +4386,9 @@ void IdeShell::renderSidebarAi() {
         wrapBeforeButton("Keys");
         if (ImGui::SmallButton("Keys")) showApiKeyVaultModal_ = true;
     }
+    wrapBeforeButton("Isolate");
+    if (ImGui::SmallButton("Isolate")) launchAiInIsolatedWorkspace();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Create isolated jj/Git Agent worktree & bind session");
     wrapBeforeButton("Auto-Save");
     ImGui::Checkbox("Auto-Save##ai_as", &aiAutoSave_);
     // Operation mode toggle (YOLO / Turbo / Auto)
@@ -4612,6 +4717,18 @@ void IdeShell::renderSidebarAi() {
 
     if (waiting || pendingHttp_.has_value()) {
         ImGui::TextDisabled("Thinking...");
+        if (waiting && !sessId.empty()) {
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.18f, 0.22f, 0.92f));
+            if (ImGui::SmallButton("Cancel Turn")) {
+                acp_.sendCancel(sessId);
+                std::lock_guard<std::mutex> lock(aiChatMutex_);
+                aiWaitingReply_ = false;
+                aiStreamingBubbleOpen_ = false;
+                pushToast("Sent ACP cancel request", ToastKind::Warning);
+            }
+            ImGui::PopStyleColor();
+        }
     } else {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.21f, 0.28f, 0.95f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.35f, 1.0f));
@@ -7238,6 +7355,8 @@ void IdeShell::renderCommandPaletteModal() {
     });
     add("Help", "Manage License (Trial / USER / DEV / ADMIN)", "", [&]() { showLicenseModalMgr_ = true; });
     add("Help", "Check for Updates", "", [&]() { showUpdaterModal_ = true; startAsyncUpdateCheck(true); });
+    add("Help", "Export Diagnostics Bundle (Redacted)", "", [&]() { exportDiagnosticsBundle(); });
+    add("AI", "Launch Agent in Isolated Workspace (jj/Git)", "", [&]() { launchAiInIsolatedWorkspace(); });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();

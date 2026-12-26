@@ -47,3 +47,34 @@ jobs:
           $ErrorActionPreference = "Stop"
           ctest --test-dir build/win-x64-debug --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust-sidecars:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index\
+            ~\.cargo\registry\cache\
+            ~\.cargo\git\db\
+            sidecar\zd-ai\target\
+            sidecar\zd-resolve\target\
+          key: cargo-ci-${{ runner.os }}-${{ hashFiles('sidecar/zd-ai/Cargo.lock', 'sidecar/zd-resolve/Cargo.lock') }}
+          restore-keys: |
+            cargo-ci-${{ runner.os }}-
+
+      - name: Test zd-ai and zd-resolve sidecars
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --manifest-path sidecar/zd-ai/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path sidecar/zd-resolve/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

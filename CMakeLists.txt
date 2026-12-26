@@ -146,6 +146,7 @@ add_library(zerodeaths_core STATIC
   src/ai/secret_vault.cpp
   src/build/cmake_project_provider.cpp
   src/build/extra_providers.cpp
+  src/core/crash_reporter.cpp
   src/core/ide_state.cpp
   src/cpp/cpp_tools.cpp
   src/debug/dap_client.cpp
@@ -224,7 +225,7 @@ if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "static")
   target_compile_definitions(zerodeaths_core PUBLIC CURL_STATICLIB)
 endif()
 if(WIN32)
-  target_link_libraries(zerodeaths_core PUBLIC crypt32 advapi32)
+  target_link_libraries(zerodeaths_core PUBLIC crypt32 advapi32 bcrypt wintrust)
 endif()
 if(ZD_ENABLE_LUA)
   find_package(Lua 5.4 REQUIRED)
@@ -318,15 +319,27 @@ else()
 endif()
 set(_zd_ai_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_ai_bin_name}")
 set(_zd_ai_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_ai_bin_name}")
-if(EXISTS "${_zd_ai_sidecar_rel}")
+# Stage Rust sidecars preferring matching build configuration (release for Release, debug fallback with warning)
+set(_zd_prefer_dbg OFF)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  set(_zd_prefer_dbg ON)
+endif()
+
+if(_zd_prefer_dbg AND EXISTS "${_zd_ai_sidecar_dbg}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
+    COMMENT "Staging zd-ai (debug) sidecar next to ZeroDeaths.exe"
+  )
+elseif(EXISTS "${_zd_ai_sidecar_rel}")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
     COMMENT "Staging zd-ai (release) sidecar next to ZeroDeaths.exe"
   )
 elseif(EXISTS "${_zd_ai_sidecar_dbg}")
+  message(WARNING "ZeroDeaths: zd-ai release binary not found; falling back to debug sidecar for ${CMAKE_BUILD_TYPE} build.")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
-    COMMENT "Staging zd-ai (debug) sidecar next to ZeroDeaths.exe"
+    COMMENT "Staging zd-ai (debug fallback) sidecar next to ZeroDeaths.exe"
   )
 endif()
 
@@ -338,15 +351,21 @@ else()
 endif()
 set(_zd_res_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_res_bin_name}")
 set(_zd_res_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_res_bin_name}")
-if(EXISTS "${_zd_res_sidecar_rel}")
+if(_zd_prefer_dbg AND EXISTS "${_zd_res_sidecar_dbg}")
+  add_custom_command(TARGET ZeroDeaths POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
+    COMMENT "Staging zd-resolve (debug) sidecar next to ZeroDeaths.exe"
+  )
+elseif(EXISTS "${_zd_res_sidecar_rel}")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
     COMMENT "Staging zd-resolve (release) sidecar next to ZeroDeaths.exe"
   )
 elseif(EXISTS "${_zd_res_sidecar_dbg}")
+  message(WARNING "ZeroDeaths: zd-resolve release binary not found; falling back to debug sidecar for ${CMAKE_BUILD_TYPE} build.")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
-    COMMENT "Staging zd-resolve (debug) sidecar next to ZeroDeaths.exe"
+    COMMENT "Staging zd-resolve (debug fallback) sidecar next to ZeroDeaths.exe"
   )
 endif()
 
@@ -441,6 +460,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_doc_preview_tests tests/doc_preview_tests.cpp)
   target_link_libraries(zerodeaths_doc_preview_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_doc_preview_tests COMMAND zerodeaths_doc_preview_tests)
+
+  add_executable(zerodeaths_hardening_suite_tests tests/hardening_suite_tests.cpp)
+  target_link_libraries(zerodeaths_hardening_suite_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_hardening_suite_tests COMMAND zerodeaths_hardening_suite_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

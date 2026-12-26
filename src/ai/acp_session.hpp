@@ -75,6 +75,8 @@ class AcpSessionManager {
     static nlohmann::json buildPromptRequest(int id,
                                              const std::string& sessionId,
                                              const std::string& promptText);
+    static nlohmann::json buildCancelNotification(const std::string& sessionId);
+    bool sendCancel(const std::string& sessionId);
 
   private:
     void agentReaderLoop();

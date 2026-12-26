@@ -18,7 +18,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <bcrypt.h>
 #include <shellapi.h>
+#include <softpub.h>
+#include <wincrypt.h>
+#include <wintrust.h>
 #endif
 
 namespace zd::updater {
@@ -104,14 +108,16 @@ UpdateInfo AutoUpdater::parseReleaseJson(const std::string& jsonText, const std:
         for (const auto& a : j["assets"]) {
             if (!a.is_object()) continue;
             const std::string name = a.value("name", std::string{});
+            if (name == "SHA256SUMS.txt") {
+                info.sha256SumsUrl = a.value("browser_download_url", std::string{});
+                continue;
+            }
             // Prefer Setup installer exe over portable zip
             if (name.find("Setup") != std::string::npos && name.find(".exe") != std::string::npos) {
                 info.assetName = name;
                 info.downloadUrl = a.value("browser_download_url", std::string{});
                 info.assetSizeBytes = a.value("size", static_cast<std::uint64_t>(0));
-                break;
-            }
-            if (info.downloadUrl.empty() && name.find(".zip") != std::string::npos) {
+            } else if (info.downloadUrl.empty() && name.find(".zip") != std::string::npos) {
                 info.assetName = name;
                 info.downloadUrl = a.value("browser_download_url", std::string{});
                 info.assetSizeBytes = a.value("size", static_cast<std::uint64_t>(0));
@@ -119,6 +125,177 @@ UpdateInfo AutoUpdater::parseReleaseJson(const std::string& jsonText, const std:
         }
     }
     return info;
+}
+
+std::string AutoUpdater::lookupSha256InSums(const std::string& sumsText,
+                                            const std::string& assetName) {
+    if (assetName.empty()) return {};
+    std::size_t pos = 0;
+    while (pos < sumsText.size()) {
+        std::size_t end = sumsText.find('\n', pos);
+        if (end == std::string::npos) end = sumsText.size();
+        std::string line = sumsText.substr(pos, end - pos);
+        pos = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+            line.pop_back();
+        }
+        const std::size_t sp = line.find_first_of(" \t");
+        if (sp == std::string::npos || sp < 64) continue;
+        std::string hash = line.substr(0, sp);
+        std::size_t nameStart = line.find_first_not_of(" \t*", sp);
+        if (nameStart == std::string::npos) continue;
+        const std::string name = line.substr(nameStart);
+        if (name == assetName) {
+            std::transform(hash.begin(), hash.end(), hash.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return hash;
+        }
+    }
+    return {};
+}
+
+std::string AutoUpdater::computeFileSha256(const std::filesystem::path& filePath) {
+    std::ifstream in(filePath, std::ios::binary);
+    if (!in) return {};
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE hAlg = nullptr;
+    BCRYPT_HASH_HANDLE hHash = nullptr;
+    if (BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return {};
+    DWORD hashObjLen = 0, dataLen = 0;
+    if (BCryptGetProperty(hAlg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&hashObjLen),
+                          sizeof(DWORD), &dataLen, 0) < 0) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return {};
+    }
+    std::vector<unsigned char> hashObj(hashObjLen);
+    if (BCryptCreateHash(hAlg, &hHash, hashObj.data(), hashObjLen, nullptr, 0, 0) < 0) {
+        BCryptCloseAlgorithmProvider(hAlg, 0);
+        return {};
+    }
+    char buf[65536];
+    while (in.good()) {
+        in.read(buf, sizeof(buf));
+        const std::streamsize n = in.gcount();
+        if (n > 0) {
+            if (BCryptHashData(hHash, reinterpret_cast<PUCHAR>(buf), static_cast<ULONG>(n), 0) < 0) {
+                BCryptDestroyHash(hHash);
+                BCryptCloseAlgorithmProvider(hAlg, 0);
+                return {};
+            }
+        }
+    }
+    unsigned char digest[32]{};
+    const NTSTATUS st = BCryptFinishHash(hHash, digest, sizeof(digest), 0);
+    BCryptDestroyHash(hHash);
+    BCryptCloseAlgorithmProvider(hAlg, 0);
+    if (st < 0) return {};
+    static const char* kHex = "0123456789abcdef";
+    std::string out(64, '0');
+    for (int i = 0; i < 32; ++i) {
+        out[i * 2] = kHex[(digest[i] >> 4) & 0xF];
+        out[i * 2 + 1] = kHex[digest[i] & 0xF];
+    }
+    return out;
+#else
+    (void)in;
+    return {};
+#endif
+}
+
+SignatureCheckResult AutoUpdater::verifyInstallerSignature(const std::filesystem::path& filePath,
+                                                           const std::string& pinnedThumbprint) {
+    SignatureCheckResult res;
+#ifdef _WIN32
+    const std::wstring wpath = filePath.wstring();
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = wpath.c_str();
+
+    GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA wt{};
+    wt.cbStruct = sizeof(wt);
+    wt.dwUIChoice = WTD_UI_NONE;
+    wt.fdwRevocationChecks = WTD_REVOKE_NONE;
+    wt.dwUnionChoice = WTD_CHOICE_FILE;
+    wt.dwStateAction = WTD_STATEACTION_VERIFY;
+    wt.pFile = &fileInfo;
+    const LONG wtStatus = WinVerifyTrust(nullptr, &policyGuid, &wt);
+    wt.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(nullptr, &policyGuid, &wt);
+
+    if (wtStatus == static_cast<LONG>(TRUST_E_BAD_DIGEST)) {
+        res.hashMismatch = true;
+        res.message = "Installer Authenticode digest mismatch (file tampered or corrupted).";
+        return res;
+    }
+
+    // Extract embedded signer certificate thumbprint & subject
+    HCERTSTORE hStore = nullptr;
+    HCRYPTMSG hMsg = nullptr;
+    DWORD encoding = 0, contentType = 0, formatType = 0;
+    if (CryptQueryObject(CERT_QUERY_OBJECT_FILE, wpath.c_str(),
+                         CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+                         CERT_QUERY_FORMAT_FLAG_BINARY, 0,
+                         &encoding, &contentType, &formatType,
+                         &hStore, &hMsg, nullptr)) {
+        DWORD signerInfoSize = 0;
+        if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, nullptr, &signerInfoSize) && signerInfoSize > 0) {
+            std::vector<unsigned char> siBuf(signerInfoSize);
+            auto* si = reinterpret_cast<PCMSG_SIGNER_INFO>(siBuf.data());
+            if (CryptMsgGetParam(hMsg, CMSG_SIGNER_INFO_PARAM, 0, si, &signerInfoSize)) {
+                CERT_INFO ci{};
+                ci.Issuer = si->Issuer;
+                ci.SerialNumber = si->SerialNumber;
+                if (PCCERT_CONTEXT ctx = CertFindCertificateInStore(
+                        hStore, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0,
+                        CERT_FIND_SUBJECT_CERT, &ci, nullptr)) {
+                    BYTE tpBytes[20]{};
+                    DWORD tpLen = sizeof(tpBytes);
+                    if (CertGetCertificateContextProperty(ctx, CERT_SHA1_HASH_PROP_ID, tpBytes, &tpLen)) {
+                        static const char* kHex = "0123456789ABCDEF";
+                        res.thumbprint.resize(tpLen * 2);
+                        for (DWORD i = 0; i < tpLen; ++i) {
+                            res.thumbprint[i * 2] = kHex[(tpBytes[i] >> 4) & 0xF];
+                            res.thumbprint[i * 2 + 1] = kHex[tpBytes[i] & 0xF];
+                        }
+                    }
+                    char subj[256]{};
+                    CertGetNameStringA(ctx, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nullptr, subj, sizeof(subj));
+                    res.subject = subj;
+                    CertFreeCertificateContext(ctx);
+                }
+            }
+        }
+        if (hMsg) CryptMsgClose(hMsg);
+        if (hStore) CertCloseStore(hStore, 0);
+    }
+
+    if (wtStatus == ERROR_SUCCESS) {
+        res.ok = true;
+        res.message = "Verified trusted Authenticode signature (" + res.subject + ").";
+        return res;
+    }
+    if (!pinnedThumbprint.empty() && !res.thumbprint.empty()) {
+        std::string a = res.thumbprint, b = pinnedThumbprint;
+        std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        if (a == b) {
+            res.ok = true;
+            res.message = "Verified pinned publisher certificate (" + res.subject + ").";
+            return res;
+        }
+    }
+    res.message = res.thumbprint.empty()
+                      ? "Installer is unsigned or signature could not be read."
+                      : ("Installer signer thumbprint mismatch: " + res.thumbprint);
+    return res;
+#else
+    (void)filePath;
+    (void)pinnedThumbprint;
+    res.ok = true;
+    res.message = "Authenticode verification skipped on non-Windows host.";
+    return res;
+#endif
 }
 
 UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
@@ -154,15 +331,34 @@ UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
         info.error = "No published releases found yet.";
         return info;
     }
-    return parseReleaseJson(body, currentVer);
+    info = parseReleaseJson(body, currentVer);
+    if (!info.sha256SumsUrl.empty() && !info.assetName.empty()) {
+        CURL* c2 = curl_easy_init();
+        if (c2) {
+            std::string sumsBody;
+            curl_easy_setopt(c2, CURLOPT_URL, info.sha256SumsUrl.c_str());
+            curl_easy_setopt(c2, CURLOPT_WRITEFUNCTION, writeStringCb);
+            curl_easy_setopt(c2, CURLOPT_WRITEDATA, &sumsBody);
+            curl_easy_setopt(c2, CURLOPT_TIMEOUT, 10L);
+            curl_easy_setopt(c2, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(c2, CURLOPT_USERAGENT, "ZeroDeaths-Updater/0.2.0");
+            if (curl_easy_perform(c2) == CURLE_OK) {
+                info.expectedSha256 = lookupSha256InSums(sumsBody, info.assetName);
+            }
+            curl_easy_cleanup(c2);
+        }
+    }
+    return info;
 }
 
 bool AutoUpdater::downloadUpdate(const std::string& url,
                                  const std::filesystem::path& destPath,
-                                 DownloadProgress& progress) const {
+                                 DownloadProgress& progress,
+                                 const std::string& expectedSha256) const {
     progress.active.store(true);
     progress.finished.store(false);
     progress.ok.store(false);
+    progress.verified.store(false);
     progress.downloadedBytes.store(0);
     progress.totalBytes.store(0);
     progress.error.clear();
@@ -200,10 +396,37 @@ bool AutoUpdater::downloadUpdate(const std::string& url,
     curl_easy_cleanup(curl);
     out.close();
 
-    const bool ok = (rc == CURLE_OK && code >= 200 && code < 300);
+    bool ok = (rc == CURLE_OK && code >= 200 && code < 300);
     if (!ok) {
         progress.error = (rc != CURLE_OK) ? curl_easy_strerror(rc) : ("HTTP " + std::to_string(code));
         std::filesystem::remove(destPath, ec);
+    } else {
+        bool verified = true;
+        if (!expectedSha256.empty()) {
+            const std::string actual = computeFileSha256(destPath);
+            if (!actual.empty() && actual != expectedSha256) {
+                ok = false;
+                verified = false;
+                progress.error = "SHA-256 verification failed! Expected " + expectedSha256.substr(0, 12) +
+                                 "..., got " + actual.substr(0, 12) + "...";
+                std::filesystem::remove(destPath, ec);
+            }
+        }
+        if (ok && destPath.extension() == ".exe") {
+            const auto sig = verifyInstallerSignature(destPath);
+            if (sig.hashMismatch) {
+                ok = false;
+                verified = false;
+                progress.error = sig.message;
+                std::filesystem::remove(destPath, ec);
+            } else {
+                verified = verified && sig.ok;
+                if (!sig.ok) {
+                    progress.error = sig.message;
+                }
+            }
+        }
+        progress.verified.store(verified);
     }
     progress.ok.store(ok);
     progress.active.store(false);

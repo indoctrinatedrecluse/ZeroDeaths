@@ -197,9 +197,18 @@ This file tracks milestone progress, pinned component versions, verification det
 
 ## Pre-Release / Upcoming Feature Backlog
 
-- Expand `zd-ai` with richer workspace actions (diff preview before `write_file`, shell command execution tool behind approval gates, context compaction, and live provider/model selector UI in Settings).
-- Add active-file breadcrumb bar, Explorer right-click file ops & VCS badges, and scroll/caret preservation on `clang-format` reload.
-- Wire `zd-ai` tool calls directly to IDE-side `SCIP` index, `clangd` symbols, and live build diagnostics over MCP.
-- Add interactive GoogleTest / Catch2 / doctest per-test re-run tree and Google Benchmark historical chart.
-- Enable & exercise `-DZD_ENABLE_LUA=ON` with sample Lua 5.4 plugins.
-- Complete live visual/DPI audit (1280×720, 1440×900, high-DPI), POSIX CI validation, and optional Windows installer (NSIS/WiX) before tagging a release.
+- **Completed post-`v0.2.0` hardening pass:**
+  - Config-matched Rust sidecar staging (`release` for Release, `debug` fallback warning) in `CMakeLists.txt`.
+  - Cargo registry/target caching (`actions/cache@v4`) in `.github/workflows/release-package.yml` plus dedicated `rust-sidecars` test job in `.github/workflows/ci.yml`.
+  - Auto-Updater integrity checks (`src/updater/auto_updater.{hpp,cpp}`): fetches release `SHA256SUMS.txt`, computes Windows CNG `BCrypt` SHA-256, and verifies Authenticode signature (`WinVerifyTrust` + pinned publisher thumbprint).
+  - Crash Handler & redacted Diagnostics Bundle (`src/core/crash_reporter.{hpp,cpp}`): Windows SEH minidump / POSIX signal handlers and `Help -> Export Diagnostics Bundle...` (redacting API keys, passwords, tokens, and license keys).
+  - Explorer file ops (`Rename`, `Duplicate`, `Delete` with WAL snapshot + lease guard) in `renderFileContextMenu` / `renderFileOpModal`.
+  - Debugger sidebar Watch expressions, condition tooltips, and `View Disasm (-S -O2)` shortcut.
+  - AI workflows: `McpRouter::registerIntelligenceTools` (live merged diagnostics, CTest results, workspace summary), ACP `session/cancel` (`Cancel Turn` button), and one-click `Isolate` Agent worktree creation via `WorkspaceManager`.
+  - New `zerodeaths_hardening_suite_tests` (`22/22` CTest passing, `5/5` `zd-ai` and `5/5` `zd-resolve` cargo tests passing).
+- Remaining deeper items:
+  - Wire `clangd` inline squiggles, hover docs, go-to-definition (`F12`), find-references, rename (`F2`), and `ModelRouter` ghost-text completions inside Ned's canvas.
+  - Continue modularizing `src/ui/ide_shell.cpp` and add a Linux/Ubuntu CI matrix job once system deps are pinned.
+  - Enable & exercise `-DZD_ENABLE_LUA=ON` / `-DZD_ENABLE_EXTISM=ON` with live host-function plugins.
+  - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
+  - Complete live visual/DPI audit (1280×720, 1440×900, 100%/125%/150% DPI).

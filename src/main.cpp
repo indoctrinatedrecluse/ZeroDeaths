@@ -5,6 +5,7 @@
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
+#include "core/crash_reporter.hpp"
 #include "core/ide_state.hpp"
 #include "debug/dap_client.hpp"
 #include "ext/plugin_registry.hpp"
@@ -130,6 +131,7 @@ bool zdConsumeSaveAllRequest() {
 }
 
 int main(int argc, char** argv) {
+    zd::core::CrashReporter::install();
     const std::filesystem::path exeDir =
         (argc > 0 && argv[0]) ? std::filesystem::path(argv[0]).parent_path()
                               : std::filesystem::current_path();
