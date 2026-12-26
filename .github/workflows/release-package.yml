@@ -29,6 +29,15 @@ jobs:
         with:
           arch: x64
 
+      - name: Install Rust toolchain for zd-ai and zd-resolve sidecars
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust sidecars (zd-ai & zd-resolve)
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path sidecar/zd-ai/Cargo.toml
+          cargo build --release --manifest-path sidecar/zd-resolve/Cargo.toml
+
       - name: Build Release & run CTest
         shell: pwsh
         run: |
@@ -37,19 +46,12 @@ jobs:
           cmake --build --preset win-x64-release
           ctest --test-dir build/win-x64-release --output-on-failure
 
-      - name: Stage Portable ZIP, Setup Installer & SHA-256 Checksums
+      - name: Pack Portable ZIP, Standalone SFX Setup Installer & SHA-256 Checksums
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          cpack --config build/win-x64-release/CPackConfig.cmake -B dist
-          $setupExe = "build/win-x64-release/ZeroDeaths-Setup-win-x64.exe"
-          if (Test-Path $setupExe) {
-            Copy-Item $setupExe "dist/ZeroDeaths-Setup-win-x64.exe" -Force
-          }
-          Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
-            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$h  $($_.Name)"
-          } | Set-Content dist/SHA256SUMS.txt -Encoding ASCII
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "master") { $ver = "0.1.0" }
+          .\scripts\pack-installer.ps1 -BuildDir build/win-x64-release -OutDir dist -Version $ver
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

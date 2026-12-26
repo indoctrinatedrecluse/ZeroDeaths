@@ -1,11 +1,21 @@
 // Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 // Proprietary — see LICENSE file.
 //
-// Zero Deaths Native Windows Installer (Theme-Consistent Obsidian / Crimson / Bone GUI)
-// Supports custom install dir, auto-detecting existing install dir on /UPDATE,
-// Desktop shortcut, Start Menu shortcut, Pin to Taskbar (unchecked by default),
-// Launch post-install, Control Panel uninstall entry, and self-uninstall preserving
-// HKCU\Software\ZeroDeaths\License and HKCU\Software\ZeroDeaths\Secrets.
+// Zero Deaths Native Standalone Self-Extracting Windows Installer (SFX)
+// Theme-Consistent Obsidian / Crimson / Bone GUI (zero console window).
+//
+// Payload format (appended to the end of ZeroDeaths-Setup-win-x64.exe):
+//   [EXE stub bytes (payloadOffset bytes)]
+//   [ZIP payload bytes (payloadSize bytes)]
+//   [uint64_t payloadOffset (LE)]
+//   [uint64_t payloadSize   (LE)]
+//   [char magic[8] = "ZDSETUP1"]
+//
+// Supports:
+//   - Custom install dir (auto-detects existing install dir on /UPDATE)
+//   - Desktop shortcut (ON), Start Menu shortcut (ON), Pin to Taskbar (OFF), Launch (ON)
+//   - Control Panel uninstall entry; strips SFX payload when creating ZeroDeaths-Uninstall.exe
+//   - Self-uninstall preserving HKCU\Software\ZeroDeaths\License and Secrets
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -24,6 +34,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -38,16 +50,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kAppName = L"Zero Deaths";
 constexpr const wchar_t* kAppVersion = L"0.1.0";
 constexpr const wchar_t* kInstallRegKey = L"Software\\ZeroDeaths";
 constexpr const wchar_t* kUninstallRegKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroDeaths";
+constexpr const char kSfxMagic[8] = {'Z', 'D', 'S', 'E', 'T', 'U', 'P', '1'};
+constexpr std::uint64_t kSfxFooterSize = 8 + 8 + 8;
 
-constexpr COLORREF kBgAbyss   = RGB(11, 13, 18);
-constexpr COLORREF kBgPanel   = RGB(20, 24, 34);
-constexpr COLORREF kCrimson   = RGB(212, 51, 68);
-constexpr COLORREF kBone      = RGB(234, 228, 215);
-constexpr COLORREF kAsh       = RGB(150, 146, 136);
+constexpr COLORREF kBgAbyss = RGB(11, 13, 18);
+constexpr COLORREF kBgPanel = RGB(20, 24, 34);
+constexpr COLORREF kCrimson = RGB(212, 51, 68);
+constexpr COLORREF kBone    = RGB(234, 228, 215);
 
 HBRUSH gBgBrush = nullptr;
 HBRUSH gPanelBrush = nullptr;
@@ -67,6 +79,115 @@ bool gSilentMode = false;
 bool gUpdateMode = false;
 bool gUninstallMode = false;
 std::wstring gCleanupPath;
+std::wstring gExplicitDir;
+
+struct SfxInfo {
+    bool found = false;
+    std::uint64_t payloadOffset = 0;
+    std::uint64_t payloadSize = 0;
+};
+
+SfxInfo probeSfxFooter(const fs::path& exePath) {
+    SfxInfo info;
+    std::ifstream in(exePath, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return info;
+    const auto fileSize = static_cast<std::uint64_t>(in.tellg());
+    if (fileSize <= kSfxFooterSize) return info;
+
+    in.seekg(static_cast<std::streamoff>(fileSize - kSfxFooterSize), std::ios::beg);
+    std::uint64_t offset = 0;
+    std::uint64_t size = 0;
+    char magic[8]{};
+    in.read(reinterpret_cast<char*>(&offset), 8);
+    in.read(reinterpret_cast<char*>(&size), 8);
+    in.read(magic, 8);
+    if (!in) return info;
+    if (std::memcmp(magic, kSfxMagic, 8) != 0) return info;
+    if (offset == 0 || size == 0) return info;
+    if (offset + size + kSfxFooterSize != fileSize) return info;
+
+    info.found = true;
+    info.payloadOffset = offset;
+    info.payloadSize = size;
+    return info;
+}
+
+bool extractRangeToFile(const fs::path& srcPath, std::uint64_t offset, std::uint64_t size, const fs::path& destPath) {
+    std::ifstream in(srcPath, std::ios::binary);
+    if (!in.is_open()) return false;
+    std::ofstream out(destPath, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) return false;
+
+    in.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    std::vector<char> buf(1024 * 1024); // 1 MB buffer
+    std::uint64_t remaining = size;
+    while (remaining > 0) {
+        const auto chunk = static_cast<std::streamsize>(remaining < buf.size() ? remaining : buf.size());
+        in.read(buf.data(), chunk);
+        const auto got = in.gcount();
+        if (got <= 0) return false;
+        out.write(buf.data(), got);
+        if (!out) return false;
+        remaining -= static_cast<std::uint64_t>(got);
+    }
+    return true;
+}
+
+bool runHiddenAndWait(std::wstring cmdLine, DWORD& exitCode) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool extractZipHidden(const fs::path& zipPath, const fs::path& destDir) {
+    std::error_code ec;
+    fs::create_directories(destDir, ec);
+
+    // Prefer Windows built-in tar.exe (fast, native, Win10 1803+ / Win11)
+    wchar_t sysDir[MAX_PATH]{};
+    GetSystemDirectoryW(sysDir, MAX_PATH);
+    const fs::path tarExe = fs::path(sysDir) / L"tar.exe";
+    DWORD code = 1;
+    if (fs::exists(tarExe, ec)) {
+        std::wstring cmd = L"\"" + tarExe.wstring() + L"\" -xf \"" + zipPath.wstring() +
+                           L"\" -C \"" + destDir.wstring() + L"\"";
+        if (runHiddenAndWait(std::move(cmd), code) && code == 0) {
+            return true;
+        }
+    }
+
+    // Fallback: PowerShell Expand-Archive (also completely hidden)
+    std::wstring psCmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "
+                         L"\"Expand-Archive -LiteralPath '" + zipPath.wstring() +
+                         L"' -DestinationPath '" + destDir.wstring() + L"' -Force\"";
+    return runHiddenAndWait(std::move(psCmd), code) && code == 0;
+}
+
+void pumpUi() {
+    MSG m{};
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+}
+
+void setStatus(const wchar_t* text, int pos = -1) {
+    if (gStatusLabel) SetWindowTextW(gStatusLabel, text);
+    if (gProgress && pos >= 0) SendMessageW(gProgress, PBM_SETPOS, pos, 0);
+    pumpUi();
+}
 
 std::wstring readRegString(HKEY root, const wchar_t* subkey, const wchar_t* value) {
     HKEY h = nullptr;
@@ -101,6 +222,7 @@ void writeRegDword(HKEY root, const wchar_t* subkey, const wchar_t* value, DWORD
 }
 
 std::wstring defaultInstallDir() {
+    if (!gExplicitDir.empty()) return gExplicitDir;
     const std::wstring existing = readRegString(HKEY_CURRENT_USER, kInstallRegKey, L"InstallDir");
     if (!existing.empty()) return existing;
     wchar_t localApp[MAX_PATH]{};
@@ -143,20 +265,23 @@ fs::path getKnownFolder(REFKNOWNFOLDERID id) {
     return out;
 }
 
-fs::path currentExeDir() {
+fs::path currentExePath() {
     wchar_t buf[MAX_PATH]{};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return fs::path(buf).parent_path();
+    return fs::path(buf);
 }
 
 void performUninstall() {
     const std::wstring dirStr = readRegString(HKEY_CURRENT_USER, kInstallRegKey, L"InstallDir");
-    const fs::path installDir = dirStr.empty() ? currentExeDir() : fs::path(dirStr);
+    const fs::path selfExe = currentExePath();
+    const fs::path installDir = dirStr.empty() ? selfExe.parent_path() : fs::path(dirStr);
 
-    // Remove shortcuts
     std::error_code ec;
     fs::remove(getKnownFolder(FOLDERID_Desktop) / L"Zero Deaths.lnk", ec);
     fs::remove(getKnownFolder(FOLDERID_Programs) / L"Zero Deaths.lnk", ec);
+    const fs::path tb = getKnownFolder(FOLDERID_RoamingAppData) /
+                        L"Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Zero Deaths.lnk";
+    fs::remove(tb, ec);
 
     // Remove Uninstall entry ONLY — intentionally preserve License & Secrets keys!
     RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallRegKey);
@@ -167,53 +292,98 @@ void performUninstall() {
         RegCloseKey(h);
     }
 
-    // Remove installed files (except self while running — deferred cmd cleanup)
     if (fs::is_directory(installDir, ec)) {
         for (const auto& entry : fs::directory_iterator(installDir, ec)) {
             if (entry.path().filename() == L"ZeroDeaths-Uninstall.exe") continue;
             fs::remove_all(entry.path(), ec);
         }
     }
-    MessageBoxW(nullptr,
-                L"Zero Deaths has been uninstalled.\n\nNote: Encrypted license and API key vault entries were preserved.",
-                L"Zero Deaths Uninstall", MB_OK | MB_ICONINFORMATION);
+
+    // Remove ZeroDeaths-Uninstall.exe and empty install folder after exit
+    const std::wstring cmd = L"/c ping -n 2 127.0.0.1 >nul & del /f /q \"" +
+                             selfExe.wstring() + L"\" & rmdir \"" + installDir.wstring() + L"\"";
+    ShellExecuteW(nullptr, L"open", L"cmd.exe", cmd.c_str(), nullptr, SW_HIDE);
+
+    if (!gSilentMode) {
+        MessageBoxW(nullptr,
+                    L"Zero Deaths has been uninstalled.\n\nNote: Encrypted license and API key vault entries were preserved.",
+                    L"Zero Deaths Uninstall", MB_OK | MB_ICONINFORMATION);
+    }
 }
 
 bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, bool pinTaskbar, bool launchAfter) {
-    const fs::path srcDir = currentExeDir();
+    const fs::path selfExe = currentExePath();
+    const fs::path srcDir = selfExe.parent_path();
     std::error_code ec;
     fs::create_directories(destDir, ec);
-    if (gStatusLabel) SetWindowTextW(gStatusLabel, L"Copying Zero Deaths files...");
-    if (gProgress) SendMessageW(gProgress, PBM_SETPOS, 25, 0);
 
-    // Copy payload from beside installer OR payload/ subfolder
-    const fs::path payloadRoot = fs::is_directory(srcDir / L"payload", ec) ? (srcDir / L"payload") : srcDir;
-    const std::vector<std::wstring> skipFiles = {L"ZeroDeaths-Setup.exe", L"ZeroDeaths-Setup-win-x64.exe"};
-    for (const auto& entry : fs::recursive_directory_iterator(payloadRoot, ec)) {
-        const auto rel = fs::relative(entry.path(), payloadRoot, ec);
-        if (ec) continue;
-        bool skip = false;
-        for (const auto& sf : skipFiles) {
-            if (entry.path().filename() == sf) { skip = true; break; }
+    const SfxInfo sfx = probeSfxFooter(selfExe);
+    if (sfx.found) {
+        setStatus(L"Extracting embedded Zero Deaths payload...", 15);
+        wchar_t tempDir[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, tempDir);
+        const fs::path tempZip = fs::path(tempDir) /
+                                 (L"ZeroDeaths-sfx-" + std::to_wstring(GetCurrentProcessId()) + L".zip");
+        if (!extractRangeToFile(selfExe, sfx.payloadOffset, sfx.payloadSize, tempZip)) {
+            if (!gSilentMode) {
+                MessageBoxW(nullptr, L"Failed to unpack embedded installer payload.",
+                            L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
+            }
+            fs::remove(tempZip, ec);
+            return false;
         }
-        if (skip) continue;
-        const fs::path target = destDir / rel;
-        if (entry.is_directory(ec)) {
-            fs::create_directories(target, ec);
-        } else if (entry.is_regular_file(ec)) {
-            fs::create_directories(target.parent_path(), ec);
-            fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, ec);
+        setStatus(L"Installing files to destination...", 45);
+        const bool extracted = extractZipHidden(tempZip, destDir);
+        fs::remove(tempZip, ec);
+        if (!extracted) {
+            if (!gSilentMode) {
+                MessageBoxW(nullptr, L"Failed to extract Zero Deaths archive to the target folder.",
+                            L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
+            }
+            return false;
         }
+    } else if (fs::is_directory(srcDir / L"payload", ec)) {
+        setStatus(L"Copying Zero Deaths payload files...", 35);
+        const fs::path payloadRoot = srcDir / L"payload";
+        for (const auto& entry : fs::recursive_directory_iterator(payloadRoot, ec)) {
+            const auto rel = fs::relative(entry.path(), payloadRoot, ec);
+            if (ec) continue;
+            const fs::path target = destDir / rel;
+            if (entry.is_directory(ec)) {
+                fs::create_directories(target, ec);
+            } else if (entry.is_regular_file(ec)) {
+                fs::create_directories(target.parent_path(), ec);
+                fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, ec);
+            }
+        }
+    } else {
+        if (!gSilentMode) {
+            MessageBoxW(nullptr,
+                        L"No embedded payload found in this installer executable.\n\n"
+                        L"Please download the official ZeroDeaths-Setup-win-x64.exe release build.",
+                        L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
+        }
+        return false;
     }
-    if (gProgress) SendMessageW(gProgress, PBM_SETPOS, 65, 0);
 
-    // Copy installer as uninstaller
-    wchar_t selfPath[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+    setStatus(L"Registering uninstaller & shortcuts...", 78);
+
+    // Write tiny stripped uninstaller (stub bytes only — avoids duplicating 30 MB payload!)
     const fs::path uninstallExe = destDir / L"ZeroDeaths-Uninstall.exe";
-    fs::copy_file(selfPath, uninstallExe, fs::copy_options::overwrite_existing, ec);
+    if (sfx.found) {
+        extractRangeToFile(selfExe, 0, sfx.payloadOffset, uninstallExe);
+    } else {
+        fs::copy_file(selfExe, uninstallExe, fs::copy_options::overwrite_existing, ec);
+    }
 
     const fs::path appExe = destDir / L"ZeroDeaths.exe";
+    if (!fs::exists(appExe, ec)) {
+        if (!gSilentMode) {
+            MessageBoxW(nullptr, L"Installation finished but ZeroDeaths.exe was not found in the destination folder.",
+                        L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
+        }
+        return false;
+    }
 
     // Write InstallDir & Control Panel Uninstall entry (never touches License / Secrets!)
     writeRegString(HKEY_CURRENT_USER, kInstallRegKey, L"InstallDir", destDir.wstring());
@@ -237,17 +407,14 @@ bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, b
                        appExe, destDir, L"Zero Deaths C/C++ IDE");
     }
     if (pinTaskbar) {
-        // Best-effort Windows taskbar pin folder copy (user explicitly opted in)
         const fs::path tb = getKnownFolder(FOLDERID_RoamingAppData) /
                             L"Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Zero Deaths.lnk";
         createShortcut(tb, appExe, destDir, L"Zero Deaths C/C++ IDE");
     }
 
-    if (gProgress) SendMessageW(gProgress, PBM_SETPOS, 100, 0);
-    if (gStatusLabel) SetWindowTextW(gStatusLabel, L"Installation complete!");
+    setStatus(L"Installation complete!", 100);
 
     if (!gCleanupPath.empty()) {
-        // Best-effort cleanup of temp downloaded installer file after exit
         const std::wstring cmd = L"/c ping -n 2 127.0.0.1 >nul & del /f /q \"" + gCleanupPath + L"\"";
         ShellExecuteW(nullptr, L"open", L"cmd.exe", cmd.c_str(), nullptr, SW_HIDE);
     }
@@ -327,12 +494,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(hCancel, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
         return 0;
     }
-    case WM_CTLCOLORSTATIC: {
-        HDC hdc = reinterpret_cast<HDC>(wp);
-        SetTextColor(hdc, kBone);
-        SetBkColor(hdc, kBgAbyss);
-        return reinterpret_cast<LRESULT>(gBgBrush);
-    }
+    case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         HDC hdc = reinterpret_cast<HDC>(wp);
         SetTextColor(hdc, kBone);
@@ -400,12 +562,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool noLaunch = false;
     for (int i = 1; i < argc; ++i) {
         std::wstring a = argv[i];
         if (a == L"/SILENT" || a == L"--silent") gSilentMode = true;
         else if (a == L"/UPDATE" || a == L"--update") gUpdateMode = true;
         else if (a == L"/UNINSTALL" || a == L"--uninstall") gUninstallMode = true;
+        else if (a == L"/NOLAUNCH" || a == L"--nolaunch") noLaunch = true;
         else if ((a == L"/CLEANUP" || a == L"--cleanup") && i + 1 < argc) gCleanupPath = argv[++i];
+        else if ((a == L"/DIR" || a == L"--dir") && i + 1 < argc) gExplicitDir = argv[++i];
     }
     if (argv) LocalFree(argv);
 
@@ -415,9 +580,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         return 0;
     }
     if (gSilentMode || gUpdateMode) {
-        performInstall(defaultInstallDir(), true, true, false, true);
+        const bool ok = performInstall(defaultInstallDir(), !noLaunch, !noLaunch, false, !noLaunch);
         CoUninitialize();
-        return 0;
+        return ok ? 0 : 1;
     }
 
     WNDCLASSW wc{};

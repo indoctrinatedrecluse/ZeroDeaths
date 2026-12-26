@@ -1,13 +1,15 @@
-# Copyright 2026 ZeroDeaths Contributors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
 # Local install & CPack configuration for Zero Deaths C/C++ IDE.
-# NOTE: Configuring or running CPack only builds local archives inside dist/.
-# It does NOT tag, upload, or publish any release.
+# Flat root layout so both the portable ZIP and self-extracting installer work
+# identically with ZeroDeaths.exe locating icons, queries, extensions, plugins,
+# sidecars, and LICENSE right beside it.
 
 include(GNUInstallDirs)
 
+# Install main executable at root (.) so shortcuts, portable zip, and SFX installer all match.
 install(TARGETS ZeroDeaths
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  RUNTIME DESTINATION "."
 )
 
 if(WIN32)
@@ -17,11 +19,11 @@ else()
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}"
-    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    DESTINATION "."
   )
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}"
-    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    DESTINATION "."
   )
 endif()
 
@@ -32,22 +34,36 @@ else()
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}"
-    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    DESTINATION "."
   )
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}"
-    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    DESTINATION "."
+  )
+endif()
+
+# Tree-sitter syntax highlighting queries
+if(EXISTS "${NED_ROOT}/editor/services/highlight/queries")
+  install(DIRECTORY "${NED_ROOT}/editor/services/highlight/queries/"
+    DESTINATION "queries"
+  )
+endif()
+
+# Built-in extension manifests
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/extensions")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/extensions/"
+    DESTINATION "extensions"
   )
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins")
   install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/plugins/"
-    DESTINATION "${CMAKE_INSTALL_BINDIR}/plugins"
+    DESTINATION "plugins"
   )
 endif()
 
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/"
-  DESTINATION "${CMAKE_INSTALL_BINDIR}/resources/icons"
+  DESTINATION "resources/icons"
 )
 
 install(FILES
@@ -56,6 +72,8 @@ install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
   "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_LICENSES.md"
   "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ROADMAP.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/CHANGELOG.md"
   DESTINATION "."
 )
 
