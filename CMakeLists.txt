@@ -165,6 +165,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
   src/extensions/breadcrumbs.cpp
+  src/extensions/build_optimizer.cpp
   src/extensions/clipboard_ring.cpp
   src/extensions/cmake_graph.cpp
   src/extensions/code_minimap.cpp
@@ -175,6 +176,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/docs_browser.cpp
   src/extensions/env_profiles.cpp
   src/extensions/extension_manager.cpp
+  src/extensions/fault_timeline.cpp
   src/extensions/file_timeline.cpp
   src/extensions/format_studio.cpp
   src/extensions/git_heatmap.cpp
@@ -186,8 +188,10 @@ add_library(zerodeaths_core STATIC
   src/extensions/layout_presets.cpp
   src/extensions/license_checker.cpp
   src/extensions/log_viewer.cpp
+  src/extensions/mem_regs_inspector.cpp
   src/extensions/mission_runner.cpp
   src/extensions/package_bridge.cpp
+  src/extensions/pipeline_runner.cpp
   src/extensions/pr_studio.cpp
   src/extensions/project_health.cpp
   src/extensions/regex_lab.cpp
@@ -274,6 +278,7 @@ add_executable(ZeroDeaths
   src/ui/ide_shell_live_preview.cpp
   src/ui/ide_shell_lsp_ghost.cpp
   src/ui/ide_shell_missions.cpp
+  src/ui/ide_shell_power_tools.cpp
   src/ui/ide_shell_pulse_palette.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/skull_icons.cpp
@@ -493,6 +498,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_arch_map_tests tests/arch_map_tests.cpp)
   target_link_libraries(zerodeaths_arch_map_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_arch_map_tests COMMAND zerodeaths_arch_map_tests)
+
+  add_executable(zerodeaths_power_tools_tests tests/power_tools_tests.cpp)
+  target_link_libraries(zerodeaths_power_tools_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_power_tools_tests COMMAND zerodeaths_power_tools_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

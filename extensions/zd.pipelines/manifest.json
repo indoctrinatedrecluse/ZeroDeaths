@@ -1,0 +1,16 @@
+{
+  "id": "zd.tasks.pipelines",
+  "displayName": "Multi-Step Automation Pipelines",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["process.launch", "workspace.read", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.tasks.runner", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["tasks.pipelines"],
+  "ownsTargets": ["pipelines_panel"],
+  "priority": 55
+}

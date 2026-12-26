@@ -1,0 +1,16 @@
+{
+  "id": "zd.debug.mem_regs",
+  "displayName": "Interactive Memory & Register Inspector",
+  "version": "1.0.0",
+  "kind": "debugger",
+  "capabilities": ["debug.read", "memory.inspect", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.debug.lldb", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["debug.memory", "debug.registers"],
+  "ownsTargets": ["mem_regs_panel"],
+  "priority": 64
+}

@@ -448,6 +448,10 @@ bool IdeShell::closeTopModal() {
     if (showDiffCanvas_) { showDiffCanvas_ = false; return true; }
     if (showArchMapCanvas_) { showArchMapCanvas_ = false; return true; }
     if (showMissionsModal_) { showMissionsModal_ = false; return true; }
+    if (showMemRegsModal_) { showMemRegsModal_ = false; return true; }
+    if (showFaultTimelineModal_) { showFaultTimelineModal_ = false; return true; }
+    if (showBuildOptModal_) { showBuildOptModal_ = false; return true; }
+    if (showPipelinesModal_) { showPipelinesModal_ = false; return true; }
     if (showLivePreview_) { closeLiveDocPreview(); return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
@@ -528,6 +532,10 @@ std::string IdeShell::pulseRedirectLabel(const zd::events::PulseEvent& ev) const
     if (src == "ext.health_audit") return "Open Project Health Audit";
     if (src == "ext.missions") return "Open Agent Worktree Missions";
     if (src == "ext.arch_map") return "Open Architecture & Runtime Map";
+    if (src == "ext.mem_regs") return "Open Memory & Register Inspector";
+    if (src == "ext.fault_timeline") return "Open Fault Timeline & Self-Heal";
+    if (src == "ext.build_opt") return "Open Header Optimizer & PCH Studio";
+    if (src == "ext.pipelines") return "Open Automation Pipelines";
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) return "Open Problems Tab";
     if (src == "ide.workspace") return "Open Explorer";
     if (src == "resolve" || src.rfind("ext.", 0) == 0) return "Open Foundry / Resolve";
@@ -588,6 +596,10 @@ void IdeShell::redirectPulseEvent(const zd::events::PulseEvent& ev) {
     if (src == "ext.health_audit") { showHealthAuditModal_ = true; return; }
     if (src == "ext.missions") { showMissionsModal_ = true; return; }
     if (src == "ext.arch_map") { openArchMapCanvas(); return; }
+    if (src == "ext.mem_regs") { showMemRegsModal_ = true; return; }
+    if (src == "ext.fault_timeline") { showFaultTimelineModal_ = true; return; }
+    if (src == "ext.build_opt") { showBuildOptModal_ = true; return; }
+    if (src == "ext.pipelines") { showPipelinesModal_ = true; return; }
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) {
         openBottomTab(BottomTab::Problems);
         return;
@@ -1124,6 +1136,10 @@ void IdeShell::renderCommandPaletteModal() {
     add("Map", "Open Interactive Architecture & Runtime Map", "", [&]() { openArchMapCanvas(); });
     add("Map", "Architecture Map: Blast-Radius / Churn Lens", "", [&]() { openArchMapCanvas(zd::extensions::MapLens::ChurnAndRisk); });
     add("Map", "Architecture Map: Live Debug / Trace Lens", "", [&]() { openArchMapCanvas(zd::extensions::MapLens::LiveDebug); });
+    add("Debug", "Open Memory & Register Inspector", "", [&]() { showMemRegsModal_ = true; });
+    add("Quality", "Open Fault Timeline & Self-Heal Fixer", "", [&]() { showFaultTimelineModal_ = true; });
+    add("C++", "Open Header Optimizer & PCH/Unity Studio", "", [&]() { showBuildOptModal_ = true; });
+    add("Tasks", "Open Multi-Step Automation Pipelines", "", [&]() { showPipelinesModal_ = true; });
     add("Languages", "Open Polyglot Language Pack (26 Languages)", "", [&]() {
         languagePack_.probeInstalled(opCoordinator_, &pulse_);
         showLanguagesModal_ = true;

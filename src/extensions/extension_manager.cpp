@@ -255,6 +255,30 @@ void ExtensionManager::registerBuiltinManifests() {
         {{"zd.build.graph", "", true, true}, {"zd.ui.dep_matrix", "", true, true}, {"zd.ui.git_heatmap", "", true, true}},
         {}, {}, {}, {"ui.arch_map", "intel.spatial_graph"}, {"arch_map_canvas"}, {}, 62, LifecycleState::Enabled
     });
+    upsertManifest({
+        "zd.debug.mem_regs", "Interactive Memory & Register Inspector", "1.0.0", ExtensionKind::Debugger,
+        {"debug.read", "memory.inspect", "workspace.write"},
+        {{"zd.debug.lldb", "", true, true}},
+        {}, {}, {}, {"debug.memory", "debug.registers"}, {"mem_regs_panel"}, {}, 64, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.quality.fault_timeline", "Fault Timeline & Self-Heal Fixer", "1.0.0", ExtensionKind::Analyzer,
+        {"diagnostics.read", "ai.missions.launch", "workspace.write"},
+        {{"zd.ai.missions", "", true, true}},
+        {}, {}, {}, {"quality.fault_timeline", "debug.crash_classifier"}, {"fault_timeline_panel"}, {}, 59, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.cpp.build_opt", "C++ Header Optimizer & PCH/Unity Studio", "1.0.0", ExtensionKind::Analyzer,
+        {"workspace.read", "cpp.analyze", "workspace.write"},
+        {{"zd.build.cmake", "", true, true}, {"zd.cpp.includes", "", true, true}},
+        {}, {}, {}, {"cpp.pch_optimizer", "cpp.unity_advisor"}, {"build_opt_panel"}, {}, 57, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.tasks.pipelines", "Multi-Step Automation Pipelines", "1.0.0", ExtensionKind::ToolIntegration,
+        {"process.launch", "workspace.read", "workspace.write"},
+        {{"zd.tasks.runner", "", true, true}},
+        {}, {}, {}, {"tasks.pipelines"}, {"pipelines_panel"}, {}, 55, LifecycleState::Enabled
+    });
 }
 
 void ExtensionManager::upsertManifest(ExtensionManifest manifest) {

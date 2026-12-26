@@ -1,0 +1,17 @@
+{
+  "id": "zd.cpp.build_opt",
+  "displayName": "C++ Header Optimizer & PCH/Unity Studio",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["workspace.read", "cpp.analyze", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.cpp.includes", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.pch_optimizer", "cpp.unity_advisor"],
+  "ownsTargets": ["build_opt_panel"],
+  "priority": 57
+}

@@ -1,0 +1,16 @@
+{
+  "id": "zd.quality.fault_timeline",
+  "displayName": "Fault Timeline & Self-Heal Fixer",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["diagnostics.read", "ai.missions.launch", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.ai.missions", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["quality.fault_timeline", "debug.crash_classifier"],
+  "ownsTargets": ["fault_timeline_panel"],
+  "priority": 59
+}

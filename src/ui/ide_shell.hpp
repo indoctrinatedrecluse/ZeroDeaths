@@ -25,6 +25,7 @@
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
+#include "extensions/build_optimizer.hpp"
 #include "extensions/clipboard_ring.hpp"
 #include "extensions/cmake_graph.hpp"
 #include "extensions/code_minimap.hpp"
@@ -35,6 +36,7 @@
 #include "extensions/docs_browser.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
+#include "extensions/fault_timeline.hpp"
 #include "extensions/file_timeline.hpp"
 #include "extensions/format_studio.hpp"
 #include "extensions/git_heatmap.hpp"
@@ -46,8 +48,10 @@
 #include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
 #include "extensions/log_viewer.hpp"
+#include "extensions/mem_regs_inspector.hpp"
 #include "extensions/mission_runner.hpp"
 #include "extensions/package_bridge.hpp"
+#include "extensions/pipeline_runner.hpp"
 #include "extensions/pr_studio.hpp"
 #include "extensions/project_health.hpp"
 #include "extensions/regex_lab.hpp"
@@ -316,6 +320,11 @@ class IdeShell {
     void launchMissionFromUi();
     void tickMissions();
     void renderMissionsModal();
+    void renderMemRegsModal();
+    void renderFaultTimelineModal();
+    void renderBuildOptModal();
+    void tickPipelines();
+    void renderPipelinesModal();
     void openArchMapCanvas(zd::extensions::MapLens lens = zd::extensions::MapLens::Architecture);
     void rebuildArchMapGraph();
     void fitArchMapView();
@@ -652,6 +661,44 @@ class IdeShell {
     float archMapZoom_ = 1.0f;
     float archMapPanX_ = 0.0f;
     float archMapPanY_ = 0.0f;
+
+    // Interactive Memory & Register Inspector (zd.debug.mem_regs)
+    zd::extensions::MemRegsInspector memRegsInspector_;
+    bool showMemRegsModal_ = false;
+    char memExprBuf_[128]{};
+    int memByteCount_ = 64;
+    char memDumpInputBuf_[4096]{};
+    char regsInputBuf_[4096]{};
+    std::uint64_t memBaseAddr_ = 0;
+    std::vector<std::uint8_t> memPrevBytes_;
+    std::vector<std::uint8_t> memCurrBytes_;
+    std::vector<bool> memDiffMask_;
+    int memSelectedOffset_ = 0;
+    std::vector<zd::extensions::RegisterSnapshot> memRegsSnapshots_;
+    std::mutex memRegsMutex_;
+    std::string memRegsPendingMem_;
+    std::string memRegsPendingRegs_;
+
+    // Fault Timeline & Self-Heal Fixer (zd.quality.fault_timeline)
+    zd::extensions::FaultTimeline faultTimeline_;
+    bool showFaultTimelineModal_ = false;
+    char faultLogInputBuf_[8192]{};
+
+    // C++ Header Optimizer & PCH/Unity Studio (zd.cpp.build_opt)
+    zd::extensions::BuildOptimizer buildOptimizer_;
+    bool showBuildOptModal_ = false;
+    int buildOptPchThreshold_ = 3;
+    zd::extensions::BuildOptReport buildOptReport_;
+
+    // Multi-Step Automation Pipelines (zd.tasks.pipelines)
+    zd::extensions::PipelineRunner pipelineRunner_;
+    bool showPipelinesModal_ = false;
+    int selectedPipelineIdx_ = 0;
+    std::atomic<bool> pipelineCancelFlag_{false};
+    std::optional<std::future<bool>> activePipelineFuture_;
+    char pipelineNewStepLabel_[96]{};
+    char pipelineNewStepExe_[128]{};
+    char pipelineNewStepArgs_[256]{};
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

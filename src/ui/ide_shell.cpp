@@ -183,6 +183,9 @@ IdeShell::IdeShell(Workbench& workbench,
     if (!workspaceRoot_.empty()) {
         loadWorkspaceAiHistory();
         missionRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "missions.json");
+        memRegsInspector_.loadPins(workspaceRoot_ / ".zerodeaths" / "mem_pins.json");
+        faultTimeline_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "fault_timeline.json");
+        pipelineRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "pipelines.json");
     }
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
@@ -191,6 +194,10 @@ IdeShell::IdeShell(Workbench& workbench,
     restClient_.registerWithIde(extManager_, &pulse_);
     missionRunner_.registerWithIde(extManager_, &pulse_);
     archMap_.registerWithIde(extManager_, &pulse_);
+    memRegsInspector_.registerWithIde(extManager_, &pulse_);
+    faultTimeline_.registerWithIde(extManager_, &pulse_);
+    buildOptimizer_.registerWithIde(extManager_, &pulse_);
+    pipelineRunner_.registerWithIde(extManager_, &pulse_);
     mcp_.registerIntelligenceTools(
         [this]() {
             std::vector<zd::ai::McpDiagnosticItem> out;
@@ -463,6 +470,9 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     if (!workspaceRoot_.empty()) {
         loadWorkspaceAiHistory();
         missionRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "missions.json");
+        memRegsInspector_.loadPins(workspaceRoot_ / ".zerodeaths" / "mem_pins.json");
+        faultTimeline_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "fault_timeline.json");
+        pipelineRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "pipelines.json");
     }
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
@@ -2464,11 +2474,16 @@ void IdeShell::render() {
 
     tickGhostCompletion();
     tickMissions();
+    tickPipelines();
     renderGhostTextOverlay();
     renderUnsavedChangesModal();
     renderFileOpModal();
     renderRenameSymbolModal();
     renderMissionsModal();
+    renderMemRegsModal();
+    renderFaultTimelineModal();
+    renderBuildOptModal();
+    renderPipelinesModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(shell_internal::clampModalSize(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -2731,6 +2746,19 @@ void IdeShell::renderTitleBar() {
             }
             if (ImGui::MenuItem("Architecture & Runtime Map")) {
                 openArchMapCanvas();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Memory & Register Inspector...")) {
+                showMemRegsModal_ = true;
+            }
+            if (ImGui::MenuItem("Fault Timeline & Self-Heal...")) {
+                showFaultTimelineModal_ = true;
+            }
+            if (ImGui::MenuItem("C++ Header Optimizer & PCH...")) {
+                showBuildOptModal_ = true;
+            }
+            if (ImGui::MenuItem("Automation Pipelines...")) {
+                showPipelinesModal_ = true;
             }
             ImGui::EndPopup();
         }
