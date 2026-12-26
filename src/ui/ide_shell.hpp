@@ -5,6 +5,7 @@
 
 #include "ai/acp_session.hpp"
 #include "ai/chat_history.hpp"
+#include "ai/ghost_completer.hpp"
 #include "ai/http_client.hpp"
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
@@ -298,6 +299,15 @@ class IdeShell {
     void renderFileOpModal();
     void exportDiagnosticsBundle();
     void launchAiInIsolatedWorkspace();
+    void triggerLspGotoDef();
+    void triggerLspGotoRef();
+    void triggerLspHover();
+    void triggerLspRestart();
+    void openRenameSymbolAtCaret();
+    void renderRenameSymbolModal();
+    void triggerGhostCompletion();
+    void tickGhostCompletion();
+    void renderGhostTextOverlay();
     void openLiveDocPreview(const std::filesystem::path& filePath);
     void closeLiveDocPreview();
     void runSupportedScriptFile(const std::filesystem::path& filePath);
@@ -595,6 +605,18 @@ class IdeShell {
     bool showFileOpModal_ = false;
     std::filesystem::path fileOpTarget_;
     char fileOpNameBuf_[260]{};
+
+    // Rename symbol (F2) & AI inline ghost-text completion state
+    bool showRenameModal_ = false;
+    std::string renameOldSymbol_;
+    char renameNewBuf_[128]{};
+    zd::ai::RenamePreview renamePreview_;
+    std::optional<std::future<zd::ai::HttpResponse>> pendingGhost_;
+    std::string ghostPath_;
+    int ghostRow_ = -1;
+    int ghostCol_ = -1;
+    std::string ghostLinePrefix_;
+    std::string ghostText_;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

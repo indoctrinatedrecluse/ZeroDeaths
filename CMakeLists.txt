@@ -140,6 +140,7 @@ target_include_directories(ned_embed PUBLIC
 add_library(zerodeaths_core STATIC
   src/ai/acp_session.cpp
   src/ai/chat_history.cpp
+  src/ai/ghost_completer.cpp
   src/ai/http_client.cpp
   src/ai/mcp_router.cpp
   src/ai/model_router.cpp
@@ -262,6 +263,7 @@ add_executable(ZeroDeaths
   src/ui/ide_shell_diff_canvas.cpp
   src/ui/ide_shell_licensing_updater.cpp
   src/ui/ide_shell_live_preview.cpp
+  src/ui/ide_shell_lsp_ghost.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/skull_icons.cpp
   src/ui/theme.cpp
@@ -464,6 +466,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_hardening_suite_tests tests/hardening_suite_tests.cpp)
   target_link_libraries(zerodeaths_hardening_suite_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_hardening_suite_tests COMMAND zerodeaths_hardening_suite_tests)
+
+  add_executable(zerodeaths_lsp_ghost_tests tests/lsp_ghost_tests.cpp)
+  target_link_libraries(zerodeaths_lsp_ghost_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_lsp_ghost_tests COMMAND zerodeaths_lsp_ghost_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

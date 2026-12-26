@@ -2381,9 +2381,11 @@ void IdeShell::render() {
                 if (ImGui::MenuItem("Select All (Ctrl+A)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_A); }
                 if (zd::cpp::CppTools::isCppSource(activePath) || zd::cpp::CppTools::isCppHeader(activePath)) {
                     ImGui::Separator();
-                    if (ImGui::MenuItem("Go to Definition (F12)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F12); }
-                    if (ImGui::MenuItem("Find References (Shift+F12)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F12, true); }
-                    if (ImGui::MenuItem("Rename Symbol (F2)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F2); }
+                    if (ImGui::MenuItem("Go to Definition (F12)")) triggerLspGotoDef();
+                    if (ImGui::MenuItem("Find References (Shift+F12)")) triggerLspGotoRef();
+                    if (ImGui::MenuItem("Symbol Hover Info (Ctrl+I)")) triggerLspHover();
+                    if (ImGui::MenuItem("Rename Symbol (F2)")) openRenameSymbolAtCaret();
+                    if (ImGui::MenuItem("AI Ghost Complete (Alt+\\)")) triggerGhostCompletion();
                     if (ImGui::MenuItem("Quick Fix / Code Action (Ctrl+.)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_Period); }
                     if (ImGui::MenuItem("Toggle Breakpoint at Caret (F9)")) {
                         toggleBreakpointAtCaret();
@@ -2425,8 +2427,11 @@ void IdeShell::render() {
         }
     }
 
+    tickGhostCompletion();
+    renderGhostTextOverlay();
     renderUnsavedChangesModal();
     renderFileOpModal();
+    renderRenameSymbolModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -5870,6 +5875,27 @@ void IdeShell::handleShortcuts() {
         showDocsBrowserModal_ = !showDocsBrowserModal_;
         return;
     }
+    // F2: Rename Symbol at Caret
+    if (!ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+        openRenameSymbolAtCaret();
+        return;
+    }
+    // F12 / Shift+F12: LSP Go to Definition / Find References
+    if (!ctrl && !alt && ImGui::IsKeyPressed(ImGuiKey_F12, false)) {
+        if (shift) triggerLspGotoRef();
+        else triggerLspGotoDef();
+        return;
+    }
+    // Ctrl+I: LSP Symbol Hover Info
+    if (ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_I, false)) {
+        triggerLspHover();
+        return;
+    }
+    // Alt+\: AI Inline Ghost-Text Completion
+    if (alt && !ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Backslash, false)) {
+        triggerGhostCompletion();
+        return;
+    }
     // Ctrl+Shift+K: Keyboard Shortcuts Modal
     if (ctrl && shift && !alt && ImGui::IsKeyPressed(ImGuiKey_K, false)) {
         showKeybindsModal_ = !showKeybindsModal_;
@@ -7213,6 +7239,12 @@ void IdeShell::renderCommandPaletteModal() {
     add("Debug", "Toggle Breakpoint at Caret", keybindManager_.chordFor("zd.debug.toggle_bp"), [&]() { toggleBreakpointAtCaret(); });
 
     // C/C++
+    add("LSP", "Go to Definition (clangd)", "F12", [&]() { triggerLspGotoDef(); });
+    add("LSP", "Find All References (clangd)", "Shift+F12", [&]() { triggerLspGotoRef(); });
+    add("LSP", "Show Symbol Hover Info (clangd)", "Ctrl+I", [&]() { triggerLspHover(); });
+    add("LSP", "Rename Symbol at Caret (WAL)", "F2", [&]() { openRenameSymbolAtCaret(); });
+    add("LSP", "Restart Language Server (clangd)", "", [&]() { triggerLspRestart(); });
+    add("AI", "Trigger Inline Ghost-Text Completion", "Alt+\\", [&]() { triggerGhostCompletion(); });
     add("C++", "Switch Header / Source", keybindManager_.chordFor("zd.cpp.switch_hs"), [&]() { switchHeaderSourceActive(); });
     add("C++", "Run Active Single File", keybindManager_.chordFor("zd.cpp.run_single"), [&]() {
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) runSingleFile(api->path(), false);

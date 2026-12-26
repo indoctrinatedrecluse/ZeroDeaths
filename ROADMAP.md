@@ -206,8 +206,12 @@ This file tracks milestone progress, pinned component versions, verification det
   - Debugger sidebar Watch expressions, condition tooltips, and `View Disasm (-S -O2)` shortcut.
   - AI workflows: `McpRouter::registerIntelligenceTools` (live merged diagnostics, CTest results, workspace summary), ACP `session/cancel` (`Cancel Turn` button), and one-click `Isolate` Agent worktree creation via `WorkspaceManager`.
   - New `zerodeaths_hardening_suite_tests` (`22/22` CTest passing, `5/5` `zd-ai` and `5/5` `zd-resolve` cargo tests passing).
+  - Ned canvas LSP & AI Ghost-Text Completion (`src/ai/ghost_completer.{hpp,cpp}`, `src/ui/ide_shell_lsp_ghost.cpp`, zero patches to `third_party/ned`):
+    - Real `F12` Go to Definition, `Shift+F12` Find All References, `Ctrl+I` Symbol Hover Info, and Restart Language Server wired directly to Ned's `workbench_.lspClient`.
+    - `F2` workspace-wide whole-word Symbol Rename modal with match preview, `OperationCoordinator` lease, WAL atomic saves, and caret-preserving reload.
+    - `Alt+\` inline Ghost-Text Completion routed via `ModelRouter::selectForTask(InlineCompletion)` + `SecretVault`, rendered at Ned's exact caret coordinates (`Tab` accept, `Esc` dismiss, auto-clears on caret move).
+    - New `zerodeaths_lsp_ghost_tests` (`23/23` CTest passing).
 - Remaining deeper items:
-  - Wire `clangd` inline squiggles, hover docs, go-to-definition (`F12`), find-references, rename (`F2`), and `ModelRouter` ghost-text completions inside Ned's canvas.
   - Continue modularizing `src/ui/ide_shell.cpp` and add a Linux/Ubuntu CI matrix job once system deps are pinned.
   - Enable & exercise `-DZD_ENABLE_LUA=ON` / `-DZD_ENABLE_EXTISM=ON` with live host-function plugins.
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
