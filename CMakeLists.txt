@@ -160,6 +160,7 @@ add_library(zerodeaths_core STATIC
   src/ext/plugin_registry.cpp
   src/extensions/actions_studio.cpp
   src/extensions/ai_chat_suite.cpp
+  src/extensions/architecture_map.cpp
   src/extensions/bench_tracker.cpp
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
@@ -185,6 +186,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/layout_presets.cpp
   src/extensions/license_checker.cpp
   src/extensions/log_viewer.cpp
+  src/extensions/mission_runner.cpp
   src/extensions/package_bridge.cpp
   src/extensions/pr_studio.cpp
   src/extensions/project_health.cpp
@@ -266,10 +268,12 @@ add_executable(ZeroDeaths
   src/ui/extras_panel.cpp
   src/ui/ide_panels.cpp
   src/ui/ide_shell.cpp
+  src/ui/ide_shell_arch_map.cpp
   src/ui/ide_shell_diff_canvas.cpp
   src/ui/ide_shell_licensing_updater.cpp
   src/ui/ide_shell_live_preview.cpp
   src/ui/ide_shell_lsp_ghost.cpp
+  src/ui/ide_shell_missions.cpp
   src/ui/ide_shell_pulse_palette.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/skull_icons.cpp
@@ -481,6 +485,14 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_plugin_host_tests tests/plugin_host_tests.cpp)
   target_link_libraries(zerodeaths_plugin_host_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_plugin_host_tests COMMAND zerodeaths_plugin_host_tests)
+
+  add_executable(zerodeaths_mission_runner_tests tests/mission_runner_tests.cpp)
+  target_link_libraries(zerodeaths_mission_runner_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_mission_runner_tests COMMAND zerodeaths_mission_runner_tests)
+
+  add_executable(zerodeaths_arch_map_tests tests/arch_map_tests.cpp)
+  target_link_libraries(zerodeaths_arch_map_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_arch_map_tests COMMAND zerodeaths_arch_map_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

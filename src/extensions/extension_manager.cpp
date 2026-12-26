@@ -243,6 +243,18 @@ void ExtensionManager::registerBuiltinManifests() {
         {"acp.agent", "mcp.server", "workspace.read"},
         {{"zd.vcs.jj", "", true, false}}, {}, {}, {}, {"ai.agent"}, {}, {}, 60, LifecycleState::Enabled
     });
+    upsertManifest({
+        "zd.ai.missions", "Autonomous Agent Worktree Mission Runner", "1.0.0", ExtensionKind::AiProvider,
+        {"ai.agent", "workspace.worktree", "build.run", "test.run", "workspace.write"},
+        {{"zd.vcs.jj", "", true, true}, {"zd.build.cmake", "", true, true}, {"zd.ai.chat", "", true, true}},
+        {}, {}, {}, {"ai.missions", "ai.worktree_runner"}, {"missions_panel"}, {}, 58, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.arch_map", "Interactive Architecture & Runtime Map", "1.0.0", ExtensionKind::IdeFeature,
+        {"ui.canvas", "workspace.read", "scip.read", "debug.read", "workspace.write"},
+        {{"zd.build.graph", "", true, true}, {"zd.ui.dep_matrix", "", true, true}, {"zd.ui.git_heatmap", "", true, true}},
+        {}, {}, {}, {"ui.arch_map", "intel.spatial_graph"}, {"arch_map_canvas"}, {}, 62, LifecycleState::Enabled
+    });
 }
 
 void ExtensionManager::upsertManifest(ExtensionManifest manifest) {

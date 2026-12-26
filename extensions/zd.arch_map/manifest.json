@@ -1,0 +1,18 @@
+{
+  "id": "zd.ui.arch_map",
+  "displayName": "Interactive Architecture & Runtime Map",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["ui.canvas", "workspace.read", "scip.read", "debug.read", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.build.graph", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.ui.dep_matrix", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.ui.git_heatmap", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.arch_map", "intel.spatial_graph"],
+  "ownsTargets": ["arch_map_canvas"],
+  "priority": 62
+}

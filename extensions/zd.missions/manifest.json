@@ -1,0 +1,18 @@
+{
+  "id": "zd.ai.missions",
+  "displayName": "Autonomous Agent Worktree Mission Runner",
+  "version": "1.0.0",
+  "kind": "ai",
+  "capabilities": ["ai.agent", "workspace.worktree", "build.run", "test.run", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.ai.chat", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ai.missions", "ai.worktree_runner"],
+  "ownsTargets": ["missions_panel"],
+  "priority": 58
+}

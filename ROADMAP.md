@@ -222,6 +222,14 @@ This file tracks milestone progress, pinned component versions, verification det
     - Auto-loads discovered `.lua` plugins on workspace open, fires `onProjectOpen` / `onBuildComplete` hooks, and adds `Reload` + `Lua Logs` in Foundry & Resolve.
     - Verified live Lua execution (`zd.log`, `zd.version`, `zd.register_command`, `zd.on`, syntax error reporting, reset) in `zerodeaths_plugin_host_tests` (`24/24` CTest passing).
     - Updated `scripts/build.ps1` with a `vcpkg.json` SHA-256 stamp so manifest updates auto-reinstall dependencies.
+- **Flagship `v0.4.0` Features (on `master`):**
+  - **Autonomous Agent Worktree Mission Runner (`zd.ai.missions`):**
+    - `extensions/zd.missions/manifest.json`, `src/extensions/mission_runner.{hpp,cpp}`, `src/ui/ide_shell_missions.cpp`, `tests/mission_runner_tests.cpp`.
+    - Closed-loop isolated `jj`/Git worktree → AI Edit (`<<<FILE:...>>>` / JSON fallback) → `cmake --build` → `ctest` → Self-Heal rounds with cooperative cancel, safe path enforcement, multi-file Diff Canvas review, atomic WAL apply to primary, worktree discard, and persistent `.zerodeaths/missions.json` audit log.
+  - **Interactive Architecture & Runtime Map (`zd.ui.arch_map`):**
+    - `extensions/zd.arch_map/manifest.json`, `src/extensions/architecture_map.{hpp,cpp}`, `src/ui/ide_shell_arch_map.cpp`, `tests/arch_map_tests.cpp`.
+    - Full `ImDrawList` spatial canvas inside the main editor cavity with 4 live lenses (`Architecture`, `Call & Symbol`, `Blast-Radius / Churn`, `Live Debug / Trace`), wheel zoom, drag pan, draggable pinned nodes, glowing bezier + crimson cyclic edges, BFS neighborhood highlight, heat halos, overview minimap, SVG/Mermaid export (WAL-saved), and right-click cross-links into **Mission Runner**, **Diff Canvas**, and `file:line`.
+  - **45** total registered extensions verified via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles) and **`26/26`** CTest suites passing.
 - Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
   - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and turn `linux-build-check` strict once Ubuntu CI passes.

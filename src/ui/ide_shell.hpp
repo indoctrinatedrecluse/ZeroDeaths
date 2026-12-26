@@ -20,6 +20,7 @@
 #include "ext/plugin_registry.hpp"
 #include "extensions/actions_studio.hpp"
 #include "extensions/ai_chat_suite.hpp"
+#include "extensions/architecture_map.hpp"
 #include "extensions/bench_tracker.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
@@ -45,6 +46,7 @@
 #include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
 #include "extensions/log_viewer.hpp"
+#include "extensions/mission_runner.hpp"
 #include "extensions/package_bridge.hpp"
 #include "extensions/pr_studio.hpp"
 #include "extensions/project_health.hpp"
@@ -308,6 +310,16 @@ class IdeShell {
     void triggerGhostCompletion();
     void tickGhostCompletion();
     void renderGhostTextOverlay();
+    void openNewMissionWithGoal(const std::string& title,
+                                const std::string& goalPrompt,
+                                const std::string& seedRelFile = {});
+    void launchMissionFromUi();
+    void tickMissions();
+    void renderMissionsModal();
+    void openArchMapCanvas(zd::extensions::MapLens lens = zd::extensions::MapLens::Architecture);
+    void rebuildArchMapGraph();
+    void fitArchMapView();
+    void renderArchMapCanvas();
     void openLiveDocPreview(const std::filesystem::path& filePath);
     void closeLiveDocPreview();
     void runSupportedScriptFile(const std::filesystem::path& filePath);
@@ -618,6 +630,28 @@ class IdeShell {
     int ghostCol_ = -1;
     std::string ghostLinePrefix_;
     std::string ghostText_;
+
+    // Autonomous Agent Worktree Mission Runner (zd.ai.missions)
+    zd::extensions::MissionRunner missionRunner_;
+    bool showMissionsModal_ = false;
+    char missionTitleBuf_[128]{};
+    char missionPromptBuf_[1024]{};
+    char missionSeedFilesBuf_[256]{};
+    int missionMaxRounds_ = 5;
+    std::vector<std::future<bool>> activeMissionFutures_;
+
+    // Interactive Architecture & Runtime Map (zd.ui.arch_map)
+    zd::extensions::ArchitectureMap archMap_;
+    bool showArchMapCanvas_ = false;
+    zd::extensions::MapLens archMapLens_ = zd::extensions::MapLens::Architecture;
+    zd::extensions::MapGraph archMapGraph_;
+    char archMapFilterBuf_[128]{};
+    std::string archMapSelectedNodeId_;
+    int archMapDragNodeIdx_ = -1;
+    int archMapCtxNodeIdx_ = -1;
+    float archMapZoom_ = 1.0f;
+    float archMapPanX_ = 0.0f;
+    float archMapPanY_ = 0.0f;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

@@ -180,12 +180,17 @@ IdeShell::IdeShell(Workbench& workbench,
     aiChatSuite_.registerWithIde(extManager_, &pulse_);
     languagePack_.registerWithIde(extManager_, &pulse_);
     zd::updater::AutoUpdater::cleanupOldTempFiles();
-    if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
+    if (!workspaceRoot_.empty()) {
+        loadWorkspaceAiHistory();
+        missionRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "missions.json");
+    }
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
     symbolInspector_.registerWithIde(extManager_, &pulse_);
     benchTracker_.registerWithIde(extManager_, &pulse_);
     restClient_.registerWithIde(extManager_, &pulse_);
+    missionRunner_.registerWithIde(extManager_, &pulse_);
+    archMap_.registerWithIde(extManager_, &pulse_);
     mcp_.registerIntelligenceTools(
         [this]() {
             std::vector<zd::ai::McpDiagnosticItem> out;
@@ -455,7 +460,10 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     aiChatSuite_.registerWithIde(extManager_, &pulse_);
     languagePack_.registerWithIde(extManager_, &pulse_);
     zd::updater::AutoUpdater::cleanupOldTempFiles();
-    if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
+    if (!workspaceRoot_.empty()) {
+        loadWorkspaceAiHistory();
+        missionRunner_.loadFromFile(workspaceRoot_ / ".zerodeaths" / "missions.json");
+    }
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
     symbolInspector_.registerWithIde(extManager_, &pulse_);
@@ -2339,6 +2347,8 @@ void IdeShell::render() {
 
     if (showDiffCanvas_) {
         renderEditorDiffCanvas();
+    } else if (showArchMapCanvas_) {
+        renderArchMapCanvas();
     } else if (welcome_.visible) {
         WelcomeCallbacks cbs;
         cbs.onOpenBuild = [&]() { activeSidebar_ = SidebarView::Build; sidebarOpen_ = true; };
@@ -2453,10 +2463,12 @@ void IdeShell::render() {
     }
 
     tickGhostCompletion();
+    tickMissions();
     renderGhostTextOverlay();
     renderUnsavedChangesModal();
     renderFileOpModal();
     renderRenameSymbolModal();
+    renderMissionsModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(shell_internal::clampModalSize(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -2713,6 +2725,12 @@ void IdeShell::renderTitleBar() {
             }
             if (ImGui::MenuItem("AI API Keys & Endpoints Vault...")) {
                 showApiKeyVaultModal_ = true;
+            }
+            if (ImGui::MenuItem("Agent Worktree Missions...")) {
+                showMissionsModal_ = true;
+            }
+            if (ImGui::MenuItem("Architecture & Runtime Map")) {
+                openArchMapCanvas();
             }
             ImGui::EndPopup();
         }
