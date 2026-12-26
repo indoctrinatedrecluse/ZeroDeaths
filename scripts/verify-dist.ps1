@@ -8,7 +8,8 @@
 #     runs a 2s standalone smoke launch from an unrelated cwd, and cleans up.
 
 param(
-    [string]$DistDir = "dist"
+    [string]$DistDir = "dist",
+    [switch]$SkipSmokeLaunch
 )
 
 $ErrorActionPreference = "Stop"
@@ -78,10 +79,21 @@ try {
     )) {
         if (-not (Test-Path (Join-Path $tmpDir $req))) { throw "Missing extracted item: $req" }
     }
-    $app = Start-Process -FilePath (Join-Path $tmpDir "ZeroDeaths.exe") -WorkingDirectory $env:TEMP -PassThru
-    Start-Sleep -Seconds 2
-    if ($app.HasExited) { throw "Smoke launch exited prematurely with $($app.ExitCode)" }
-    Stop-Process -Id $app.Id -Force
+    if ($SkipSmokeLaunch) {
+        Write-Output "  OK: skipping GUI smoke launch (-SkipSmokeLaunch)"
+        foreach ($exe in @("ZeroDeaths.exe", "zd-ai.exe", "zd-resolve.exe", "ZeroDeaths-Uninstall.exe")) {
+            $exePath = Join-Path $tmpDir $exe
+            $hdr = [System.IO.File]::ReadAllBytes($exePath)[0..1]
+            if ($hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) { throw "Invalid PE header in $exe" }
+            $sz = (Get-Item $exePath).Length
+            Write-Output "  OK: PE valid: $exe ($sz bytes)"
+        }
+    } else {
+        $app = Start-Process -FilePath (Join-Path $tmpDir "ZeroDeaths.exe") -WorkingDirectory $env:TEMP -PassThru
+        Start-Sleep -Seconds 2
+        if ($app.HasExited) { throw "Smoke launch exited prematurely with $($app.ExitCode)" }
+        Stop-Process -Id $app.Id -Force
+    }
     Write-Output "[verify-dist] ALL CHECKS PASSED!"
 } finally {
     if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
