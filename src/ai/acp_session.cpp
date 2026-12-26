@@ -260,7 +260,7 @@ json AcpSessionManager::buildInitializeRequest(int id) {
         {"method", "initialize"},
         {"params", {
             {"protocolVersion", 1},
-            {"clientInfo", {{"name", "Zero Deaths"}, {"version", "0.1.0"}}},
+            {"clientInfo", {{"name", "Zero Deaths"}, {"version", "0.2.0"}}},
             {"clientCapabilities", {{"fs", {{"readTextFile", true}, {"writeTextFile", false}}}}},
         }},
     };

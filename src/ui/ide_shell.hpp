@@ -13,6 +13,7 @@
 #include "cpp/cpp_tools.hpp"
 #include "debug/dap_client.hpp"
 #include "diff/diff_engine.hpp"
+#include "docs/doc_preview.hpp"
 #include "events/event_hub.hpp"
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
@@ -82,6 +83,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class Workbench;
@@ -151,6 +153,17 @@ class IdeShell {
     /// Computes and caches the exact center editor rect before `workbench.render()`.
     void updateLayout();
     ShellRect centerRect() const { return centerRect_; }
+    /// Returns the left-half rect when side-by-side Live Preview is open, otherwise centerRect_.
+    ShellRect editorRect() const;
+
+    // Unsaved-changes safety hooks (AI auto-saved edits matching disk never trigger warnings)
+    static bool isBufferModifiedVsDisk(const std::filesystem::path& path, const std::string& bufferText);
+    int confirmCloseTab(const std::string& path, const std::string& bufferText);
+    std::string takePendingCloseTabPath(int* outAction);
+    void syncOpenTabSnapshot(const std::vector<std::pair<std::string, std::string>>& tabs);
+    bool consumeSaveAllRequest();
+    bool requestExitWithSafetyPrompt();
+    bool shouldForceExit() const { return forceExitApproved_; }
 
     /// Renders all shell chrome (title bar, activity rail, sidebar, bottom drawer, status bar, welcome, modals).
     void render();
@@ -280,6 +293,11 @@ class IdeShell {
     void renderLogViewerModal();
     void renderWorkspaceHudModal();
     void renderEditorDiffCanvas();
+    void renderLivePreviewPane();
+    void renderUnsavedChangesModal();
+    void openLiveDocPreview(const std::filesystem::path& filePath);
+    void closeLiveDocPreview();
+    void runSupportedScriptFile(const std::filesystem::path& filePath);
     void openFileDiffOnCanvas(const std::string& pathOrRel,
                               const std::string& beforeOpt = {},
                               const std::string& afterOpt = {});
@@ -338,13 +356,13 @@ class IdeShell {
     zd::ext::PluginRegistry& plugins_;
 
     // Layout state (pane resizes strictly capped to ±30% of original defaults)
-    static constexpr float kTitleBarH = 44.0f;
-    static constexpr float kRailW = 50.0f;
-    static constexpr float kStatusBarH = 30.0f;
-    static constexpr float kDefaultSidebarW = 310.0f;
+    static constexpr float kTitleBarH = 50.0f;
+    static constexpr float kRailW = 58.0f;
+    static constexpr float kStatusBarH = 36.0f;
+    static constexpr float kDefaultSidebarW = 345.0f;
     static constexpr float kMinSidebarW = kDefaultSidebarW * 0.70f;
     static constexpr float kMaxSidebarW = kDefaultSidebarW * 1.30f;
-    static constexpr float kDefaultBottomH = 215.0f;
+    static constexpr float kDefaultBottomH = 240.0f;
     static constexpr float kMinBottomH = kDefaultBottomH * 0.70f;
     static constexpr float kMaxBottomH = kDefaultBottomH * 1.30f;
     bool sidebarOpen_ = true;
@@ -545,6 +563,29 @@ class IdeShell {
     int diffCanvasSelectedIdx_ = 0;
     int diffCanvasScrollHunk_ = -1;
     bool diffCanvasNeedsScroll_ = false;
+    std::unordered_set<std::string> acceptedHunkKeys_;
+
+    // Side-by-side Live Preview state (Markdown & Redmine Textile only)
+    bool showLivePreview_ = false;
+    zd::docs::DocPreviewKind livePreviewKind_ = zd::docs::DocPreviewKind::None;
+    std::filesystem::path livePreviewFile_;
+    bool livePreviewSyncScroll_ = true;
+    int livePreviewCachedVersion_ = -1;
+    std::int64_t livePreviewCachedMtime_ = 0;
+    std::vector<zd::docs::PreviewBlock> livePreviewBlocks_;
+
+    // Open-tab snapshot & unsaved-changes safety modal state
+    std::vector<std::pair<std::string, std::string>> openTabSnapshot_;
+    bool showUnsavedModal_ = false;
+    bool unsavedModalForExit_ = false;
+    std::vector<std::string> unsavedFilesList_;
+    std::string pendingCloseTabPath_;
+    std::string approvedCloseTabPath_;
+    int approvedCloseTabAction_ = -1; // 0=save, 1=discard
+    bool saveAllRequested_ = false;
+    bool forceExitApproved_ = false;
+    bool exitAfterSaveAll_ = false;
+    int exitAfterSaveAllFrames_ = 0;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

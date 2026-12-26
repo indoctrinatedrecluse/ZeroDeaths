@@ -49,6 +49,77 @@ string(REPLACE
   "ImVec2(zdW, zdH));"
   _wb "${_wb}")
 
+# Prompt Save/Discard/Cancel when closing a modified tab instead of silently overwriting disk.
+set(_zd_old_close "\t\tpathToClose = !tab.path.empty() ? tab.path : tab.editor->api.path();
+\t\ttab.editor->api.save();")
+set(_zd_new_close "\t\tpathToClose = !tab.path.empty() ? tab.path : tab.editor->api.path();
+\t\textern int zdConfirmCloseTab(const std::string &path, const std::string &bufferText);
+\t\tconst int zdAct = zdConfirmCloseTab(pathToClose, tab.editor->api.text());
+\t\tif (zdAct == 2) return;
+\t\tif (zdAct == 0) tab.editor->api.save();")
+string(REPLACE "\r\n" "\n" _wb "${_wb}")
+string(REPLACE "${_zd_old_close}" "${_zd_new_close}" _wb "${_wb}")
+
+# Allow Zero Deaths to execute a deferred tab close after the user clicks Save/Discard,
+# and to query/save open tabs cleanly when exiting or persisting workspace state.
+set(_zd_old_close_loop "\tfor (int i = static_cast<int>(toClose.size()) - 1; i >= 0; --i)
+\t\tcloseTab(toClose[static_cast<size_t>(i)]);")
+set(_zd_new_close_loop "\t// Flush any pending tab-close decision made in Zero Deaths' Unsaved Changes modal
+\textern std::string zdTakePendingCloseTabPath(int *outAction);
+\t{
+\t\tint zdPendingAct = -1;
+\t\tconst std::string zdPendingPath = zdTakePendingCloseTabPath(&zdPendingAct);
+\t\tif (!zdPendingPath.empty() && (zdPendingAct == 0 || zdPendingAct == 1)) {
+\t\t\tfor (int ti = 0; ti < static_cast<int>(tabs_.size()); ++ti) {
+\t\t\t\tconst auto &tref = tabs_[static_cast<size_t>(ti)];
+\t\t\t\tconst std::string tp = !tref.path.empty() ? tref.path : (tref.editor ? tref.editor->api.path() : std::string{});
+\t\t\t\tif (tp == zdPendingPath) {
+\t\t\t\t\ttoClose.push_back(ti);
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+\tfor (int i = static_cast<int>(toClose.size()) - 1; i >= 0; --i)
+\t\tcloseTab(toClose[static_cast<size_t>(i)]);
+\textern void zdSyncOpenTabSnapshot(const std::vector<std::pair<std::string, std::string>> &tabs);
+\t{
+\t\tstatic double zdLastSnap = -10.0;
+\t\tconst double zdNow = ImGui::GetTime();
+\t\tif (zdNow - zdLastSnap >= 0.4) {
+\t\t\tzdLastSnap = zdNow;
+\t\t\tstd::vector<std::pair<std::string, std::string>> zdSnap;
+\t\t\tzdSnap.reserve(tabs_.size());
+\t\t\tfor (const auto &tref : tabs_) {
+\t\t\t\tif (!tref.editor) continue;
+\t\t\t\tconst std::string tp = !tref.path.empty() ? tref.path : tref.editor->api.path();
+\t\t\t\tzdSnap.emplace_back(tp, tref.editor->api.text());
+\t\t\t}
+\t\t\tzdSyncOpenTabSnapshot(zdSnap);
+\t\t}
+\t}")
+string(REPLACE "${_zd_old_close_loop}" "${_zd_new_close_loop}" _wb "${_wb}")
+
+# Also allow Zero Deaths' exit modal to save all dirty tabs cleanly
+set(_zd_old_end_chrome "void Workbench::endRootChrome()")
+set(_zd_new_end_chrome "extern bool zdConsumeSaveAllRequest();
+void Workbench::endRootChrome()")
+string(REPLACE "${_zd_old_end_chrome}" "${_zd_new_end_chrome}" _wb "${_wb}")
+set(_zd_old_end_body "	ImGui::End();
+}
+
+void Workbench::renderOverlays")
+set(_zd_new_end_body "	if (zdConsumeSaveAllRequest()) {
+\t\tfor (auto &tref : tabs_) {
+\t\t\tif (tref.editor && tref.editor->api.hasPath()) tref.editor->api.save();
+\t\t}
+\t}
+\tImGui::End();
+}
+
+void Workbench::renderOverlays")
+string(REPLACE "${_zd_old_end_body}" "${_zd_new_end_body}" _wb "${_wb}")
+
 file(WRITE "${OUT_DIR}/workbench.cpp" "${_wb}")
 
 # 2. Brand util/welcome.cpp (fallback if ever toggled on)

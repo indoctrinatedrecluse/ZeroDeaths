@@ -3,6 +3,34 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- **Side-by-Side Live Markdown & Redmine Textile Preview (`src/docs/doc_preview.{hpp,cpp}`, `src/ui/ide_shell_live_preview.cpp`)**:
+  - Real-time 50/50 split preview driven by Ned's live unsaved buffer (`EditorApi::text()`) with word-wrapping inline spans, scaled headings, bordered tables, code cards, blockquotes, clickable links, task checkboxes, and synced scroll toggle.
+  - Format-gated strictly to `.md`/`.markdown`/`.mdx` (Markdown) and `.textile` (Redmine Textile).
+- **Context-Aware Right-Click Menus & Format-Gated Run**:
+  - Added full right-click context menu directly inside the **Editor canvas** (alongside Explorer rows) with `Undo`/`Redo`/`Cut`/`Copy`/`Paste`/`Select All`, `Go to Definition (F12)`, `Find References (Shift+F12)`, `Rename Symbol (F2)`, `Quick Fix (Ctrl+.)`, `Bookmark Current Line`, `Open in Hex Viewer`, `Format`, `Lint`, `View Git Diff`, `Open Terminal Here`, `Copy Path`, and `Reveal in File Explorer`.
+  - Single-file **Run / Debug** actions appear **only** for C/C++ and installed supported runnable formats (hidden for unsupported files).
+- **Workspace Context Auto-Restore & Unsaved-Changes Safety**:
+  - Added `GlobalSessionState` (`%LOCALAPPDATA%\ZeroDeaths\session.json`) to auto-reopen the last workspace, active file, open tabs, caret position, UI/font scale, and live preview pane.
+  - Added **Save / Discard / Cancel** safety prompts on **IDE Exit** (window close, title-bar X, `File -> Exit`) and **closing modified tabs** (via build-time `cmake/brand_ned.cmake` hook, keeping `third_party/ned` pristine). AI auto-saved edits matching disk do not trigger warnings.
+- **Individual Diff Hunk Accept / Reject & `zd-ai` Reasoning Streaming**:
+  - Split/Inline Diff Canvas now supports per-hunk **`Accept Hunk`** and **`Reject Hunk`** (atomic WAL-backed revert under bounded `OperationCoordinator` lease).
+  - `zd-ai` now streams `ChatStreamEvent::ReasoningChunk` into the pinned minimizable **Reasoning** bubble.
+- **UI Scaling, Packaging Completeness & Windows One-Command Install**:
+  - Added live **UI & Font Scale** slider (`1.00x - 1.85x`) in Settings, persisted globally; enlarged default font/button/tab/titlebar/rail sizing while slightly reducing the Pulse notification icon.
+  - Bundled missing Ned runtime assets (`resources/config/`, `resources/fonts/` sans redundant 48 MB emoji fallbacks, `resources/icons/*.svg`) and fixed `exeDir`-first resolution for `zd-ai.exe`, `zd-resolve.exe`, `extensions/`, `plugins/`, and `LICENSE`.
+  - Added `scripts/install.ps1` one-command Windows installer (`irm | iex` / `curl.exe`, SHA-256 verification, update-aware `/UPDATE` mode, `-Portable` option), wired into `pack-installer.ps1` and the release workflow.
+  - Added optional **"Open with Zero Deaths"** Explorer context-menu integration (HKCU, zero admin) to the standalone SFX installer and clarified the Win11 Pin-to-Taskbar note.
+  - Added Authenticode self-signed code-signing scripts (`scripts/setup-codesign.ps1`, `scripts/sign-binaries.ps1`), public cert (`resources/signing/indoctrinatedrecluse.cer`), Authenticode-aware `ZDSETUP1` SFX footer detection, `scripts/verify-dist.ps1`, and CI signing for **both** the portable ZIP binaries and the final Setup EXE.
+  - Stylized `README.md` with Getting Started first, one-command install instructions, and clickable tech-tag badges.
+
+### Changed
+- Split ~1,055 lines out of `src/ui/ide_shell.cpp` into focused translation units (`ide_shell_diff_canvas.cpp`, `ide_shell_licensing_updater.cpp`, `ide_shell_live_preview.cpp`, `ide_shell_internal.hpp`) for faster incremental builds.
+- Fixed untitled-tab close sentinel handling and Redmine Textile trailing punctuation trimming on links.
+- Added MSVC `/bigobj` flag for Debug builds of `ide_shell.cpp` (`C1128`).
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

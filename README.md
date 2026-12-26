@@ -1,40 +1,108 @@
-# ZeroDeaths
+<div align="center">
 
-> A C++20 / Dear ImGui C/C++ IDE built on **Ned**, **Tree-sitter**, **`clangd`**, **`lldb-dap`**, **CMake + Ninja**, **colocated Jujutsu (`jj`) + Git workspaces**, and an **ACP/MCP Rust AI companion sidecar**.
+<img src="resources/icons/zerodeaths.png" alt="Zero Deaths Logo" width="112" height="112" />
 
-Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for full attribution. For milestone status, version pins, verification scripts, and upcoming features, see [ROADMAP.md](ROADMAP.md).
+# Zero Deaths
+
+**A native C++20 / Dear ImGui C/C++ Systems IDE — zero compromises, zero crashes.**
+
+Built on **Ned**, **Tree-sitter**, **`clangd`**, **`lldb-dap`**, **CMake + Ninja**, **colocated Jujutsu (`jj`) + Git**, and **out-of-process Rust sidecars (`zd-ai` & `zd-resolve`)**.
+
+<p>
+  <a href="https://github.com/indoctrinatedrecluse/ZeroDeaths/releases/latest"><img src="https://img.shields.io/github/v/release/indoctrinatedrecluse/ZeroDeaths?style=for-the-badge&color=d43344&label=RELEASE" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Proprietary_©_2026-8e1c2a?style=for-the-badge" alt="License" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows_x64-1b212d?style=for-the-badge&logo=windows&logoColor=eae4d7" alt="Windows x64" />
+  <a href="https://github.com/indoctrinatedrecluse/ZeroDeaths/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/indoctrinatedrecluse/ZeroDeaths/ci.yml?style=for-the-badge&label=CI" alt="CI Status" /></a>
+</p>
+
+<p>
+  <a href="https://github.com/nealmick/ned"><img src="https://img.shields.io/badge/Core-Ned-d43344?style=flat-square" alt="Ned" /></a>
+  <a href="https://github.com/ocornut/imgui"><img src="https://img.shields.io/badge/UI-Dear_ImGui-1b212d?style=flat-square" alt="Dear ImGui" /></a>
+  <a href="https://github.com/tree-sitter/tree-sitter"><img src="https://img.shields.io/badge/Parsing-Tree--sitter-2b8a3e?style=flat-square" alt="Tree-sitter" /></a>
+  <a href="https://clangd.llvm.org/"><img src="https://img.shields.io/badge/LSP-clangd_%2F_LLVM-364fc7?style=flat-square" alt="clangd" /></a>
+  <a href="https://lldb.llvm.org/"><img src="https://img.shields.io/badge/DAP-lldb--dap-5f3dc4?style=flat-square" alt="lldb-dap" /></a>
+  <a href="https://github.com/ninja-build/ninja"><img src="https://img.shields.io/badge/Build-CMake_%2B_Ninja-0ca678?style=flat-square" alt="CMake + Ninja" /></a>
+  <a href="https://github.com/jj-vcs/jj"><img src="https://img.shields.io/badge/VCS-Jujutsu_%2B_Git-e67700?style=flat-square" alt="jj + Git" /></a>
+  <a href="https://github.com/agentclientprotocol/rust-sdk"><img src="https://img.shields.io/badge/Agent_Protocol-ACP_v1-c2255c?style=flat-square" alt="ACP" /></a>
+  <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/Tools-MCP_(rmcp)-0b7285?style=flat-square" alt="MCP" /></a>
+  <a href="https://github.com/prefix-dev/resolvo"><img src="https://img.shields.io/badge/Solver-resolvo_%2B_petgraph-862e9c?style=flat-square" alt="resolvo + petgraph" /></a>
+  <a href="https://github.com/jeremychone/rust-genai"><img src="https://img.shields.io/badge/LLM-rust--genai-f08c00?style=flat-square" alt="genai" /></a>
+</p>
+
+[Getting Started](#getting-started) • [Architecture](#high-level-architecture) • [Tech Stack](#technology-stack--subsystems) • [Licensing & Attribution](#upstream-attribution--license-compliance-matrix) • [Roadmap](ROADMAP.md)
+
+</div>
 
 ---
 
-## Table of Contents
+## Getting Started
 
-- [Architectural Principles](#architectural-principles)
-- [High-Level Architecture](#high-level-architecture)
-- [Technology Stack & Subsystems](#technology-stack--subsystems)
-  - [1. Editor Core & Rendering](#1-editor-core--rendering)
-  - [2. Preservation, Diff & Review Layer](#2-preservation-diff--review-layer)
-  - [3. Git & Workspace Studio (Colocated Jujutsu + Git)](#3-git--workspace-studio-colocated-jujutsu--git)
-  - [4. C/C++ Intelligence & Semantic Search](#4-cc-intelligence--semantic-search)
-  - [5. Build Engineering & Project Model](#5-build-engineering--project-model)
-  - [6. Debugging, Profiling & Runtime Inspection](#6-debugging-profiling--runtime-inspection)
-  - [7. Testing, Fuzzing & Benchmarking](#7-testing-fuzzing--benchmarking)
-  - [8. Persistent Terminal & Process Orchestration](#8-persistent-terminal--process-orchestration)
-  - [9. AI Agent Sidecar & Local Inference](#9-ai-agent-sidecar--local-inference)
-  - [10. Documentation & Knowledge Systems](#10-documentation--knowledge-systems)
-- [Upstream Attribution & License Compliance Matrix](#upstream-attribution--license-compliance-matrix)
-- [Excluded & Reference-Only Repositories](#excluded--reference-only-repositories)
-- [Quickstart](#quickstart)
+### Build from Source (Windows x64)
+
+```powershell
+# 1. Clone with pinned Ned submodules
+git clone --recursive https://github.com/indoctrinatedrecluse/ZeroDeaths.git
+cd ZeroDeaths
+git submodule update --init --recursive --depth 1
+
+# 2. Build the companion Rust sidecars (optional but recommended for live AI & Resolve)
+cargo build --release --manifest-path sidecar/zd-ai/Cargo.toml
+cargo build --release --manifest-path sidecar/zd-resolve/Cargo.toml
+
+# 3. Configure, build, test, and launch Zero Deaths
+.\scripts\build.ps1 -Config release -Test -Run
+```
+
+> Cygwin / bash users can also run `./scripts/build.sh -test -run`.
+
+### Optional External CLI Tools
+
+Zero Deaths auto-detects these on `PATH` (via **Foundry's Toolchain Inventory**) and unlocks live integrations when installed:
+- **LLVM / Clang:** `clangd`, `clang-format`, `clang-tidy`, `lldb-dap`, `clang++`
+- **VCS & Diff:** `jj` (Jujutsu), `git`, `gh` (GitHub CLI — prompted silent install supported), `diffmantic`, `difftastic`
+- **Intel & Profiling:** `ast-grep`, `tracy-capture`, `semgrep`
+- **Local AI:** `ollama` or `llama.cpp` server (plus optional subscription CLIs: `agy`, `qoder`, `copilot`)
+
+### One-Command Install (Windows)
+
+Installs the **latest GitHub Release** automatically, verifies its **SHA-256 checksum** against `SHA256SUMS.txt`, preserves any existing install directory, encrypted license, and API key vault on updates, and creates clean shortcuts with no console window.
+
+**PowerShell:**
+```powershell
+irm https://raw.githubusercontent.com/indoctrinatedrecluse/ZeroDeaths/master/scripts/install.ps1 | iex
+```
+
+**Command Prompt (`curl.exe`):**
+```cmd
+curl -fsSL https://raw.githubusercontent.com/indoctrinatedrecluse/ZeroDeaths/master/scripts/install.ps1 -o "%TEMP%\zd-install.ps1" && powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\zd-install.ps1"
+```
+
+**Portable / Custom Options:**
+```powershell
+# Portable ZIP extracted to a folder (no registry uninstall entry)
+curl -fsSL https://raw.githubusercontent.com/indoctrinatedrecluse/ZeroDeaths/master/scripts/install.ps1 -o "$env:TEMP\zd-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\zd-install.ps1" -Portable -InstallDir "C:\Tools\ZeroDeaths"
+
+# Or grab install.ps1 directly from the latest release assets
+irm https://github.com/indoctrinatedrecluse/ZeroDeaths/releases/latest/download/install.ps1 | iex
+```
 
 ---
 
-## Architectural Principles
+## Core Highlights & Philosophy
 
-1. **Dependencies first, full attribution:** Reuse mature upstream projects wherever possible instead of reimplementing core infrastructure. Every adopted dependency is tracked in `NOTICE` and `THIRD_PARTY_NOTICES.md` and credited according to its license terms.
-2. **One editor engine:** Embed [**Ned**](https://github.com/nealmick/ned) (`ned_embed`) as the sole text/buffer/rendering engine. Never mix competing editor cores, document models, or input stacks. Upstream `third_party/ned` stays unmodified; branding and editor gutter hooks are applied at build time.
-3. **C++20 host + out-of-process workers:** Rust and standalone CLI tooling (Jujutsu, `diffmantic`, `difftastic`, `ast-grep`, `zd-ai`, `sccache`, etc.) run as **async sidecar processes** over standard protocols (**LSP, DAP, ACP, MCP, JSON/CLI**). This avoids C++↔Rust FFI complexity, isolates crashes from the UI thread, and keeps copyleft tool licenses cleanly separated from the IDE binary.
-4. **Never block the ImGui frame:** Parsing, LSP/DAP/ACP traffic, VCS queries, builds, diffs, and indexing run on background workers against immutable snapshots, pushing updates back to the UI thread via mutex-guarded/bounded queues.
-5. **Extensible interfaces before breadth:** Build backends (`ProjectProvider`), VCS workspaces, AI providers, and plugin commands sit behind thin interfaces so the core stays focused while remaining open to additional backends.
-6. **Isolated workspaces for safe editing & AI agents:** User feature work and AI agent runs execute in isolated colocated **`jj` / Git workspaces**, never blindly mutating the primary working tree.
+1. **One Editor Engine:** Embeds [**Ned**](https://github.com/nealmick/ned) (`ned_embed`) as the sole text/buffer/rendering engine. Upstream `third_party/ned` stays completely unmodified on disk; branding, editor gutter breakpoints, and tab-close safety hooks are injected at build time via `cmake/brand_ned.cmake`.
+2. **C++20 Host + Out-of-Process Sidecars:** Rust and CLI engines (**`zd-ai`**, **`zd-resolve`**, Jujutsu, `diffmantic`, `difftastic`, `ast-grep`, `clangd`, `lldb-dap`) run asynchronously over standard protocols (**LSP, DAP, ACP, MCP, JSON/CLI**) — isolating crashes, avoiding C++↔Rust FFI fragility, and cleanly separating third-party licenses.
+3. **Never Block the ImGui Frame:** Parsing, LSP/DAP/ACP I/O, VCS queries, builds, diffs, scanning, and update checks run on background workers pushing results to the UI thread via bounded queues.
+4. **Pulse + Foundry + Resolve Architecture:**
+   - **Pulse (`EventHub`):** IDE-wide structured event bus with deduplication, causal root-cause grouping, dismiss/clear controls, persistent JSONL history, and click-to-redirect routing.
+   - **Foundry (`ExtensionManager` + `ToolchainInventory`):** Capability-based compiler/SDK/runtime inventory, manifest-driven extension catalog, and optional **Extism** WASM / **Lua 5.4** plugin seams.
+   - **Resolve (`sidecar/zd-resolve/`):** Rust conflict-analysis engine combining **`petgraph`** (Tarjan SCC cycles & DAG ordering) with **`resolvo`** (CDCL SAT solver) and bounded `OperationCoordinator` resource leases.
+5. **Licensing, Vault & Auto-Updates:**
+   - **Licensor** client with SHA-256 HWID locking, DPAPI-encrypted Registry persistence (surviving uninstalls/reinstalls/updates), persistent trial fallback, and stylized tier badges (**Trial → USER → DEV → ADMIN**). Core IDE, terminal/TUI, **all language support & snippets**, docs, keybinds, Foundry/Resolve, and Pulse are always unlocked in Trial.
+   - **DPAPI Secrets Vault** for AI API keys & custom endpoint overrides, plus a **theme-consistent GitHub Releases Auto-Updater** and **standalone self-extracting Windows installer**.
+6. **Daily-Driver Craft:**
+   - Frameless obsidian/crimson/bone shell with unified fuzzy **Command Palette** (`Ctrl+Shift+P`), **context-aware right-click menus** (Editor + Explorer) with format-gated single-file run/debug, **side-by-side live Markdown & Redmine Textile preview** with optional synced scrolling, **Split/Inline Editor Diff Canvas**, **workspace auto-restore** + **unsaved-changes safety prompts** on exit and tab close.
 
 ---
 
@@ -42,32 +110,37 @@ Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE), [NOTICE](NOTI
 
 ```mermaid
 flowchart TB
-    UI["ZeroDeaths Host Shell (C++20 + Dear ImGui)"]
+    UI["Zero Deaths Host Shell (C++20 + Dear ImGui)"]
     NED["Ned Core via ned_embed (CoW Rope + Tree-sitter + EditorApi)"]
-    PRES["Preservation & Review Service (WAL/Snapshots + Atomic Save + Diff)"]
-    LUA["Lua 5.4 Plugin Host Seam (Optional)"]
+    PULSE["Pulse EventHub (Diagnostics, Incidents, Journal, Redirects)"]
+    FOUNDRY["Foundry (Extensions, Toolchain Inventory, Language Pack)"]
+    PRES["Preservation & Diff (Atomic Save, WAL, Split/Inline Canvas)"]
+    LIC["Licensing & Auto-Updater (Licensor + DPAPI + GitHub Releases)"]
 
     UI --> NED
-    UI --> LUA
+    UI --> PULSE
+    UI --> FOUNDRY
+    UI --> LIC
     NED --> PRES
 
     subgraph OUT["Out-of-Process Async Services & Sidecars"]
+        RES["zd-resolve Sidecar (Rust: petgraph + resolvo)"]
+        AI["zd-ai Sidecar (Rust: ACP v1 + rmcp MCP + genai)"]
         LSP["LSP: clangd (+ clang-tidy / clang-format)"]
         INTEL["Intel: ast-grep + SCIP Index + optional semgrep CLI"]
         DAP["DAP: lldb-dap (+ WinDbg dump/symbol bridge)"]
-        PROF["Profiling: Tracy Capture / optional Remotery"]
-        VCS["Workspace Studio: jj (colocated Git) + libgit2 / optional gitoxide"]
+        VCS["Git Studio: jj (colocated Git) + libgit2 + gh Actions/PRs/Issues"]
         DIFF["AST Diff: diffmantic (JSON) + difftastic"]
         BUILD["ProjectProvider: CMake (Presets + File API) + Ninja + Meson/Bazel/Buck2"]
-        TERM["Persistent PTY Manager (ConPTY / POSIX PTY)"]
-        AI["zd-ai Sidecar (Rust: ACP + rmcp MCP + genai)"]
-        DOCS["Docs: Dash Docset Reader + Doxygen / Sphinx CLI"]
+        TERM["Persistent ConPTY / VT TUI Session Manager"]
+        DOCS["Docs: Live MD/Textile Preview + Dash Docsets + Doxygen/Sphinx"]
     end
 
+    FOUNDRY --> RES
+    RES --> PULSE
     NED --> LSP
     NED --> INTEL
     UI --> DAP
-    UI --> PROF
     UI --> VCS
     PRES --> DIFF
     UI --> BUILD
@@ -76,91 +149,94 @@ flowchart TB
     UI --> DOCS
 
     BUILD -- "compile_commands.json" --> LSP
-    BUILD -- "targets, flags, executables" --> DAP
-    BUILD -- "test & fuzz targets" --> TERM
-    VCS -- "isolated workspace path" --> AI
-    INTEL -- "structured symbol context" --> AI
-    VCS -- "diffs & undo timeline" --> PRES
+    BUILD -- "targets & flags" --> DAP
+    VCS -- "isolated workspace" --> AI
+    INTEL -- "symbol context" --> AI
+    VCS -- "diffs & undo log" --> PRES
 ```
 
 ---
 
 ## Technology Stack & Subsystems
 
-### 1. Editor Core & Rendering
-- **Primary engine:** [**nealmick/ned**](https://github.com/nealmick/ned) (`MIT`, C++20, Dear ImGui) via `ned_embed`, providing a copy-on-write (CoW) rope buffer, event-driven editing pipeline, `EditorApi`, multi-cursor view state, Tree-sitter highlighting, baseline LSP, and `libgit2` gutter markers.
-- **Syntax parsing:** [**tree-sitter/tree-sitter**](https://github.com/tree-sitter/tree-sitter) (`MIT`) owns fast, fault-tolerant local syntax (highlighting, folding, structural selection). **`clangd`** owns semantic truth (macros, templates, overloads, types, cross-TU references).
-- **UI shell:** Custom frameless skull-and-bones Dear ImGui shell (`IdeShell`) wrapping Ned's editor cavity with activity rail, collapsible resizable sidebar & bottom drawer, command palette, toast notifications, and settings modal.
+### 1. Editor Core, Rendering & Previews
+[![Ned](https://img.shields.io/badge/nealmick%2Fned-MIT-d43344?style=flat-square)](https://github.com/nealmick/ned)
+[![Dear ImGui](https://img.shields.io/badge/ocornut%2Fimgui-MIT-1b212d?style=flat-square)](https://github.com/ocornut/imgui)
+[![Tree-sitter](https://img.shields.io/badge/tree--sitter-MIT-2b8a3e?style=flat-square)](https://github.com/tree-sitter/tree-sitter)
+- Embeds [**`nealmick/ned`**](https://github.com/nealmick/ned) (`ned_embed`) for CoW rope storage, Tree-sitter syntax highlighting, multi-cursor editing, and `libgit2` gutters.
+- [**`tree-sitter/tree-sitter`**](https://github.com/tree-sitter/tree-sitter) handles fast fault-tolerant local syntax; **`clangd`** handles semantic truth.
+- Built-in side-by-side **Live Markdown & Redmine Textile Preview** powered by Ned's live unsaved buffer (`EditorApi::text()`).
 
-### 2. Preservation, Diff & Review Layer
-- **Transactional atomic saves & WAL history:** Native C++ `PreservationService` writes via `write-temp -> fsync -> shadow backup -> atomic rename` with append-only local history snapshots for crash recovery and rollback outside VCS.
-- **Multi-mode diff & 3-way merge:**
-  - Pure C++20 LCS line diff and interactive Git/`diff3` conflict resolution (`Accept Ours / Theirs / Base / Both`).
-  - AST-aware structural diff via [**HarshK97/diffmantic**](https://github.com/HarshK97/diffmantic) (`MIT`, JSON CLI).
-  - Toggleable syntax diff via [**Wilfred/difftastic**](https://github.com/Wilfred/difftastic) (`MIT`, CLI).
+### 2. Preservation, Diff Canvas & Review Layer
+[![diffmantic](https://img.shields.io/badge/HarshK97%2Fdiffmantic-MIT-862e9c?style=flat-square)](https://github.com/HarshK97/diffmantic)
+[![difftastic](https://img.shields.io/badge/Wilfred%2Fdifftastic-MIT-0b7285?style=flat-square)](https://github.com/Wilfred/difftastic)
+- `PreservationService`: atomic saves (`write-temp -> fsync -> shadow backup -> atomic rename`) and WAL snapshots.
+- Full-canvas **Split & Inline Diff Viewer** with intra-line word highlights, hunk navigation, multi-file rail, and AI Run Summary **`Review`**.
+- Interactive 3-way conflict resolution plus AST/syntax diff modes via [**`diffmantic`**](https://github.com/HarshK97/diffmantic) and [**`difftastic`**](https://github.com/Wilfred/difftastic).
 
 ### 3. Git & Workspace Studio (Colocated Jujutsu + Git)
-- **Primary VCS engine:** [**jj-vcs/jj**](https://github.com/jj-vcs/jj) (`Apache-2.0`) in colocated mode (`.jj/` alongside `.git/`), enabling automatic working-copy commits, operation-log undo, rebase-safe conflicts, and isolated parallel workspaces.
-- **Git fallback & interop:** [**libgit2/libgit2**](https://github.com/libgit2/libgit2) (`GPL-2.0` with Linking Exception) and standard `git` CLI fallback for worktrees, status, diff, commit, and history. [**GitoxideLabs/gitoxide**](https://github.com/GitoxideLabs/gitoxide) (`MIT`/`Apache-2.0`) is the planned optional sidecar for large monorepos.
-- **Parallel isolated workspaces:** Create and track `Primary`, `Feature`, `Bugfix`, and `Agent` workspaces from one unified view.
+[![Jujutsu](https://img.shields.io/badge/jj--vcs%2Fjj-Apache--2.0-e67700?style=flat-square)](https://github.com/jj-vcs/jj)
+[![libgit2](https://img.shields.io/badge/libgit2-GPL--2.0_LE-495057?style=flat-square)](https://github.com/libgit2/libgit2)
+[![gitoxide](https://img.shields.io/badge/gitoxide-MIT_%2F_Apache--2.0-f08c00?style=flat-square)](https://github.com/GitoxideLabs/gitoxide)
+- Colocated [**`jj`**](https://github.com/jj-vcs/jj) + Git workspaces (`Primary`, `Feature`, `Bugfix`, `Agent`), DAG commit graph, branches/stashes, undo log, **GitHub Actions workflow runs visualizer**, **PR Studio**, **Issues Tracker**, and **Repo Churn Heatmap**.
 
-### 4. C/C++ Intelligence & Semantic Search
-- **Semantic core:** [**`clangd`**](https://github.com/llvm/llvm-project/tree/main/clang-tools-extra/clangd) + [**Clang Tools**](https://clang.llvm.org/docs/ClangTools.html) (`Apache-2.0 WITH LLVM-exception`), kept synced via `compile_commands.json` and generated `.clangd` config. Supports standalone `clang-format` (atomic save) and `clang-tidy` diagnostics merged into the Problems panel.
-- **Structural search & rewrite:** [**ast-grep/ast-grep**](https://github.com/ast-grep/ast-grep) (`MIT`, Tree-sitter AST queries/rewrites routed through atomic save).
-- **Symbol graph:** [**sourcegraph/scip**](https://github.com/sourcegraph/scip) (`Apache-2.0`) interchange model for local symbol indexing and dependency exploration.
-- **Optional static analysis:** [**semgrep/semgrep**](https://github.com/semgrep/semgrep) (`LGPL-2.1` CE engine), invoked strictly as an external CLI process.
+### 4. C/C++ Intelligence, Semantic Search & Polyglot Languages
+[![LLVM / clangd](https://img.shields.io/badge/LLVM_%2F_clangd-Apache--2.0_LLVM-364fc7?style=flat-square)](https://github.com/llvm/llvm-project/tree/main/clang-tools-extra/clangd)
+[![ast-grep](https://img.shields.io/badge/ast--grep-MIT-2b8a3e?style=flat-square)](https://github.com/ast-grep/ast-grep)
+[![SCIP](https://img.shields.io/badge/sourcegraph%2Fscip-Apache--2.0-1864ab?style=flat-square)](https://github.com/sourcegraph/scip)
+[![Semgrep](https://img.shields.io/badge/semgrep-LGPL--2.1_CLI-5c940d?style=flat-square)](https://github.com/semgrep/semgrep)
+- Full [**`clangd`**](https://clangd.llvm.org/) + `clang-format` + `clang-tidy` workflow synced from `compile_commands.json`.
+- [**`ast-grep`**](https://github.com/ast-grep/ast-grep) structural search & atomic rewrite, [**`SCIP`**](https://github.com/sourcegraph/scip) symbol indexing, header/include cycle analyzer, binary bloat/PE/ELF inspector, and a free **Polyglot Language Pack** with compiler/runtime/LSP probing.
 
 ### 5. Build Engineering & Project Model
-All build systems sit behind a common `ProjectProvider` interface (`src/core/project_provider.hpp`):
-
-```cpp
-class ProjectProvider {
-public:
-    virtual ~ProjectProvider() = default;
-    virtual bool discover(const Path& root) = 0;
-    virtual Result configure(const Profile& preset) = 0;
-    virtual std::vector<BuildTarget> targets() const = 0;
-    virtual std::vector<Path> sources(const TargetId& id) const = 0;
-    virtual std::optional<Path> compilationDatabase() const = 0;
-    virtual ProcessHandle build(const BuildRequest& req) = 0;
-    virtual ProcessHandle clean(const Profile& preset) = 0;
-    virtual ProcessHandle test(const TestRequest& req) = 0;
-    virtual ProcessHandle run(const RunRequest& req) = 0;
-};
-```
-
-- **Primary backend:** CMake (`CMakePresets.json` + CMake File API v1) + [**ninja-build/ninja**](https://github.com/ninja-build/ninja) (`Apache-2.0`) with parsed diagnostics and `compile_commands.json` sync.
-- **Additional backends:** [**Meson**](https://github.com/mesonbuild/meson), [**Bazel**](https://github.com/bazelbuild/bazel), and [**Buck2**](https://github.com/facebook/buck2).
-- **Caching & linking:** [**mozilla/sccache**](https://github.com/mozilla/sccache) (`Apache-2.0`, preferred), optional user-installed [**ccache/ccache**](https://github.com/ccache/ccache) (`GPL-3.0+`), and [**rui314/mold**](https://github.com/rui314/mold) (`MIT`, Linux).
+[![Ninja](https://img.shields.io/badge/ninja-Apache--2.0-0ca678?style=flat-square)](https://github.com/ninja-build/ninja)
+[![Meson](https://img.shields.io/badge/meson-Apache--2.0-1971c2?style=flat-square)](https://github.com/mesonbuild/meson)
+[![Bazel](https://img.shields.io/badge/bazel-Apache--2.0-2f9e44?style=flat-square)](https://github.com/bazelbuild/bazel)
+[![Buck2](https://img.shields.io/badge/buck2-MIT_%2F_Apache--2.0-343a40?style=flat-square)](https://github.com/facebook/buck2)
+[![sccache](https://img.shields.io/badge/sccache-Apache--2.0-e67700?style=flat-square)](https://github.com/mozilla/sccache)
+[![mold](https://img.shields.io/badge/mold-MIT-495057?style=flat-square)](https://github.com/rui314/mold)
+- Unified `ProjectProvider` abstraction led by **CMake (`CMakePresets.json` + File API v1) + Ninja**, alongside **Meson**, **Bazel**, and **Buck2** providers, compiler caching (**`sccache`** / **`ccache`**), and **CMake Target Graph** inspection.
 
 ### 6. Debugging, Profiling & Runtime Inspection
-- **Primary debugger:** [**`lldb-dap`**](https://github.com/llvm/llvm-project/tree/main/lldb) (`Apache-2.0 WITH LLVM-exception`) over stdio Debug Adapter Protocol, decoupled from the IDE process. Supports breakpoints (enabled, disabled, conditional), call stacks, threads, locals/variables, watch expressions, debug console REPL, and execution-line gutter tracking.
-- **Windows native diagnostics:** External [**WinDbg**](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/) command generation for `.dmp` crash dumps and symbol servers.
-- **Profiling & sanitizers:** [**wolfpld/tracy**](https://github.com/wolfpld/tracy) (`BSD-3-Clause`) capture workflow, optional [**Celtoys/Remotery**](https://github.com/Celtoys/Remotery) (`Apache-2.0`), and ASan/UBSan/TSan/MSan stack-trace report parsing.
+[![lldb-dap](https://img.shields.io/badge/lldb--dap-Apache--2.0_LLVM-5f3dc4?style=flat-square)](https://github.com/llvm/llvm-project/tree/main/lldb)
+[![Tracy](https://img.shields.io/badge/wolfpld%2Ftracy-BSD--3--Clause-d6336c?style=flat-square)](https://github.com/wolfpld/tracy)
+[![Remotery](https://img.shields.io/badge/Remotery-Apache--2.0-495057?style=flat-square)](https://github.com/Celtoys/Remotery)
+[![WinDbg](https://img.shields.io/badge/WinDbg-Windows_Bridge-1b212d?style=flat-square)](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/)
+- Native stdio **`lldb-dap`** client with gutter breakpoints (enabled, disabled, conditional), call stacks, threads, variables/watch, debug console REPL, crash dump analysis, and [**`Tracy`**](https://github.com/wolfpld/tracy) capture integration.
 
 ### 7. Testing, Fuzzing & Benchmarking
-- Target-aware test dashboard supporting **CTest**, [**GoogleTest**](https://github.com/google/googletest) (`BSD-3-Clause`), [**Catch2**](https://github.com/catchorg/Catch2) (`BSL-1.0`), and [**doctest**](https://github.com/doctest/doctest) (`MIT`).
-- Microbenchmarking via [**Google Benchmark**](https://github.com/google/benchmark) (`Apache-2.0`) JSON regression comparison.
-- Fuzzing integration for [**libFuzzer**](https://llvm.org/docs/LibFuzzer.html) (`Apache-2.0 WITH LLVM-exception`) and optional external [**AFL++**](https://github.com/AFLplusplus/AFLplusplus) (`AGPL-3.0-or-later`, Linux/WSL CLI only), borrowing corpus conventions from [**google/oss-fuzz**](https://github.com/google/oss-fuzz).
+[![GoogleTest](https://img.shields.io/badge/GoogleTest-BSD--3--Clause-1864ab?style=flat-square)](https://github.com/google/googletest)
+[![Catch2](https://img.shields.io/badge/Catch2-BSL--1.0-0b7285?style=flat-square)](https://github.com/catchorg/Catch2)
+[![doctest](https://img.shields.io/badge/doctest-MIT-2b8a3e?style=flat-square)](https://github.com/doctest/doctest)
+[![Google Benchmark](https://img.shields.io/badge/Benchmark-Apache--2.0-364fc7?style=flat-square)](https://github.com/google/benchmark)
+[![libFuzzer](https://img.shields.io/badge/libFuzzer-Apache--2.0_LLVM-862e9c?style=flat-square)](https://llvm.org/docs/LibFuzzer.html)
+[![AFL++](https://img.shields.io/badge/AFL%2B%2B-AGPL--3.0_CLI-c92a2a?style=flat-square)](https://github.com/AFLplusplus/AFLplusplus)
+- Integrated CTest explorer, GoogleTest/Catch2/doctest adapters, ASan/UBSan/TSan/MSan report parser, Google Benchmark regression tracking, and `libFuzzer`/`AFL++` workflows.
 
-### 8. Persistent Terminal & Process Orchestration
-- Native Apache-2.0 `SessionManager` decoupling process lifetimes from UI panels via **ConPTY** / redirected pipes (Windows) and POSIX PTY patterns.
-- Supports PowerShell, CMD, Git Bash, and WSL profiles, ANSI SGR color rendering, structured exit codes, and dedicated build/test/tool/shell channels.
+### 8. Persistent Terminal, AI Sidecar & Conflict Resolution
+[![ACP SDK](https://img.shields.io/badge/agent--client--protocol-Apache--2.0-c2255c?style=flat-square)](https://github.com/agentclientprotocol/rust-sdk)
+[![rmcp](https://img.shields.io/badge/rmcp_(MCP)-Apache--2.0-0b7285?style=flat-square)](https://github.com/modelcontextprotocol/rust-sdk)
+[![genai](https://img.shields.io/badge/rust--genai-MIT_%2F_Apache--2.0-f08c00?style=flat-square)](https://github.com/jeremychone/rust-genai)
+[![Ollama](https://img.shields.io/badge/Ollama-MIT-343a40?style=flat-square)](https://github.com/ollama/ollama)
+[![llama.cpp](https://img.shields.io/badge/llama.cpp-MIT-495057?style=flat-square)](https://github.com/ggml-org/llama.cpp)
+[![petgraph](https://img.shields.io/badge/petgraph-MIT_%2F_Apache--2.0-5f3dc4?style=flat-square)](https://github.com/petgraph/petgraph)
+[![resolvo](https://img.shields.io/badge/resolvo-BSD--3--Clause-862e9c?style=flat-square)](https://github.com/prefix-dev/resolvo)
+[![Extism](https://img.shields.io/badge/Extism-BSD--3--Clause_(opt)-0ca678?style=flat-square)](https://github.com/extism/extism)
+[![OpenTelemetry](https://img.shields.io/badge/tracing_%2B_OTel-Apache--2.0-1971c2?style=flat-square)](https://github.com/open-telemetry/opentelemetry-rust)
+- **ConPTY / VT/xterm Terminal:** persistent channels decoupled from UI tabs, alternate-screen TUI mode, ANSI 256/24-bit color, and shell profiles (PowerShell, CMD, Git Bash, WSL).
+- **Bubbly Left-Pane AI Chat Suite:** `zd-ai` (ACP v1 + `rmcp` + `genai`), pinned reasoning bubbles, minimized tool/command/write cards, run summary + **`Review`** diff button, auto-save on AI writes, lenient tool-loop safeguard ceiling, DPAPI API Key Vault with live model discovery, workspace-scoped chat history, and optional subscription CLI wrappers (`agy`, `qoder`, `copilot`).
+- **Conflict Resolution Engine:** `zd-resolve` combines **`petgraph`** cycle detection/DAG sorting with **`resolvo`** SAT solving and visual conflict graph rendering.
 
-### 9. AI Agent Sidecar & Local Inference
-- **Companion sidecar (`sidecar/zd-ai/`):** A Rust binary built directly on official permissive SDKs:
-  - [**`agentclientprotocol/rust-sdk`**](https://github.com/agentclientprotocol/rust-sdk) (`Apache-2.0`) for **agent ↔ IDE** lifecycle, tool-call updates, streaming chunks, and `session/request_permission` approval gates.
-  - [**`modelcontextprotocol/rust-sdk`** (`rmcp`)](https://github.com/modelcontextprotocol/rust-sdk) (`Apache-2.0`) exposing path-safe read-only workspace tools over MCP stdio.
-  - [**`jeremychone/rust-genai`**](https://github.com/jeremychone/rust-genai) (`MIT OR Apache-2.0`) providing unified multi-provider inference (Gemini, Anthropic, OpenAI, and local Ollama / OpenAI-compatible servers) with streaming and tool calling.
-- **Task-capability routing & isolation:** `ModelRouter` routes tasks to cloud or local models ([**ollama/ollama**](https://github.com/ollama/ollama), [**ggml-org/llama.cpp**](https://github.com/ggml-org/llama.cpp)) without storing raw API keys; agent sessions operate in isolated workspaces with human approval cards before file writes.
-
-### 10. Documentation & Knowledge Systems
-- Clean-room **Dash docset** reader for offline library docs without linking GPL Zeal.
-- External CLI integrations for [**doxygen/doxygen**](https://github.com/doxygen/doxygen) (`GPL-2.0`) and [**sphinx-doc/sphinx**](https://github.com/sphinx-doc/sphinx) (`BSD-2-Clause`).
+### 9. Documentation & Knowledge Systems
+[![Doxygen](https://img.shields.io/badge/doxygen-GPL--2.0_CLI-495057?style=flat-square)](https://github.com/doxygen/doxygen)
+[![Sphinx](https://img.shields.io/badge/sphinx-BSD--2--Clause-1864ab?style=flat-square)](https://github.com/sphinx-doc/sphinx)
+- Built-in **Searchable Docs Browser** (`F1`), **Side-by-Side Live Markdown & Redmine Textile Preview**, clean-room **Dash docset** reader, and external **Doxygen** / **Sphinx** CLI integrations.
 
 ---
 
 ## Upstream Attribution & License Compliance Matrix
+
+**Zero Deaths** itself is proprietary software — **All Rights Reserved © 2026 Abhishek Mitra (`indoctrinatedrecluse`)**. Written permission (`abmitra1999@gmail.com`) is required to modify, redistribute, or sell Zero Deaths. See [LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for complete terms and upstream acknowledgements.
 
 ### Permissive (Direct Dependency or Bundled Sidecar)
 
@@ -172,8 +248,9 @@ public:
 | [`agentclientprotocol/rust-sdk`](https://github.com/agentclientprotocol/rust-sdk) | Apache-2.0 | Embedded in `zd-ai` sidecar |
 | [`modelcontextprotocol/rust-sdk`](https://github.com/modelcontextprotocol/rust-sdk) | Apache-2.0 | Embedded in `zd-ai` sidecar |
 | [`jeremychone/rust-genai`](https://github.com/jeremychone/rust-genai) | MIT / Apache-2.0 | Embedded in `zd-ai` sidecar |
-| [`petgraph-rs/petgraph`](https://github.com/petgraph/petgraph) | MIT / Apache-2.0 | Embedded in `zd-resolve` sidecar |
+| [`petgraph/petgraph`](https://github.com/petgraph/petgraph) | MIT / Apache-2.0 | Embedded in `zd-resolve` sidecar |
 | [`prefix-dev/resolvo`](https://github.com/prefix-dev/resolvo) | BSD-3-Clause | Embedded in `zd-resolve` sidecar |
+| [`tokio-rs/tracing`](https://github.com/tokio-rs/tracing) & [`opentelemetry-rust`](https://github.com/open-telemetry/opentelemetry-rust) | MIT / Apache-2.0 | Sidecar instrumentation |
 | [`llvm/llvm-project`](https://github.com/llvm/llvm-project) (`clangd`, Clang Tools, `lldb-dap`, `libFuzzer`) | Apache-2.0 WITH LLVM-exception | External toolchain binaries |
 | [`ninja-build/ninja`](https://github.com/ninja-build/ninja) | Apache-2.0 | External build runner |
 | [`jj-vcs/jj`](https://github.com/jj-vcs/jj) | Apache-2.0 | Out-of-process VCS sidecar |
@@ -196,47 +273,20 @@ public:
 | [`doctest/doctest`](https://github.com/doctest/doctest) | MIT | Test runner adapter |
 | [`google/benchmark`](https://github.com/google/benchmark) | Apache-2.0 | Benchmark runner adapter |
 | [`sphinx-doc/sphinx`](https://github.com/sphinx-doc/sphinx) | BSD-2-Clause | External doc generator CLI |
+| [`extism/extism`](https://github.com/extism/extism) | BSD-3-Clause | Optional WASM plugin host seam |
 
-### Weak Copyleft / Linking Exception
-
-| Repository | License | Rule |
-| --- | --- | --- |
-| [`libgit2/libgit2`](https://github.com/libgit2/libgit2) | GPL-2.0 with Linking Exception | Safe to link unmodified; any modifications to `libgit2` must remain GPL-2.0. |
-| [`semgrep/semgrep`](https://github.com/semgrep/semgrep) | LGPL-2.1 (CE engine) | Invoke strictly as an optional external CLI process. |
-| [`freeCodeCamp/devdocs`](https://github.com/freeCodeCamp/devdocs) | MPL-2.0 | Architecture reference only. |
-
-### Strong Copyleft — External User-Invoked CLI Only (Never Link or Embed)
+### Weak Copyleft / External CLI / Reference-Only
 
 | Repository | License | Rule |
 | --- | --- | --- |
+| [`libgit2/libgit2`](https://github.com/libgit2/libgit2) | GPL-2.0 with Linking Exception | Safe to link unmodified; modifications remain GPL-2.0. |
+| [`semgrep/semgrep`](https://github.com/semgrep/semgrep) | LGPL-2.1 (CE) | Optional external CLI only. |
 | [`doxygen/doxygen`](https://github.com/doxygen/doxygen) | GPL-2.0 | External CLI only. |
 | [`ccache/ccache`](https://github.com/ccache/ccache) | GPL-3.0+ | External CLI only; prefer `sccache`. |
 | [`AFLplusplus/AFLplusplus`](https://github.com/AFLplusplus/AFLplusplus) | AGPL-3.0-or-later | External Linux/WSL CLI only. |
-| [`zealdocs/zeal`](https://github.com/zealdocs/zeal) | GPL-3.0 | Never linked or copied; Dash docsets read independently. |
-
-### Fair Source / Restricted — Inspiration Only
-
-| Repository | License | Rule |
-| --- | --- | --- |
-| [`gitbutlerapp/gitbutler`](https://github.com/gitbutlerapp/gitbutler) | FSL-1.1-MIT | UX/workflow inspiration only; no source code reuse. |
-
----
-
-## Excluded & Reference-Only Repositories
-
-| Repository | Status | Reason |
-| --- | --- | --- |
-| `ImGui-Terminal` (nested in Ned) | **Disabled (`ZD_ENABLE_TERMINAL=OFF`)** | BUSL-1.1 non-commercial restriction; replaced by native ConPTY/PTY `SessionManager`. |
-| `zee-editor/zee` | Reference only | Duplicates Ned's CoW rope + Tree-sitter. |
-| `zortax/zgui-editor` | Reference only | Competing Rust editor engine; snapshot/viewport concepts only. |
-| `luce-editor/luce` | Reference only | Study Lua 5.4 plugin composition; audit license before reusing any code. |
-| `gitbutlerapp/gitbutler` | UX reference only | FSL-1.1-MIT non-compete restriction. |
-| `gitbutlerapp/grit` | Watchlist | Emerging MIT Rust Git engine. |
-| `fabperso/wimux` | Watchlist | Windows ConPTY multiplexer reference. |
-| `stippi/code-assistant`, `rust-infra/tact`, `ZSeven-W/zode` | Reference only | Agent UX, compaction, and tool-surface patterns. |
-| `microsoft/terminal`, `wez/wezterm` | Reference only | ConPTY/input and multiplexer architecture. |
-| `huggingface/candle` | Optional / deferred | Ollama & `llama.cpp` already cover local inference cleanly. |
-| `ssraavi/diffy`, `DDAK/agentX` | Unverified / deferred | Confirm repo URL, license, and guarantees before any reuse. |
+| [`zealdocs/zeal`](https://github.com/zealdocs/zeal) | GPL-3.0 | Never linked or copied; Dash docsets read cleanly. |
+| [`gitbutlerapp/gitbutler`](https://github.com/gitbutlerapp/gitbutler) | FSL-1.1-MIT | UX/workflow inspiration only; no code reuse. |
+| `ImGui-Terminal` (nested in Ned) | BUSL-1.1 | **Disabled (`ZD_ENABLE_TERMINAL=OFF`)**; replaced by native ConPTY/PTY `SessionManager`. |
 
 ---
 
@@ -245,45 +295,53 @@ public:
 ```text
 ZeroDeaths/
 ├── src/
-│   ├── ai/             # ModelRouter, AiHttpClient, McpRouter, AcpSessionManager
+│   ├── ai/             # ModelRouter, AiHttpClient, McpRouter, AcpSessionManager, SecretVault, ChatHistoryStore
 │   ├── build/          # ProjectProvider backends (CMake+Ninja, Meson, Bazel, Buck2)
-│   ├── core/           # Shared interfaces & IdeWorkspaceState (.zerodeaths/state.json)
+│   ├── core/           # IdeWorkspaceState (.zerodeaths/state.json) & GlobalSessionState
+│   ├── cpp/            # C/C++ header/source switcher, outline, class generator, single-file runner
 │   ├── debug/          # DAP stdio client (lldb-dap)
-│   ├── diff/           # LCS line diff, 3-way merge, diffmantic/difftastic runners
+│   ├── diff/           # LCS diff, Split/Inline Canvas engine, 3-way merge, diffmantic/difftastic
+│   ├── docs/           # Markdown & Redmine Textile live preview parser
+│   ├── events/         # Pulse EventHub (causal grouping, dismiss/clear, JSONL journal)
 │   ├── ext/            # PluginRegistry & optional Lua 5.4 host seam
-│   ├── extras/         # Clean-room Dash docset reader, Doxygen/Sphinx/WinDbg/fuzz/Semgrep helpers
+│   ├── extensions/     # Foundry ExtensionManager & built-in IDE studio/utility extensions
+│   ├── extras/         # Dash docset reader, Doxygen/Sphinx/WinDbg/fuzz/Semgrep helpers
 │   ├── intel/          # ast-grep client & SCIP symbol graph model
+│   ├── licensing/      # Licensor client, CNG SHA-256 HWID, DPAPI Registry store, tier gating
 │   ├── lsp/            # Toolchain discovery, .clangd sync, clang-format/clang-tidy helpers
 │   ├── preservation/   # Atomic saves & append-only WAL snapshot history
-│   ├── process/        # Persistent ConPTY/pipe SessionManager & ANSI SGR parser
+│   ├── process/        # Persistent ConPTY/pipe SessionManager, ANSI & VT/xterm TUI screen
 │   ├── quality/        # Sanitizer, CTest, GTest, GBench, and Tracy helpers
-│   ├── ui/             # Frameless skull-and-bones IdeShell, icons, theme, welcome & panels
+│   ├── resolver/       # OperationCoordinator bounded resource leases
+│   ├── search/         # Workspace regex/multiline search & atomic replace
+│   ├── toolchains/     # Capability-based compiler/SDK/runtime inventory
+│   ├── ui/             # Frameless skull-and-bones IdeShell, icons, theme, diff canvas & live preview
+│   ├── updater/        # GitHub Releases auto-updater with live download progress
 │   ├── vcs/            # Colocated Jujutsu (jj) + Git workspace manager
-│   └── main.cpp        # Host entrypoint, Ned embedding, gutter callbacks & command registration
+│   └── main.cpp        # Host entrypoint, Ned embedding, restore & exit safety hooks
+├── extensions/         # Built-in extension manifests (manifest.json)
+├── plugins/            # Sample Lua 5.4 & WebAssembly plugins
 ├── sidecar/
 │   ├── zd-ai/          # Rust AI sidecar (agent-client-protocol, rmcp, genai)
 │   └── zd-resolve/     # Rust conflict resolution sidecar (petgraph, resolvo)
-├── cmake/              # Zero-patch Ned branding & CPack packaging rules
-├── resources/          # Skull icon set (.ico/.png/.svg) & Windows VERSIONINFO template
-├── scripts/            # Build, packaging & live verification scripts
-├── tests/              # CTest suites for zerodeaths_core
+├── installer/          # Standalone self-extracting Win32 GUI installer (ZDSETUP1)
+├── cmake/              # Zero-patch Ned branding & flat-layout packaging rules
+├── resources/          # Zero Deaths skull icon set & Windows VERSIONINFO template
+├── scripts/            # build.ps1, build.sh, pack-installer.ps1, install.ps1 & verification scripts
+├── tests/              # CTest unit suites
 ├── third_party/ned/    # Pinned upstream Ned submodule (kept unmodified)
-├── .github/workflows/  # CI build/test & manual-only release packaging workflows
-├── README.md           # Overview, stack, and architecture
-└── ROADMAP.md          # Phase status, version pins, shortcuts, and upcoming work
+├── .github/workflows/  # CI build/test & tag-push release packaging workflows
+├── README.md           # Evergreen overview, Getting Started, stack & architecture
+├── ROADMAP.md          # Phase status, version pins, shortcuts & upcoming work
+└── CHANGELOG.md        # Release changelog
 ```
 
 ---
 
-## Quickstart
+<div align="center">
 
-```powershell
-# Clone submodules and build the optional AI sidecar
-git submodule update --init --recursive --depth 1
-cargo build --manifest-path sidecar/zd-ai/Cargo.toml
+Authored by **Abhishek Mitra** ([`@indoctrinatedrecluse`](https://github.com/indoctrinatedrecluse)) • [Portfolio](https://portfolio-flutter-78bcf.web.app/) • `abmitra1999@gmail.com`
 
-# Build, test, and run Zero Deaths (Windows x64)
-.\scripts\build.ps1 -Test -Run
-```
+See [ROADMAP.md](ROADMAP.md) for milestone status, verification commands, shortcuts, and upcoming features.
 
-See [ROADMAP.md](ROADMAP.md) for verification scripts, shortcuts, platform notes, packaging commands, and development status.
+</div>

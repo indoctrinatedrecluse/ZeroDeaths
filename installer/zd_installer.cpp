@@ -50,7 +50,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kAppVersion = L"0.1.0";
+constexpr const wchar_t* kAppVersion = L"0.2.0";
 constexpr const wchar_t* kInstallRegKey = L"Software\\ZeroDeaths";
 constexpr const wchar_t* kUninstallRegKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroDeaths";
 constexpr const char kSfxMagic[8] = {'Z', 'D', 'S', 'E', 'T', 'U', 'P', '1'};
@@ -71,6 +71,7 @@ HWND gChkDesktop = nullptr;
 HWND gChkStartMenu = nullptr;
 HWND gChkTaskbar = nullptr;
 HWND gChkLaunch = nullptr;
+HWND gChkContextMenu = nullptr;
 HWND gStatusLabel = nullptr;
 HWND gProgress = nullptr;
 HWND gInstallBtn = nullptr;
@@ -87,6 +88,33 @@ struct SfxInfo {
     std::uint64_t payloadSize = 0;
 };
 
+/// Returns the PE Security (Authenticode) table file offset if signed, else fileSize.
+std::uint64_t findSfxEndOffset(std::ifstream& in, std::uint64_t fileSize) {
+    if (fileSize < 0x100) return fileSize;
+    in.seekg(0x3C, std::ios::beg);
+    std::uint32_t peOff = 0;
+    in.read(reinterpret_cast<char*>(&peOff), 4);
+    if (!in || peOff + 24 + 144 > fileSize) return fileSize;
+
+    // Optional Header Magic at peOff + 24: 0x020B = PE32+, 0x010B = PE32
+    in.seekg(static_cast<std::streamoff>(peOff + 24), std::ios::beg);
+    std::uint16_t magic = 0;
+    in.read(reinterpret_cast<char*>(&magic), 2);
+    const std::uint64_t secDirOff = (magic == 0x020B) ? (peOff + 24 + 144) : (peOff + 24 + 128);
+    if (secDirOff + 8 > fileSize) return fileSize;
+
+    in.seekg(static_cast<std::streamoff>(secDirOff), std::ios::beg);
+    std::uint32_t certFileOff = 0;
+    std::uint32_t certSize = 0;
+    in.read(reinterpret_cast<char*>(&certFileOff), 4);
+    in.read(reinterpret_cast<char*>(&certSize), 4);
+    if (in && certFileOff > kSfxFooterSize && certSize > 0 &&
+        static_cast<std::uint64_t>(certFileOff) + certSize <= fileSize) {
+        return static_cast<std::uint64_t>(certFileOff);
+    }
+    return fileSize;
+}
+
 SfxInfo probeSfxFooter(const fs::path& exePath) {
     SfxInfo info;
     std::ifstream in(exePath, std::ios::binary | std::ios::ate);
@@ -94,21 +122,33 @@ SfxInfo probeSfxFooter(const fs::path& exePath) {
     const auto fileSize = static_cast<std::uint64_t>(in.tellg());
     if (fileSize <= kSfxFooterSize) return info;
 
-    in.seekg(static_cast<std::streamoff>(fileSize - kSfxFooterSize), std::ios::beg);
-    std::uint64_t offset = 0;
-    std::uint64_t size = 0;
-    char magic[8]{};
-    in.read(reinterpret_cast<char*>(&offset), 8);
-    in.read(reinterpret_cast<char*>(&size), 8);
-    in.read(magic, 8);
-    if (!in) return info;
-    if (std::memcmp(magic, kSfxMagic, 8) != 0) return info;
-    if (offset == 0 || size == 0) return info;
-    if (offset + size + kSfxFooterSize != fileSize) return info;
+    auto tryAt = [&](std::uint64_t endOff) -> bool {
+        if (endOff <= kSfxFooterSize || endOff > fileSize) return false;
+        in.seekg(static_cast<std::streamoff>(endOff - kSfxFooterSize), std::ios::beg);
+        std::uint64_t offset = 0;
+        std::uint64_t size = 0;
+        char magic[8]{};
+        in.read(reinterpret_cast<char*>(&offset), 8);
+        in.read(reinterpret_cast<char*>(&size), 8);
+        in.read(magic, 8);
+        if (!in) return false;
+        if (std::memcmp(magic, kSfxMagic, 8) != 0) return false;
+        if (offset == 0 || size == 0) return false;
+        if (offset + size + kSfxFooterSize != endOff) return false;
+        info.found = true;
+        info.payloadOffset = offset;
+        info.payloadSize = size;
+        return true;
+    };
 
-    info.found = true;
-    info.payloadOffset = offset;
-    info.payloadSize = size;
+    if (tryAt(fileSize)) return info;
+    const std::uint64_t peEnd = findSfxEndOffset(in, fileSize);
+    if (peEnd != fileSize) {
+        // signtool may 8-byte-align before appending PKCS#7 certificate table
+        for (std::uint64_t pad = 0; pad <= 16; ++pad) {
+            if (peEnd > pad && tryAt(peEnd - pad)) return info;
+        }
+    }
     return info;
 }
 
@@ -283,6 +323,10 @@ void performUninstall() {
                         L"Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Zero Deaths.lnk";
     fs::remove(tb, ec);
 
+    // Remove optional Explorer context-menu entries (HKCU — zero admin needed)
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\ZeroDeaths");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\ZeroDeaths");
+
     // Remove Uninstall entry ONLY — intentionally preserve License & Secrets keys!
     RegDeleteKeyW(HKEY_CURRENT_USER, kUninstallRegKey);
     HKEY h = nullptr;
@@ -311,7 +355,8 @@ void performUninstall() {
     }
 }
 
-bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, bool pinTaskbar, bool launchAfter) {
+bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, bool pinTaskbar, bool launchAfter,
+                    bool addContextMenu = false) {
     const fs::path selfExe = currentExePath();
     const fs::path srcDir = selfExe.parent_path();
     std::error_code ec;
@@ -411,6 +456,16 @@ bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, b
                             L"Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\Zero Deaths.lnk";
         createShortcut(tb, appExe, destDir, L"Zero Deaths C/C++ IDE");
     }
+    if (addContextMenu) {
+        const std::wstring dirKey = L"Software\\Classes\\Directory\\shell\\ZeroDeaths";
+        const std::wstring fileKey = L"Software\\Classes\\*\\shell\\ZeroDeaths";
+        writeRegString(HKEY_CURRENT_USER, dirKey.c_str(), L"", L"Open with Zero Deaths");
+        writeRegString(HKEY_CURRENT_USER, dirKey.c_str(), L"Icon", appExe.wstring());
+        writeRegString(HKEY_CURRENT_USER, (dirKey + L"\\command").c_str(), L"", L"\"" + appExe.wstring() + L"\" \"%V\"");
+        writeRegString(HKEY_CURRENT_USER, fileKey.c_str(), L"", L"Open with Zero Deaths");
+        writeRegString(HKEY_CURRENT_USER, fileKey.c_str(), L"Icon", appExe.wstring());
+        writeRegString(HKEY_CURRENT_USER, (fileKey + L"\\command").c_str(), L"", L"\"" + appExe.wstring() + L"\" \"%1\"");
+    }
 
     setStatus(L"Installation complete!", 100);
 
@@ -437,7 +492,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, VARIABLE_PITCH, L"Segoe UI");
 
-        HWND hTitle = CreateWindowW(L"STATIC", L"ZERO DEATHS  —  SETUP v0.1.0",
+        HWND hTitle = CreateWindowW(L"STATIC", L"ZERO DEATHS  —  SETUP v0.2.0",
                                     WS_VISIBLE | WS_CHILD, 24, 18, 490, 34, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(hTitle, WM_SETFONT, reinterpret_cast<WPARAM>(gTitleFont), TRUE);
 
@@ -465,31 +520,36 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(gChkStartMenu, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(gChkStartMenu, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
 
-        gChkTaskbar = CreateWindowW(L"BUTTON", L"Pin to Taskbar (unchecked by default)",
-                                    WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 24, 180, 320, 22, hwnd, nullptr, nullptr, nullptr);
+        gChkTaskbar = CreateWindowW(L"BUTTON", L"Pin to Taskbar (best-effort; Win11 may require manual pin)",
+                                    WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 24, 180, 440, 22, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(gChkTaskbar, BM_SETCHECK, BST_UNCHECKED, 0);
         SendMessageW(gChkTaskbar, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
 
+        gChkContextMenu = CreateWindowW(L"BUTTON", L"Add \"Open with Zero Deaths\" to Explorer context menu",
+                                        WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 24, 206, 440, 22, hwnd, nullptr, nullptr, nullptr);
+        SendMessageW(gChkContextMenu, BM_SETCHECK, BST_UNCHECKED, 0);
+        SendMessageW(gChkContextMenu, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
+
         gChkLaunch = CreateWindowW(L"BUTTON", L"Launch Zero Deaths after installation",
-                                   WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 24, 206, 320, 22, hwnd, nullptr, nullptr, nullptr);
+                                   WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 24, 232, 340, 22, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(gChkLaunch, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(gChkLaunch, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
 
         gProgress = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_VISIBLE | WS_CHILD,
-                                    24, 244, 490, 16, hwnd, nullptr, nullptr, nullptr);
+                                    24, 270, 490, 16, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(gProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
         gStatusLabel = CreateWindowW(L"STATIC", L"Ready to install. License keys survive reinstalls/updates.",
-                                     WS_VISIBLE | WS_CHILD, 24, 268, 490, 22, hwnd, nullptr, nullptr, nullptr);
+                                     WS_VISIBLE | WS_CHILD, 24, 294, 490, 22, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(gStatusLabel, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
 
         gInstallBtn = CreateWindowW(L"BUTTON", gUpdateMode ? L"Update Now" : L"Install Zero Deaths",
-                                    WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON, 324, 300, 190, 34,
+                                    WS_VISIBLE | WS_CHILD | BS_DEFPUSHBUTTON, 324, 326, 190, 34,
                                     hwnd, reinterpret_cast<HMENU>(102), nullptr, nullptr);
         SendMessageW(gInstallBtn, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
 
         HWND hCancel = CreateWindowW(L"BUTTON", L"Cancel",
-                                     WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON, 220, 300, 92, 34,
+                                     WS_VISIBLE | WS_CHILD | BS_PUSHBUTTON, 220, 326, 92, 34,
                                      hwnd, reinterpret_cast<HMENU>(103), nullptr, nullptr);
         SendMessageW(hCancel, WM_SETFONT, reinterpret_cast<WPARAM>(gBodyFont), TRUE);
         return 0;
@@ -534,9 +594,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const bool desk = (SendMessageW(gChkDesktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
             const bool sm   = (SendMessageW(gChkStartMenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
             const bool tb   = (SendMessageW(gChkTaskbar, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            const bool ctx  = (SendMessageW(gChkContextMenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
             const bool laun = (SendMessageW(gChkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED);
             EnableWindow(gInstallBtn, FALSE);
-            performInstall(dirBuf, desk, sm, tb, laun);
+            performInstall(dirBuf, desk, sm, tb, laun, ctx);
             DestroyWindow(hwnd);
         } else if (id == 103) {
             DestroyWindow(hwnd);
@@ -594,10 +655,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.hbrBackground = CreateSolidBrush(kBgAbyss);
     RegisterClassW(&wc);
 
-    const int w = 552, h = 390;
+    const int w = 552, h = 420;
     const int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     const int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Zero Deaths Setup v0.1.0",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Zero Deaths Setup v0.2.0",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 sx, sy, w, h, nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nCmdShow);

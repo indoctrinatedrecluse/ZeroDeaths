@@ -56,6 +56,17 @@ const char* sessionStateLabel(zd::process::SessionState s) {
     return "unknown";
 }
 
+std::filesystem::path currentExeDir() {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        return std::filesystem::path(buf).parent_path();
+    }
+#endif
+    return std::filesystem::current_path();
+}
+
 std::string readFileText(const std::filesystem::path& p) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return {};
@@ -363,7 +374,10 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     }
     loadState();
     pulse_.loadJournal(root / ".zerodeaths" / "events.jsonl");
-    extManager_.scanExtensionsDir(root / "extensions");
+    extManager_.scanExtensionsDir(currentExeDir() / "extensions");
+    if (root / "extensions" != currentExeDir() / "extensions") {
+        extManager_.scanExtensionsDir(root / "extensions");
+    }
     extManager_.scanExtensionsDir(root / ".zerodeaths" / "extensions");
     snippetManager_.registerWithIde(extManager_, &pulse_);
     snippetManager_.loadFromFile(root / ".zerodeaths" / "snippets.json", &pulse_);
@@ -421,12 +435,20 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     depMatrix_.registerWithIde(extManager_, &pulse_);
     logViewer_.registerWithIde(extManager_, &pulse_);
     workspaceHud_.registerWithIde(extManager_, &pulse_);
-    discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
+    discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(currentExeDir() / "plugins");
+    if (root / "plugins" != currentExeDir() / "plugins") {
+        auto wsWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
+        discoveredWasmPlugins_.insert(discoveredWasmPlugins_.end(), wsWasm.begin(), wsWasm.end());
+    }
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
         discoveredWasmPlugins_.insert(discoveredWasmPlugins_.end(), extraWasm.begin(), extraWasm.end());
     }
-    discoveredLuaPlugins_ = zd::ext::LuaPluginHost::discoverScripts(root / "plugins");
+    discoveredLuaPlugins_ = zd::ext::LuaPluginHost::discoverScripts(currentExeDir() / "plugins");
+    if (root / "plugins" != currentExeDir() / "plugins") {
+        auto wsLua = zd::ext::LuaPluginHost::discoverScripts(root / "plugins");
+        discoveredLuaPlugins_.insert(discoveredLuaPlugins_.end(), wsLua.begin(), wsLua.end());
+    }
     {
         auto extraLua = zd::ext::LuaPluginHost::discoverScripts(root / ".zerodeaths" / "plugins");
         discoveredLuaPlugins_.insert(discoveredLuaPlugins_.end(), extraLua.begin(), extraLua.end());
@@ -483,7 +505,21 @@ void IdeShell::saveState() const {
         st.watchExpressions = watchExpressions_;
     }
     st.modelRouterJson = aiRouter_.toJson();
+    if (auto* api = const_cast<Workbench&>(workbench_).activeApi(); api && api->hasPath()) {
+        st.lastActiveFile = api->path();
+        int r = 0, c = 0;
+        api->getCaret(r, c);
+        st.lastCaretRow = r;
+        st.lastCaretCol = c;
+    }
+    st.openFiles.clear();
+    for (const auto& [tp, _buf] : openTabSnapshot_) {
+        if (!tp.empty()) st.openFiles.push_back(tp);
+    }
+    st.livePreviewOpen = showLivePreview_;
+    st.livePreviewFile = livePreviewFile_.string();
     zd::core::IdeWorkspaceState::saveToFile(workspaceRoot_ / ".zerodeaths" / "state.json", st);
+    zd::core::GlobalSessionState::recordWorkspace(workspaceRoot_);
     pulse_.saveJournal(workspaceRoot_ / ".zerodeaths" / "events.jsonl");
 }
 
@@ -526,6 +562,21 @@ void IdeShell::loadState() {
     debugStopOnEntry_ = st.debugStopOnEntry;
     formatOnSave_ = st.formatOnSave;
     showToasts_ = st.showToasts;
+    // Restore open workspace files, active caret, and live preview pane
+    std::error_code restoreEc;
+    for (const auto& fp : st.openFiles) {
+        if (!fp.empty() && std::filesystem::is_regular_file(fp, restoreEc)) {
+            openFileAtLocation(fp, 1, 1);
+        }
+    }
+    if (!st.lastActiveFile.empty() && std::filesystem::is_regular_file(st.lastActiveFile, restoreEc)) {
+        openFileAtLocation(st.lastActiveFile, st.lastCaretRow + 1, st.lastCaretCol + 1);
+        welcome_.visible = false;
+    }
+    if (st.livePreviewOpen && !st.livePreviewFile.empty() &&
+        std::filesystem::is_regular_file(st.livePreviewFile, restoreEc)) {
+        openLiveDocPreview(st.livePreviewFile);
+    }
     std::strncpy(aiModelOverrideBuf_, st.aiModelOverride.c_str(), sizeof(aiModelOverrideBuf_) - 1);
     aiModelOverrideBuf_[sizeof(aiModelOverrideBuf_) - 1] = '\0';
     breakpoints_ = st.breakpoints;
@@ -1938,17 +1989,99 @@ void IdeShell::openCommitDiff(const std::string& commitId) {
     openBottomTab(BottomTab::Diff);
 }
 
+namespace {
+
+struct RunnableFormatSpec {
+    std::string label;
+    std::string executable;
+    std::vector<std::string> argsPrefix;
+};
+
+std::optional<RunnableFormatSpec> detectRunnableScript(const std::filesystem::path& p) {
+    std::string ext = p.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    auto findExe = [](std::initializer_list<const char*> names) -> std::string {
+        for (const char* n : names) {
+            if (auto found = zd::lsp::findExecutable(n)) return found->string();
+        }
+        return {};
+    };
+    if (ext == ".py") {
+        if (auto e = findExe({"python", "python3", "py"}); !e.empty()) return RunnableFormatSpec{"Python", e, {}};
+    } else if (ext == ".js" || ext == ".mjs" || ext == ".cjs") {
+        if (auto e = findExe({"node"}); !e.empty()) return RunnableFormatSpec{"Node.js", e, {}};
+    } else if (ext == ".ts" || ext == ".tsx") {
+        if (auto e = findExe({"tsx", "ts-node", "bun"}); !e.empty()) return RunnableFormatSpec{"TypeScript", e, {}};
+    } else if (ext == ".rs") {
+        if (auto e = findExe({"rustc"}); !e.empty()) return RunnableFormatSpec{"Rust (cargo/rustc)", "cmd.exe", {"/c"}};
+    } else if (ext == ".go") {
+        if (auto e = findExe({"go"}); !e.empty()) return RunnableFormatSpec{"Go", e, {"run"}};
+    } else if (ext == ".zig") {
+        if (auto e = findExe({"zig"}); !e.empty()) return RunnableFormatSpec{"Zig", e, {"run"}};
+    } else if (ext == ".nim") {
+        if (auto e = findExe({"nim"}); !e.empty()) return RunnableFormatSpec{"Nim", e, {"c", "-r"}};
+    } else if (ext == ".lua") {
+        if (auto e = findExe({"lua", "lua54", "luajit"}); !e.empty()) return RunnableFormatSpec{"Lua", e, {}};
+    } else if (ext == ".rb") {
+        if (auto e = findExe({"ruby"}); !e.empty()) return RunnableFormatSpec{"Ruby", e, {}};
+    } else if (ext == ".php") {
+        if (auto e = findExe({"php"}); !e.empty()) return RunnableFormatSpec{"PHP", e, {}};
+    } else if (ext == ".dart") {
+        if (auto e = findExe({"dart"}); !e.empty()) return RunnableFormatSpec{"Dart", e, {"run"}};
+    } else if (ext == ".jl") {
+        if (auto e = findExe({"julia"}); !e.empty()) return RunnableFormatSpec{"Julia", e, {}};
+    } else if (ext == ".pl") {
+        if (auto e = findExe({"perl"}); !e.empty()) return RunnableFormatSpec{"Perl", e, {}};
+    } else if (ext == ".ex" || ext == ".exs") {
+        if (auto e = findExe({"elixir"}); !e.empty()) return RunnableFormatSpec{"Elixir", e, {}};
+    } else if (ext == ".ps1") {
+        if (auto e = findExe({"pwsh", "powershell"}); !e.empty()) {
+            return RunnableFormatSpec{"PowerShell", e, {"-NoProfile", "-ExecutionPolicy", "Bypass", "-File"}};
+        }
+    } else if (ext == ".sh") {
+        if (auto e = findExe({"bash", "sh"}); !e.empty()) return RunnableFormatSpec{"Shell", e, {}};
+    } else if (ext == ".bat" || ext == ".cmd") {
+        return RunnableFormatSpec{"Batch", "cmd.exe", {"/c"}};
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 void IdeShell::renderFileContextMenu(const std::filesystem::path& fullPath) {
     if (fullPath.empty()) return;
     const bool isCpp = zd::cpp::CppTools::isCppSource(fullPath);
     const bool isHdr = zd::cpp::CppTools::isCppHeader(fullPath);
+    const auto scriptSpec = isCpp ? std::nullopt : detectRunnableScript(fullPath);
+    const auto previewKind = zd::docs::detectDocPreviewKind(fullPath);
 
     if (ImGui::MenuItem("Open")) {
         openFileAtLocation(fullPath, 1, 1);
     }
+
+    // Format-gated Live Side-by-Side Preview (ONLY for Markdown or Redmine Textile!)
+    if (previewKind == zd::docs::DocPreviewKind::Markdown) {
+        const bool sameOpen = showLivePreview_ && livePreviewFile_ == fullPath;
+        ImGui::Separator();
+        if (ImGui::MenuItem(sameOpen ? "Close Live Markdown Preview" : "Live Markdown Preview (Side-by-Side)")) {
+            if (sameOpen) closeLiveDocPreview();
+            else openLiveDocPreview(fullPath);
+        }
+    } else if (previewKind == zd::docs::DocPreviewKind::Textile) {
+        const bool sameOpen = showLivePreview_ && livePreviewFile_ == fullPath;
+        ImGui::Separator();
+        if (ImGui::MenuItem(sameOpen ? "Close Live Textile Preview" : "Live Textile Preview (Side-by-Side)")) {
+            if (sameOpen) closeLiveDocPreview();
+            else openLiveDocPreview(fullPath);
+        }
+    }
+
+    // Format-gated Run / Debug options (ONLY for C/C++ or supported runnable formats!)
     if (isCpp || isHdr) {
         ImGui::Separator();
-        if (isCpp && ImGui::MenuItem("Run File Individually")) {
+        if (isCpp && ImGui::MenuItem("Run File Individually (C/C++)")) {
             runSingleFile(fullPath, false);
         }
         if (isCpp && ImGui::MenuItem("Run File w/ ASan + UBSan")) {
@@ -1965,6 +2098,11 @@ void IdeShell::renderFileContextMenu(const std::filesystem::path& fullPath) {
         }
         if (isCpp && ImGui::MenuItem("View Preprocessed (-E)")) {
             previewCppTransform(fullPath, false);
+        }
+    } else if (scriptSpec.has_value()) {
+        ImGui::Separator();
+        if (ImGui::MenuItem(("Run File Individually (" + scriptSpec->label + ")").c_str())) {
+            runSupportedScriptFile(fullPath);
         }
     }
     ImGui::Separator();
@@ -2134,8 +2272,108 @@ void IdeShell::render() {
         cbs.onOpenToolchain = [&]() { activeSidebar_ = SidebarView::Toolchain; sidebarOpen_ = true; };
         cbs.onDismiss = [&]() {};
         welcome_.renderInRect(centerRect_.x, centerRect_.y, centerRect_.w, centerRect_.h, cbs);
+    } else {
+        if (showLivePreview_) {
+            renderLivePreviewPane();
+        }
+        // Rich context-aware Right-Click Menu anywhere inside the active Editor canvas
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+            const ImVec2 mp = ImGui::GetMousePos();
+            const ShellRect er = editorRect();
+            if (mp.x >= er.x && mp.x <= er.x + er.w && mp.y >= er.y && mp.y <= er.y + er.h) {
+                ImGui::OpenPopup("##zd_editor_ctx");
+            }
+        }
+        if (ImGui::BeginPopup("##zd_editor_ctx")) {
+            auto* api = workbench_.activeApi();
+            if (api && api->hasPath()) {
+                const std::filesystem::path activePath = api->path();
+                auto sendCtrlKey = [](ImGuiKey key, bool shift = false) {
+#ifdef _WIN32
+                    SHORT vk = 0;
+                    switch (key) {
+                    case ImGuiKey_Z: vk = 'Z'; break;
+                    case ImGuiKey_Y: vk = 'Y'; break;
+                    case ImGuiKey_X: vk = 'X'; break;
+                    case ImGuiKey_C: vk = 'C'; break;
+                    case ImGuiKey_V: vk = 'V'; break;
+                    case ImGuiKey_A: vk = 'A'; break;
+                    case ImGuiKey_F12: vk = VK_F12; break;
+                    case ImGuiKey_F2: vk = VK_F2; break;
+                    case ImGuiKey_Period: vk = VK_OEM_PERIOD; break;
+                    default: break;
+                    }
+                    if (vk == 0) return;
+                    const bool useCtrl = (key != ImGuiKey_F12 && key != ImGuiKey_F2);
+                    if (useCtrl) keybd_event(VK_CONTROL, 0, 0, 0);
+                    if (shift) keybd_event(VK_SHIFT, 0, 0, 0);
+                    keybd_event(static_cast<BYTE>(vk), 0, 0, 0);
+                    keybd_event(static_cast<BYTE>(vk), 0, KEYEVENTF_KEYUP, 0);
+                    if (shift) keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, 0);
+                    if (useCtrl) keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0);
+#else
+                    (void)key; (void)shift;
+#endif
+                };
+                if (ImGui::MenuItem("Save File (Ctrl+S)")) {
+                    if (formatOnSave_) triggerFormatActiveFile();
+                    else api->save();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Undo (Ctrl+Z)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_Z); }
+                if (ImGui::MenuItem("Redo (Ctrl+Y)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_Y); }
+                if (ImGui::MenuItem("Cut (Ctrl+X)"))  { api->requestFocus(); sendCtrlKey(ImGuiKey_X); }
+                if (ImGui::MenuItem("Copy (Ctrl+C)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_C); }
+                if (ImGui::MenuItem("Paste (Ctrl+V)")){ api->requestFocus(); sendCtrlKey(ImGuiKey_V); }
+                if (ImGui::MenuItem("Select All (Ctrl+A)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_A); }
+                if (zd::cpp::CppTools::isCppSource(activePath) || zd::cpp::CppTools::isCppHeader(activePath)) {
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Go to Definition (F12)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F12); }
+                    if (ImGui::MenuItem("Find References (Shift+F12)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F12, true); }
+                    if (ImGui::MenuItem("Rename Symbol (F2)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_F2); }
+                    if (ImGui::MenuItem("Quick Fix / Code Action (Ctrl+.)")) { api->requestFocus(); sendCtrlKey(ImGuiKey_Period); }
+                    if (ImGui::MenuItem("Toggle Breakpoint at Caret (F9)")) {
+                        toggleBreakpointAtCaret();
+                    }
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Bookmark Current Line")) {
+                    int r = 0, c = 0;
+                    api->getCaret(r, c);
+                    bookmarkManager_.toggle(activePath.string(), r + 1, activePath.filename().string(), opCoordinator_, pulse_);
+                    pushToast("Toggled bookmark at line " + std::to_string(r + 1), ToastKind::Info);
+                }
+                if (ImGui::MenuItem("Open in Hex Viewer")) {
+                    openHexFile(activePath, 0);
+                }
+                ImGui::Separator();
+                renderFileContextMenu(activePath);
+            } else {
+                if (ImGui::MenuItem("Open Folder...")) {
+                    if (workbench_.fileExplorer) workbench_.fileExplorer->openFolderDialog();
+                }
+                if (ImGui::MenuItem("Command Palette (Ctrl+Shift+P)")) {
+                    openCommandPalette(">");
+                }
+                if (ImGui::MenuItem("Open Terminal Here")) {
+                    launchNewShell();
+                }
+            }
+            ImGui::EndPopup();
+        }
     }
 
+    // Complete deferred exit after save-all ran inside Ned's workbench
+    if (exitAfterSaveAll_) {
+        if (--exitAfterSaveAllFrames_ <= 0) {
+            exitAfterSaveAll_ = false;
+            saveState();
+            forceExitApproved_ = true;
+        }
+    }
+
+    renderUnsavedChangesModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(ImVec2(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -2252,7 +2490,7 @@ void IdeShell::renderTitleBar() {
         const ImVec2 ts = ImGui::CalcTextSize(title);
         ImGui::SetCursorPos(ImVec2(x, (h - ts.y) * 0.5f));
         ImGui::TextColored(palette::ivoryVec(), "%s", title);
-        const char* ver = "v0.1";
+        const char* ver = "v0.2";
         const ImVec2 vs = ImGui::CalcTextSize(ver);
         const float badgeW = std::max(vs.y + 4.0f, vs.x + 12.0f);
         x += ts.x + 12.0f;
@@ -2340,9 +2578,11 @@ void IdeShell::renderTitleBar() {
             }
             ImGui::Separator();
             if (ImGui::MenuItem("Exit")) {
+                if (!requestExitWithSafetyPrompt()) {
 #ifdef _WIN32
-                windowsClose();
+                    windowsClose();
 #endif
+                }
             }
             ImGui::EndPopup();
         }
@@ -2413,17 +2653,17 @@ void IdeShell::renderTitleBar() {
         }
 
         // Quick action toolbar icons + compact target picker pill (responsive clamp for 1280px & smaller)
-        const float capBtnW = 44.0f;
-        const float rightControlsStart = winW - (capBtnW * 3.0f) - 120.0f;
+        const float capBtnW = 46.0f;
+        const float rightControlsStart = winW - (capBtnW * 3.0f) - 138.0f;
         const auto titleExes = executableTargets();
-        const float pillW = titleExes.empty() ? 0.0f : std::clamp(winW - 860.0f, 108.0f, 156.0f);
-        float tx = std::max(x + 16.0f, (winW - (180.0f + pillW)) * 0.5f);
-        if (tx + 170.0f + pillW < rightControlsStart) {
+        const float pillW = titleExes.empty() ? 0.0f : std::clamp(winW - 860.0f, 114.0f, 168.0f);
+        float tx = std::max(x + 16.0f, (winW - (206.0f + pillW)) * 0.5f);
+        if (tx + 196.0f + pillW < rightControlsStart) {
             if (!titleExes.empty()) {
                 const int curExe = std::clamp(activeExecutableTargetIndex(), 0, static_cast<int>(titleExes.size()) - 1);
                 ImGui::SetCursorPos(ImVec2(tx, 6.0f));
                 ImGui::SetNextItemWidth(pillW - 8.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7.0f, 4.0f));
                 if (ImGui::BeginCombo("##zd_tb_target", titleExes[curExe].name.c_str())) {
                     const auto all = cmake_.targets();
                     for (const auto& exe : titleExes) {
@@ -2447,35 +2687,35 @@ void IdeShell::renderTitleBar() {
             }
 
             auto tbIcon = [&](const char* id, const char* tip, auto drawFn) {
-                ImGui::SetCursorPos(ImVec2(tx, 5.0f));
-                const bool clicked = ImGui::InvisibleButton(id, ImVec2(28.0f, h - 10.0f));
+                ImGui::SetCursorPos(ImVec2(tx, 4.0f));
+                const bool clicked = ImGui::InvisibleButton(id, ImVec2(34.0f, h - 8.0f));
                 const ImVec2 a = ImGui::GetItemRectMin();
                 const ImVec2 b = ImGui::GetItemRectMax();
                 markClient(a, b);
                 const bool hov = ImGui::IsItemHovered();
                 if (hov) {
-                    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 22), 4.0f);
+                    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 22), 5.0f);
                     ImGui::SetTooltip("%s", tip);
                 }
                 drawFn(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), hov);
-                tx += 32.0f;
+                tx += 38.0f;
                 return clicked;
             };
 
             if (tbIcon("##qb_cfg", "Configure (CMake)", [&](ImVec2 c, bool hov) {
-                    icons::drawConfigure(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
+                    icons::drawConfigure(dl, c, 19.0f, hov ? kBone : kAsh, 1.7f);
                 })) triggerConfigure();
             if (tbIcon("##qb_bld", "Build", [&](ImVec2 c, bool hov) {
-                    icons::drawBuild(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
+                    icons::drawBuild(dl, c, 19.0f, hov ? kBone : kAsh, 1.7f);
                 })) triggerBuild();
             if (tbIcon("##qb_run", "Run Without Debugging (Selected Target)", [&](ImVec2 c, bool hov) {
-                    icons::drawPlay(dl, c, 14.0f, hov ? kCrimsonHot : kCrimson);
+                    icons::drawPlay(dl, c, 18.0f, hov ? kCrimsonHot : kCrimson);
                 })) triggerRunSelectedTarget();
             if (tbIcon("##qb_tst", "Run Tests (CTest)", [&](ImVec2 c, bool hov) {
-                    icons::drawTestFlask(dl, c, 15.0f, hov ? kOkGreen : kAsh, 1.5f);
+                    icons::drawTestFlask(dl, c, 19.0f, hov ? kOkGreen : kAsh, 1.7f);
                 })) triggerTest();
             if (tbIcon("##qb_dbg", "Debug With Breakpoints (lldb-dap)", [&](ImVec2 c, bool hov) {
-                    icons::drawDebug(dl, c, 15.0f, hov ? kCrimsonHot : (dap_.isRunning() ? kOkGreen : kBone), 1.5f);
+                    icons::drawDebug(dl, c, 19.0f, hov ? kCrimsonHot : (dap_.isRunning() ? kOkGreen : kBone), 1.7f);
                 })) {
                 if (dap_.isRunning()) { activeSidebar_ = SidebarView::Debug; sidebarOpen_ = true; openBottomTab(BottomTab::DebugConsole); }
                 else triggerStartDebugging(true);
@@ -2483,30 +2723,30 @@ void IdeShell::renderTitleBar() {
         }
 
         // Right-side layout toggles (Sidebar, NEW Terminal >_, Settings)
-        float rx = winW - capBtnW * 3.0f - 108.0f;
+        float rx = winW - capBtnW * 3.0f - 126.0f;
         auto utilIcon = [&](const char* id, const char* tip, auto drawFn) {
-            ImGui::SetCursorPos(ImVec2(rx, 5.0f));
-            const bool clicked = ImGui::InvisibleButton(id, ImVec2(32.0f, h - 10.0f));
+            ImGui::SetCursorPos(ImVec2(rx, 4.0f));
+            const bool clicked = ImGui::InvisibleButton(id, ImVec2(38.0f, h - 8.0f));
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             markClient(a, b);
             const bool hov = ImGui::IsItemHovered();
             if (hov) {
-                dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 22), 4.0f);
+                dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 22), 5.0f);
                 ImGui::SetTooltip("%s", tip);
             }
             drawFn(ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), hov);
-            rx += 34.0f;
+            rx += 40.0f;
             return clicked;
         };
 
         if (utilIcon("##tb_side", "Toggle Left Sidebar", [&](ImVec2 c, bool hov) {
-                icons::drawSidebarToggle(dl, c, 16.0f, (hov || sidebarOpen_) ? kBone : kAsh, sidebarOpen_);
+                icons::drawSidebarToggle(dl, c, 20.0f, (hov || sidebarOpen_) ? kBone : kAsh, sidebarOpen_);
             })) toggleSidebar();
 
         if (utilIcon("##tb_term_new", "Toggle Terminal / Sessions", [&](ImVec2 c, bool hov) {
-                icons::drawTerminalPrompt(dl, c, 16.0f, (hov || bottomOpen_) ? kBone : kAsh,
-                                          bottomOpen_ ? kCrimsonHot : kCrimson, 1.6f);
+                icons::drawTerminalPrompt(dl, c, 20.0f, (hov || bottomOpen_) ? kBone : kAsh,
+                                          bottomOpen_ ? kCrimsonHot : kCrimson, 1.8f);
             })) {
             if (bottomOpen_ && activeBottom_ == BottomTab::Terminal) {
                 bottomOpen_ = false;
@@ -2516,7 +2756,7 @@ void IdeShell::renderTitleBar() {
         }
 
         if (utilIcon("##tb_settings", "Zero Deaths Settings", [&](ImVec2 c, bool hov) {
-                icons::drawSettingsGear(dl, c, 15.0f, hov ? kBone : kAsh, 1.5f);
+                icons::drawSettingsGear(dl, c, 19.0f, hov ? kBone : kAsh, 1.7f);
             })) {
             showSettings_ = !showSettings_;
         }
@@ -2562,7 +2802,11 @@ void IdeShell::renderTitleBar() {
         if (capBtn("##zd_close", true, static_cast<int>(WindowsCaptionHit::Close), [&](ImVec2 c, ImU32 col) {
                 dl->AddLine(ImVec2(c.x - 5.0f, c.y - 5.0f), ImVec2(c.x + 5.0f, c.y + 5.0f), col, 1.3f);
                 dl->AddLine(ImVec2(c.x + 5.0f, c.y - 5.0f), ImVec2(c.x - 5.0f, c.y + 5.0f), col, 1.3f);
-            })) windowsClose();
+            })) {
+            if (!requestExitWithSafetyPrompt()) {
+                windowsClose();
+            }
+        }
 #endif
     }
     ImGui::End();
@@ -2592,7 +2836,7 @@ void IdeShell::renderActivityRail() {
         auto railBtn = [&](const char* id, float y, bool active, const char* tip, auto drawFn,
                            const char* badge = nullptr, ImU32 badgeBg = palette::kCrimson, bool liveDot = false) {
             ImGui::SetCursorPos(ImVec2(0.0f, y));
-            const bool hit = ImGui::InvisibleButton(id, ImVec2(kRailW, 44.0f));
+            const bool hit = ImGui::InvisibleButton(id, ImVec2(kRailW, 49.0f));
             const ImVec2 a = ImGui::GetItemRectMin();
             const ImVec2 b = ImGui::GetItemRectMax();
             const bool hov = ImGui::IsItemHovered();
@@ -2622,72 +2866,72 @@ void IdeShell::renderActivityRail() {
 
         float y = 6.0f;
         if (railBtn("##r_exp", y, sidebarOpen_ && activeSidebar_ == SidebarView::Explorer, "Explorer",
-                    [&](ImVec2 c, ImU32 col) { icons::drawExplorer(dl, c, 20.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawExplorer(dl, c, 26.0f, col); }))
             selectSidebar(SidebarView::Explorer);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_bld", y, sidebarOpen_ && activeSidebar_ == SidebarView::Build, "Build & Targets (CMake + Ninja)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawBuild(dl, c, 20.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawBuild(dl, c, 26.0f, col); }))
             selectSidebar(SidebarView::Build);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_vcs", y, sidebarOpen_ && activeSidebar_ == SidebarView::Vcs, "Git Studio (jj + Git  Ctrl+Shift+G)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawVcsBranch(dl, c, 20.0f, col); },
+                    [&](ImVec2 c, ImU32 col) { icons::drawVcsBranch(dl, c, 26.0f, col); },
                     vcsBadge.c_str(), palette::kGold)) {
             selectSidebar(SidebarView::Vcs);
             refreshVcs();
         }
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_int", y, sidebarOpen_ && activeSidebar_ == SidebarView::Intel, "Search, C++ & Intel (Ctrl+Shift+F)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawSearchAst(dl, c, 20.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawSearchAst(dl, c, 26.0f, col); }))
             selectSidebar(SidebarView::Intel);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_dbg", y, sidebarOpen_ && activeSidebar_ == SidebarView::Debug, "Debug (lldb-dap  F5)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawDebug(dl, c, 20.0f, col); },
+                    [&](ImVec2 c, ImU32 col) { icons::drawDebug(dl, c, 26.0f, col); },
                     nullptr, palette::kEmerald, dap_.isRunning()))
             selectSidebar(SidebarView::Debug);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_ai", y, sidebarOpen_ && activeSidebar_ == SidebarView::Ai, "AI Agents (ACP / MCP)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawAiDiamond(dl, c, 20.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawAiDiamond(dl, c, 26.0f, col); }))
             selectSidebar(SidebarView::Ai);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_doc", y, sidebarOpen_ && activeSidebar_ == SidebarView::Extras, "Docs, Commands & Extras",
-                    [&](ImVec2 c, ImU32 col) { icons::drawDocs(dl, c, 20.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawDocs(dl, c, 26.0f, col); }))
             selectSidebar(SidebarView::Extras);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_tc", y, sidebarOpen_ && activeSidebar_ == SidebarView::Toolchain, "Toolchain Status",
-                    [&](ImVec2 c, ImU32 col) { icons::drawWrench(dl, c, 19.0f, col); }))
+                    [&](ImVec2 c, ImU32 col) { icons::drawWrench(dl, c, 25.0f, col); }))
             selectSidebar(SidebarView::Toolchain);
-        y += 44.0f;
+        y += 49.0f;
 
         if (railBtn("##r_ext", y, sidebarOpen_ && activeSidebar_ == SidebarView::Extensions, "Foundry & Resolve (Extensions / Conflicts)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawExtensions(dl, c, 19.0f, lastPlan_.valid ? col : palette::kCrimsonHot, 1.6f); },
+                    [&](ImVec2 c, ImU32 col) { icons::drawExtensions(dl, c, 25.0f, lastPlan_.valid ? col : palette::kCrimsonHot, 1.8f); },
                     lastPlan_.valid ? nullptr : "!", palette::kCrimson))
             selectSidebar(SidebarView::Extensions);
 
         // Pinned bottom icons: Terminal prompt (live dot when running) + Pulse + Welcome skull
-        float by = railH - 140.0f;
+        float by = railH - 156.0f;
         if (railBtn("##r_pulse", by, bottomOpen_ && activeBottom_ == BottomTab::Notifications, "Pulse Notifications Center",
-                    [&](ImVec2 c, ImU32 col) { icons::drawPulseWave(dl, c, 20.0f, railUnread > 0 ? palette::kCrimsonHot : col, 1.6f); },
+                    [&](ImVec2 c, ImU32 col) { icons::drawPulseWave(dl, c, 19.5f, railUnread > 0 ? palette::kCrimsonHot : col, 1.55f); },
                     pulseBadge.c_str(), palette::kCrimson)) {
             if (bottomOpen_ && activeBottom_ == BottomTab::Notifications) bottomOpen_ = false;
             else openBottomTab(BottomTab::Notifications);
         }
-        by += 44.0f;
+        by += 49.0f;
         if (railBtn("##r_term", by, bottomOpen_ && activeBottom_ == BottomTab::Terminal, "Terminal / TUI Sessions (Ctrl+`)",
-                    [&](ImVec2 c, ImU32 col) { icons::drawTerminalPrompt(dl, c, 20.0f, col, palette::kCrimsonHot); },
+                    [&](ImVec2 c, ImU32 col) { icons::drawTerminalPrompt(dl, c, 26.0f, col, palette::kCrimsonHot); },
                     nullptr, palette::kEmerald, anySessionRunning)) {
             if (bottomOpen_ && activeBottom_ == BottomTab::Terminal) bottomOpen_ = false;
             else openBottomTab(BottomTab::Terminal);
         }
-        by += 44.0f;
+        by += 49.0f;
         if (railBtn("##r_wel", by, welcome_.visible, "Welcome Screen",
-                    [&](ImVec2 c, ImU32 col) { icons::drawMiniSkull(dl, c, 21.0f, col, kCrimson); })) {
+                    [&](ImVec2 c, ImU32 col) { icons::drawMiniSkull(dl, c, 27.0f, col, kCrimson); })) {
             welcome_.visible = !welcome_.visible;
         }
     }
@@ -3851,6 +4095,7 @@ std::filesystem::path IdeShell::findZdAiSidecar() const {
     const char* name = "zd-ai";
 #endif
     const std::vector<std::filesystem::path> candidates = {
+        currentExeDir() / name,
         std::filesystem::current_path() / "build" / "win-x64-debug" / name,
         std::filesystem::current_path() / "build" / "win-x64-release" / name,
         workspaceRoot_ / "sidecar" / "zd-ai" / "target" / "release" / name,
@@ -5353,7 +5598,7 @@ void IdeShell::renderStatusBar() {
         pill("lldb-dap", toolchain_.lldbDap.found);
         pill("jj", toolchain_.jj.found);
 
-        std::string right = "C++20  •  UTF-8  •  Zero Deaths v0.1.0";
+        std::string right = "C++20  •  UTF-8  •  Zero Deaths v0.2.0";
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
             right = std::filesystem::path(api->path()).filename().string() + "  •  " + right;
         }
@@ -5388,7 +5633,7 @@ void IdeShell::renderAboutModal() {
     }
     ImGui::BeginGroup();
     ImGui::TextColored(palette::ivoryVec(), "ZERO DEATHS C/C++ IDE");
-    ImGui::TextColored(palette::goldVec(), "Version 0.1.0  |  Author: Abhishek Mitra (indoctrinatedrecluse)");
+    ImGui::TextColored(palette::goldVec(), "Version 0.2.0  |  Author: Abhishek Mitra (indoctrinatedrecluse)");
     ImGui::Spacing();
     if (ImGui::SmallButton("GitHub Profile")) openUrlInBrowser("https://github.com/indoctrinatedrecluse/");
     ImGui::SameLine();
@@ -5398,7 +5643,9 @@ void IdeShell::renderAboutModal() {
     ImGui::Spacing();
     if (ImGui::CollapsingHeader("License & Third-Party Notices")) {
         ImGui::BeginChild("##about_lic_scroll", ImVec2(480.0f, 180.0f), true);
-        const std::string licText = readFileText(workspaceRoot_.empty() ? "LICENSE" : (workspaceRoot_ / "LICENSE"));
+        const std::filesystem::path exeLic = currentExeDir() / "LICENSE";
+        const std::string licText = readFileText(std::filesystem::exists(exeLic) ? exeLic
+                                               : (workspaceRoot_.empty() ? "LICENSE" : (workspaceRoot_ / "LICENSE")));
         ImGui::TextWrapped("%s", licText.empty()
                                      ? "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\nContact: abmitra1999@gmail.com"
                                      : licText.c_str());
@@ -5805,6 +6052,23 @@ void IdeShell::renderSettingsModal() {
     drawPanelHeader("GENERAL", nullptr, palette::kCrimson);
     changed |= ImGui::Checkbox("Show Toast Notifications", &showToasts_);
     changed |= ImGui::Checkbox("Format on Save (Ctrl+S -> clang-format)", &formatOnSave_);
+    {
+        float& scale = ImGui::GetIO().FontGlobalScale;
+        if (ImGui::SliderFloat("UI & Font Scale", &scale, 1.00f, 1.85f, "%.2fx")) {
+            zd::core::GlobalSessionState gs;
+            zd::core::GlobalSessionState::load(gs);
+            gs.uiScale = scale;
+            zd::core::GlobalSessionState::save(gs);
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset##ui_sc")) {
+            scale = 1.42f;
+            zd::core::GlobalSessionState gs;
+            zd::core::GlobalSessionState::load(gs);
+            gs.uiScale = scale;
+            zd::core::GlobalSessionState::save(gs);
+        }
+    }
 
     ImGui::Spacing();
     drawPanelHeader("DEBUGGING", "lldb-dap", palette::kGold);
@@ -5852,6 +6116,7 @@ std::filesystem::path IdeShell::findZdResolveSidecar() const {
     const char* name = "zd-resolve";
 #endif
     const std::vector<std::filesystem::path> candidates = {
+        currentExeDir() / name,
         std::filesystem::current_path() / "build" / "win-x64-debug" / name,
         std::filesystem::current_path() / "build" / "win-x64-release" / name,
         workspaceRoot_ / "sidecar" / "zd-resolve" / "target" / "release" / name,
@@ -6305,6 +6570,7 @@ bool IdeShell::closeTopModal() {
     if (showLogViewerModal_) { showLogViewerModal_ = false; return true; }
     if (showWorkspaceHudModal_) { showWorkspaceHudModal_ = false; return true; }
     if (showDiffCanvas_) { showDiffCanvas_ = false; return true; }
+    if (showLivePreview_) { closeLiveDocPreview(); return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
     if (showLicenseModalMgr_) { showLicenseModalMgr_ = false; return true; }
@@ -6862,6 +7128,20 @@ void IdeShell::renderCommandPaletteModal() {
     }
 
     // Views & Core
+    if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+        const auto pk = zd::docs::detectDocPreviewKind(api->path());
+        if (pk == zd::docs::DocPreviewKind::Markdown) {
+            add("Preview", "Toggle Live Markdown Preview (Side-by-Side)", "", [this, p = api->path()]() {
+                if (showLivePreview_ && livePreviewFile_ == p) closeLiveDocPreview();
+                else openLiveDocPreview(p);
+            });
+        } else if (pk == zd::docs::DocPreviewKind::Textile) {
+            add("Preview", "Toggle Live Textile Preview (Side-by-Side)", "", [this, p = api->path()]() {
+                if (showLivePreview_ && livePreviewFile_ == p) closeLiveDocPreview();
+                else openLiveDocPreview(p);
+            });
+        }
+    }
     add("View", "Explorer", "", [&]() { selectSidebar(SidebarView::Explorer); });
     add("View", "Search & Replace", keybindManager_.chordFor("zd.search"), [&]() { activeSidebar_ = SidebarView::Intel; sidebarOpen_ = true; });
     add("View", "Terminal / Sessions", keybindManager_.chordFor("zd.terminal.toggle"), [&]() { openBottomTab(BottomTab::Terminal); });
@@ -9875,355 +10155,6 @@ void IdeShell::probeAllCliAgents() {
     }
 }
 
-void IdeShell::openFileDiffOnCanvas(const std::string& pathOrRel,
-                                      const std::string& beforeOpt,
-                                      const std::string& afterOpt) {
-    if (pathOrRel.empty()) return;
-    std::filesystem::path fullPath = pathOrRel;
-    std::string rel = pathOrRel;
-    if (fullPath.is_relative() && !workspaceRoot_.empty()) {
-        fullPath = (workspaceRoot_ / fullPath).lexically_normal();
-    } else if (!workspaceRoot_.empty()) {
-        std::error_code ec;
-        const auto rp = std::filesystem::relative(fullPath, workspaceRoot_, ec);
-        if (!ec) rel = rp.generic_string();
-    }
-    std::string beforeText = beforeOpt;
-    std::string afterText = afterOpt;
-    if (afterText.empty()) afterText = readFileText(fullPath);
-    if (beforeText.empty() && vcs_.isGitAvailable()) {
-        const auto headRes = vcs_.readHeadFile(rel);
-        if (headRes.ok) beforeText = headRes.stdoutText;
-    }
-
-    zd::diff::FileDiffDocument doc;
-    doc.relativePath = rel;
-    doc.statusBadge = beforeText.empty() && !afterText.empty() ? "A"
-                    : (!beforeText.empty() && afterText.empty() ? "D" : "M");
-    doc.hunks = zd::diff::DiffEngine::computeLineDiff(beforeText, afterText, 3);
-    doc.stats = zd::diff::DiffEngine::computeStats(doc.hunks);
-    openMultiDiffOnCanvas(rel, {std::move(doc)}, false);
-}
-
-void IdeShell::openMultiDiffOnCanvas(const std::string& title,
-                                     std::vector<zd::diff::FileDiffDocument> docs,
-                                     bool showAll) {
-    diffCanvasTitle_ = title;
-    diffCanvasDocs_ = std::move(docs);
-    diffCanvasSelectedIdx_ = 0;
-    diffCanvasShowAll_ = showAll && (diffCanvasDocs_.size() > 1);
-    diffCanvasScrollHunk_ = -1;
-    diffCanvasNeedsScroll_ = false;
-    showDiffCanvas_ = true;
-    welcome_.visible = false;
-}
-
-void IdeShell::openAiReviewAllOnCanvas(const zd::ai::ChatBubbleMessage& msg) {
-    std::vector<zd::diff::FileDiffDocument> docs;
-    std::unordered_map<std::string, std::size_t> seen;
-    for (const auto& tb : msg.tools) {
-        if (tb.kind != "write" || tb.targetPath.empty()) continue;
-        std::filesystem::path fullPath = tb.targetPath;
-        std::string rel = tb.targetPath;
-        if (fullPath.is_relative() && !workspaceRoot_.empty()) {
-            fullPath = (workspaceRoot_ / fullPath).lexically_normal();
-        } else if (!workspaceRoot_.empty()) {
-            std::error_code ec;
-            const auto rp = std::filesystem::relative(fullPath, workspaceRoot_, ec);
-            if (!ec) rel = rp.generic_string();
-        }
-        std::string beforeText = tb.beforeText;
-        std::string afterText = tb.afterText.empty() ? readFileText(fullPath) : tb.afterText;
-        if (beforeText.empty() && vcs_.isGitAvailable()) {
-            const auto headRes = vcs_.readHeadFile(rel);
-            if (headRes.ok) beforeText = headRes.stdoutText;
-        }
-        zd::diff::FileDiffDocument doc;
-        doc.relativePath = rel;
-        doc.statusBadge = beforeText.empty() && !afterText.empty() ? "A"
-                        : (!beforeText.empty() && afterText.empty() ? "D" : "M");
-        doc.hunks = zd::diff::DiffEngine::computeLineDiff(beforeText, afterText, 3);
-        doc.stats = zd::diff::DiffEngine::computeStats(doc.hunks);
-
-        if (auto it = seen.find(rel); it != seen.end()) {
-            docs[it->second] = std::move(doc);
-        } else {
-            seen[rel] = docs.size();
-            docs.push_back(std::move(doc));
-        }
-    }
-    if (docs.empty()) {
-        pushToast("No modified/created files in this run to review.", ToastKind::Info);
-        return;
-    }
-    openMultiDiffOnCanvas("AI Run Total Review (" + std::to_string(docs.size()) + " file(s))",
-                          std::move(docs), true);
-}
-
-void IdeShell::renderEditorDiffCanvas() {
-    ImGui::SetNextWindowPos(ImVec2(centerRect_.x, centerRect_.y));
-    ImGui::SetNextWindowSize(ImVec2(centerRect_.w, centerRect_.h));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.043f, 0.051f, 0.071f, 1.0f));
-
-    if (!ImGui::Begin("##zd_editor_diff_canvas", nullptr,
-                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                          ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
-                          ImGuiWindowFlags_NoDocking)) {
-        ImGui::End();
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
-        return;
-    }
-
-    // Aggregate stats across all loaded documents
-    std::size_t totalAdded = 0, totalRemoved = 0, totalHunks = 0;
-    for (const auto& d : diffCanvasDocs_) {
-        totalAdded += d.stats.added;
-        totalRemoved += d.stats.removed;
-        totalHunks += d.stats.hunks;
-    }
-
-    // Header toolbar
-    ImGui::TextColored(palette::ivoryVec(), "DIFF REVIEW  ");
-    ImGui::SameLine();
-    ImGui::TextColored(palette::cyanVec(), "%s", diffCanvasTitle_.c_str());
-    ImGui::SameLine(0.0f, 14.0f);
-    ImGui::TextColored(palette::emeraldVec(), "+%zu", totalAdded);
-    ImGui::SameLine(0.0f, 6.0f);
-    ImGui::TextColored(palette::crimsonVec(), "-%zu", totalRemoved);
-    ImGui::SameLine(0.0f, 14.0f);
-
-    if (ImGui::SmallButton(diffCanvasSplitMode_ ? "[Split]" : "Split")) diffCanvasSplitMode_ = true;
-    ImGui::SameLine();
-    if (ImGui::SmallButton(!diffCanvasSplitMode_ ? "[Inline]" : "Inline")) diffCanvasSplitMode_ = false;
-
-    if (diffCanvasDocs_.size() > 1) {
-        ImGui::SameLine(0.0f, 10.0f);
-        if (ImGui::SmallButton(diffCanvasShowAll_ ? "[All Files]" : "All Files")) {
-            diffCanvasShowAll_ = true;
-        }
-    }
-    if (totalHunks > 0) {
-        ImGui::SameLine(0.0f, 10.0f);
-        if (ImGui::SmallButton("Prev Hunk")) {
-            diffCanvasScrollHunk_ = std::max(0, diffCanvasScrollHunk_ - 1);
-            diffCanvasNeedsScroll_ = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Next Hunk")) {
-            diffCanvasScrollHunk_ = (diffCanvasScrollHunk_ + 1) % static_cast<int>(totalHunks);
-            diffCanvasNeedsScroll_ = true;
-        }
-    }
-    if (!diffCanvasDocs_.empty()) {
-        const int idx = std::clamp(diffCanvasSelectedIdx_, 0, static_cast<int>(diffCanvasDocs_.size()) - 1);
-        ImGui::SameLine(0.0f, 10.0f);
-        if (ImGui::SmallButton("Open File")) {
-            const auto p = diffCanvasDocs_[idx].relativePath;
-            showDiffCanvas_ = false;
-            openFileAtLocation(p, 1, 1);
-        }
-    }
-    ImGui::SameLine(ImGui::GetWindowWidth() - 78.0f);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.60f, 0.16f, 0.22f, 0.90f));
-    if (ImGui::SmallButton("Close (Esc)")) showDiffCanvas_ = false;
-    ImGui::PopStyleColor();
-
-    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
-                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
-                 ImGui::GetCursorScreenPos().y + 2.0f, palette::kCrimson);
-    ImGui::Dummy(ImVec2(0, 6.0f));
-
-    // Helper: draw one text line with intra-line word highlight spans
-    auto drawHighlightedText = [](ImDrawList* dl, ImVec2 pos, const std::string& text,
-                                  const std::vector<zd::diff::InlineSpan>& spans,
-                                  ImU32 highlightBg, ImU32 fg) {
-        const float lineH = ImGui::GetTextLineHeight();
-        for (const auto& sp : spans) {
-            if (sp.start >= text.size() || sp.length == 0) continue;
-            const std::size_t end = std::min(text.size(), sp.start + sp.length);
-            const float x0 = pos.x + ImGui::CalcTextSize(text.c_str(), text.c_str() + sp.start).x;
-            const float x1 = pos.x + ImGui::CalcTextSize(text.c_str(), text.c_str() + end).x;
-            dl->AddRectFilled(ImVec2(x0 - 1.0f, pos.y), ImVec2(x1 + 1.0f, pos.y + lineH + 2.0f),
-                              highlightBg, 2.0f);
-        }
-        dl->AddText(pos, fg, text.c_str());
-    };
-
-    const bool showFileRail = (diffCanvasDocs_.size() > 1);
-    const float railW = showFileRail ? 230.0f : 0.0f;
-    if (showFileRail) {
-        ImGui::BeginChild("##zd_dc_files", ImVec2(railW, 0), true);
-        ImGui::TextDisabled("FILES (%zu)", diffCanvasDocs_.size());
-        ImGui::Separator();
-        for (std::size_t fi = 0; fi < diffCanvasDocs_.size(); ++fi) {
-            const auto& d = diffCanvasDocs_[fi];
-            const bool sel = (!diffCanvasShowAll_ && diffCanvasSelectedIdx_ == static_cast<int>(fi));
-            const ImVec4 bc = (d.statusBadge == "A") ? palette::emeraldVec()
-                            : (d.statusBadge == "D") ? palette::crimsonVec()
-                                                     : palette::goldVec();
-            ImGui::TextColored(bc, "[%s]", d.statusBadge.c_str());
-            ImGui::SameLine();
-            const std::string lbl = std::filesystem::path(d.relativePath).filename().string() +
-                                    "##dcf_" + std::to_string(fi);
-            if (ImGui::Selectable(lbl.c_str(), sel)) {
-                diffCanvasSelectedIdx_ = static_cast<int>(fi);
-                diffCanvasShowAll_ = false;
-            }
-            ImGui::TextDisabled("    +%zu / -%zu  %s", d.stats.added, d.stats.removed, d.relativePath.c_str());
-        }
-        ImGui::EndChild();
-        ImGui::SameLine();
-    }
-
-    // Main scrollable diff surface (supports Total Multi-File Review OR single file)
-    if (beginHiddenScroll("##zd_dc_scroll", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar)) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        int hunkCursor = 0;
-        const float lineH = ImGui::GetTextLineHeight() + 4.0f;
-        const float gutterW = 46.0f;
-
-        auto renderOneDoc = [&](const zd::diff::FileDiffDocument& doc) {
-            // File header bar
-            const ImVec2 hp = ImGui::GetCursorScreenPos();
-            const float fullW = std::max(400.0f, ImGui::GetContentRegionAvail().x);
-            dl->AddRectFilled(hp, ImVec2(hp.x + fullW, hp.y + 26.0f), IM_COL32(22, 27, 38, 255), 4.0f);
-            dl->AddLine(ImVec2(hp.x, hp.y + 26.0f), ImVec2(hp.x + fullW, hp.y + 26.0f), palette::kSteel);
-            ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + 10.0f, ImGui::GetCursorPosY() + 4.0f));
-            ImGui::TextColored(palette::ivoryVec(), "[%s] %s", doc.statusBadge.c_str(), doc.relativePath.c_str());
-            ImGui::SameLine(0.0f, 12.0f);
-            ImGui::TextColored(palette::emeraldVec(), "+%zu", doc.stats.added);
-            ImGui::SameLine(0.0f, 6.0f);
-            ImGui::TextColored(palette::crimsonVec(), "-%zu", doc.stats.removed);
-            ImGui::SameLine(0.0f, 14.0f);
-            if (ImGui::SmallButton(("Open##dco_" + doc.relativePath).c_str())) {
-                showDiffCanvas_ = false;
-                openFileAtLocation(doc.relativePath, 1, 1);
-            }
-            ImGui::Dummy(ImVec2(0, 6.0f));
-
-            if (doc.hunks.empty()) {
-                ImGui::TextDisabled("  (No textual differences detected.)");
-                ImGui::Spacing();
-                return;
-            }
-
-            if (diffCanvasSplitMode_) {
-                // SIDE-BY-SIDE SPLIT VIEW with intra-line token highlighting
-                const auto rows = zd::diff::DiffEngine::computeSplitRows(doc.hunks);
-                const float colW = std::max(280.0f, (ImGui::GetContentRegionAvail().x - 10.0f) * 0.5f);
-                for (const auto& r : rows) {
-                    if (r.isHunkHeader) {
-                        if (diffCanvasNeedsScroll_ && hunkCursor == diffCanvasScrollHunk_) {
-                            ImGui::SetScrollHereY(0.15f);
-                            diffCanvasNeedsScroll_ = false;
-                        }
-                        ++hunkCursor;
-                        const ImVec2 sp = ImGui::GetCursorScreenPos();
-                        dl->AddRectFilled(sp, ImVec2(sp.x + colW * 2.0f + 6.0f, sp.y + lineH),
-                                          IM_COL32(28, 36, 52, 240));
-                        dl->AddText(ImVec2(sp.x + 8.0f, sp.y + 2.0f), palette::kIceBlue, r.hunkLabel.c_str());
-                        ImGui::Dummy(ImVec2(colW * 2.0f + 6.0f, lineH));
-                        continue;
-                    }
-                    const ImVec2 sp = ImGui::GetCursorScreenPos();
-                    const float rightX = sp.x + colW + 4.0f;
-
-                    // Left pane (old)
-                    const ImU32 lBg = !r.hasLeft ? IM_COL32(14, 17, 24, 180)
-                                    : (r.leftKind == zd::diff::DiffLineKind::Removed)
-                                          ? IM_COL32(88, 26, 32, 165)
-                                          : IM_COL32(12, 15, 22, 255);
-                    dl->AddRectFilled(sp, ImVec2(sp.x + colW, sp.y + lineH), lBg);
-                    if (r.hasLeft) {
-                        char ln[16]{};
-                        std::snprintf(ln, sizeof(ln), "%4d", r.leftLine);
-                        dl->AddText(ImVec2(sp.x + 4.0f, sp.y + 2.0f), palette::kDim, ln);
-                        drawHighlightedText(dl, ImVec2(sp.x + gutterW, sp.y + 2.0f),
-                                            r.leftText, r.leftHighlights,
-                                            IM_COL32(185, 48, 60, 175),
-                                            r.leftKind == zd::diff::DiffLineKind::Removed
-                                                ? palette::kIvory : palette::kBone);
-                    }
-
-                    // Divider
-                    dl->AddLine(ImVec2(sp.x + colW + 2.0f, sp.y), ImVec2(sp.x + colW + 2.0f, sp.y + lineH),
-                                palette::kSteel);
-
-                    // Right pane (new)
-                    const ImU32 rBg = !r.hasRight ? IM_COL32(14, 17, 24, 180)
-                                    : (r.rightKind == zd::diff::DiffLineKind::Added)
-                                          ? IM_COL32(22, 74, 44, 165)
-                                          : IM_COL32(12, 15, 22, 255);
-                    dl->AddRectFilled(ImVec2(rightX, sp.y), ImVec2(rightX + colW, sp.y + lineH), rBg);
-                    if (r.hasRight) {
-                        char rn[16]{};
-                        std::snprintf(rn, sizeof(rn), "%4d", r.rightLine);
-                        dl->AddText(ImVec2(rightX + 4.0f, sp.y + 2.0f), palette::kDim, rn);
-                        drawHighlightedText(dl, ImVec2(rightX + gutterW, sp.y + 2.0f),
-                                            r.rightText, r.rightHighlights,
-                                            IM_COL32(46, 158, 86, 175),
-                                            r.rightKind == zd::diff::DiffLineKind::Added
-                                                ? palette::kIvory : palette::kBone);
-                    }
-
-                    ImGui::Dummy(ImVec2(colW * 2.0f + 6.0f, lineH));
-                }
-            } else {
-                // INLINE UNIFIED VIEW
-                const float rowW = std::max(500.0f, ImGui::GetContentRegionAvail().x);
-                for (const auto& h : doc.hunks) {
-                    if (diffCanvasNeedsScroll_ && hunkCursor == diffCanvasScrollHunk_) {
-                        ImGui::SetScrollHereY(0.15f);
-                        diffCanvasNeedsScroll_ = false;
-                    }
-                    ++hunkCursor;
-                    const ImVec2 hp2 = ImGui::GetCursorScreenPos();
-                    const std::string hLbl = "@@ -" + std::to_string(h.oldStart) + "," + std::to_string(h.oldCount) +
-                                             " +" + std::to_string(h.newStart) + "," + std::to_string(h.newCount) + " @@";
-                    dl->AddRectFilled(hp2, ImVec2(hp2.x + rowW, hp2.y + lineH), IM_COL32(28, 36, 52, 240));
-                    dl->AddText(ImVec2(hp2.x + 8.0f, hp2.y + 2.0f), palette::kIceBlue, hLbl.c_str());
-                    ImGui::Dummy(ImVec2(rowW, lineH));
-
-                    for (const auto& l : h.lines) {
-                        const ImVec2 sp = ImGui::GetCursorScreenPos();
-                        const ImU32 bg = (l.kind == zd::diff::DiffLineKind::Added) ? IM_COL32(22, 74, 44, 165)
-                                       : (l.kind == zd::diff::DiffLineKind::Removed) ? IM_COL32(88, 26, 32, 165)
-                                                                                     : IM_COL32(12, 15, 22, 255);
-                        dl->AddRectFilled(sp, ImVec2(sp.x + rowW, sp.y + lineH), bg);
-                        char gbuf[24]{};
-                        std::snprintf(gbuf, sizeof(gbuf), "%4s %4s %c",
-                                      l.oldLine > 0 ? std::to_string(l.oldLine).c_str() : "",
-                                      l.newLine > 0 ? std::to_string(l.newLine).c_str() : "",
-                                      l.kind == zd::diff::DiffLineKind::Added ? '+' :
-                                      l.kind == zd::diff::DiffLineKind::Removed ? '-' : ' ');
-                        dl->AddText(ImVec2(sp.x + 4.0f, sp.y + 2.0f), palette::kDim, gbuf);
-                        dl->AddText(ImVec2(sp.x + 92.0f, sp.y + 2.0f),
-                                    l.kind == zd::diff::DiffLineKind::Context ? palette::kBone : palette::kIvory,
-                                    l.text.c_str());
-                        ImGui::Dummy(ImVec2(rowW, lineH));
-                    }
-                }
-            }
-            ImGui::Spacing();
-        };
-
-        if (diffCanvasShowAll_) {
-            for (const auto& doc : diffCanvasDocs_) renderOneDoc(doc);
-        } else if (!diffCanvasDocs_.empty()) {
-            const int idx = std::clamp(diffCanvasSelectedIdx_, 0, static_cast<int>(diffCanvasDocs_.size()) - 1);
-            renderOneDoc(diffCanvasDocs_[idx]);
-        }
-    }
-    endHiddenScroll();
-
-    ImGui::End();
-    ImGui::PopStyleColor();
-    ImGui::PopStyleVar(2);
-}
-
 void IdeShell::renderApiKeyVaultModal() {
     if (!showApiKeyVaultModal_) return;
     if (!aiVaultInitialized_) {
@@ -10382,285 +10313,28 @@ void IdeShell::renderAiHistoryModal() {
     ImGui::End();
 }
 
-void IdeShell::drawLicenseBadge(ImDrawList* dl, ImVec2 center, bool compact) const {
-    const auto& st = licenseMgr_.state();
-    std::string label = (st.tier == zd::licensing::LicenseTier::Trial)
-        ? ("TRIAL " + std::to_string(st.daysRemaining) + "d")
-        : zd::licensing::LicenseManager::tierLabel(st.tier);
-    const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
-    const float w = ts.x + (compact ? 14.0f : 22.0f);
-    const float h = ts.y + (compact ? 6.0f : 10.0f);
-    const ImVec2 a(center.x - w * 0.5f, center.y - h * 0.5f);
-    const ImVec2 b(center.x + w * 0.5f, center.y + h * 0.5f);
-
-    if (st.tier == zd::licensing::LicenseTier::Admin) {
-        // Highest flair: obsidian + radiant crimson/gold breathing halo + double border
-        const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 2.8f);
-        const ImU32 halo = IM_COL32(236, 190, 78, static_cast<int>(45 + 45 * pulse));
-        dl->AddRectFilled(ImVec2(a.x - 2.0f, a.y - 2.0f), ImVec2(b.x + 2.0f, b.y + 2.0f), halo, 7.0f);
-        dl->AddRectFilled(a, b, IM_COL32(72, 16, 24, 245), 5.0f);
-        dl->AddRect(a, b, palette::kGold, 5.0f, 0, 1.6f);
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kGold, label.c_str());
-    } else if (st.tier == zd::licensing::LicenseTier::Dev) {
-        // Forged amethyst/cyan double-rimmed badge
-        dl->AddRectFilled(a, b, IM_COL32(34, 28, 56, 240), 5.0f);
-        dl->AddRect(a, b, palette::kAmethyst, 5.0f, 0, 1.3f);
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kCyan, label.c_str());
-    } else if (st.tier == zd::licensing::LicenseTier::User) {
-        // Crisp ice-blue paid badge
-        dl->AddRectFilled(a, b, IM_COL32(20, 42, 66, 235), 5.0f);
-        dl->AddRect(a, b, palette::kIceBlue, 5.0f, 0, 1.1f);
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kIvory, label.c_str());
-    } else if (st.tier == zd::licensing::LicenseTier::Expired) {
-        dl->AddRectFilled(a, b, IM_COL32(90, 20, 26, 235), 5.0f);
-        dl->AddRect(a, b, palette::kCrimsonHot, 5.0f, 0, 1.2f);
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kIvory, label.c_str());
-    } else {
-        // Trial: subtle steel/ash pill
-        dl->AddRectFilled(a, b, IM_COL32(34, 38, 48, 220), 5.0f);
-        dl->AddRect(a, b, palette::kSteelBright, 5.0f, 0, 1.0f);
-        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kBone, label.c_str());
-    }
-}
-
-void IdeShell::renderLicenseManagerModal() {
-    if (!showLicenseModalMgr_) return;
-    if (!licInitialized_) {
-        std::snprintf(licKeyBuf_, sizeof(licKeyBuf_), "%s", licenseMgr_.state().licenseKey.c_str());
-        std::snprintf(licUserBuf_, sizeof(licUserBuf_), "%s", licenseMgr_.state().username.c_str());
-        licInitialized_ = true;
-    }
-
-    drawModalBackdrop(0.55f);
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImVec2 winSz(std::min(760.0f, vp->Size.x - 64.0f), std::min(620.0f, vp->Size.y - 80.0f));
-    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
-                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Zero Deaths License Manager", &showLicenseModalMgr_)) {
-        ImGui::End();
+void IdeShell::runSupportedScriptFile(const std::filesystem::path& filePath) {
+    const auto specOpt = detectRunnableScript(filePath);
+    if (!specOpt.has_value()) {
+        pushToast("Unsupported runnable format: " + filePath.extension().string(), ToastKind::Warning);
         return;
     }
-
-    const auto& st = licenseMgr_.state();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 bp = ImGui::GetCursorScreenPos();
-    drawLicenseBadge(dl, ImVec2(bp.x + 52.0f, bp.y + 14.0f), false);
-    ImGui::Dummy(ImVec2(115.0f, 28.0f));
-    ImGui::SameLine();
-    ImGui::TextColored(st.valid ? palette::emeraldVec() : palette::crimsonVec(),
-                       "%s", st.lastStatusMessage.c_str());
-
-    ImGui::TextDisabled("HWID: %s", st.hwid.c_str());
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Copy HWID")) {
-        ImGui::SetClipboardText(st.hwid.c_str());
-        pushToast("Copied HWID to clipboard", ToastKind::Info);
-    }
-    if (!st.username.empty()) ImGui::Text("Assigned User: %s", st.username.c_str());
-    if (!st.expiresAtIso.empty()) ImGui::Text("Expires: %s", st.expiresAtIso.c_str());
-    ImGui::Separator();
-
-    // Key input with Reveal/Hide toggle
-    ImGui::SetNextItemWidth(-90.0f);
-    ImGui::InputTextWithHint("##lic_key", "ADM-xxxx-xxxx-xxxx | DEV-xxxx-xxxx-xxxx | USER-xxxx-xxxx-xxxx",
-                             licKeyBuf_, sizeof(licKeyBuf_),
-                             licKeyRevealed_ ? 0 : ImGuiInputTextFlags_Password);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(licKeyRevealed_ ? "Hide" : "Reveal")) licKeyRevealed_ = !licKeyRevealed_;
-
-    const auto draftTier = zd::licensing::LicenseManager::tierFromPrefix(licKeyBuf_);
-    ImGui::InputTextWithHint("##lic_user", "Assigned Username", licUserBuf_, sizeof(licUserBuf_));
-    if (draftTier != zd::licensing::LicenseTier::Admin) {
-        ImGui::InputTextWithHint("##lic_pass", "Password (required for USER & DEV licenses)",
-                                 licPassBuf_, sizeof(licPassBuf_), ImGuiInputTextFlags_Password);
-    } else {
-        ImGui::TextDisabled("ADM- licenses skip password verification (username + HWID recorded).");
-    }
-
-    const bool busy = pendingLicOp_.has_value();
-    if (ImGui::Button(busy ? "Working..." : "Activate License") && !busy) {
-        const std::string k = licKeyBuf_, u = licUserBuf_, pw = licPassBuf_;
-        pendingLicOp_ = std::async(std::launch::async, [this, k, u, pw]() {
-            return licenseMgr_.activate(k, u, pw, "0.1.0");
-        });
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Revalidate") && !busy) {
-        pendingLicOp_ = std::async(std::launch::async, [this]() {
-            return licenseMgr_.revalidate();
-        });
-    }
-    if (st.isPaid()) {
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58f, 0.16f, 0.20f, 0.90f));
-        if (ImGui::Button("Remove License") && !busy) {
-            const std::string pw = licPassBuf_;
-            pendingLicOp_ = std::async(std::launch::async, [this, pw]() {
-                return licenseMgr_.removeLicense(pw);
-            });
-        }
-        ImGui::PopStyleColor();
-    }
-    if (!licFeedbackMsg_.empty()) {
-        ImGui::TextColored(licFeedbackOk_ ? palette::emeraldVec() : palette::crimsonVec(),
-                           "%s", licFeedbackMsg_.c_str());
-    }
-
-    ImGui::Separator();
-    ImGui::TextColored(palette::ivoryVec(), "License Agreement & Third-Party Acknowledgements");
-    if (beginHiddenScroll("##zd_full_license_txt", ImVec2(0, 0), true)) {
-        const std::string licTxt = readFileText(workspaceRoot_.empty() ? "LICENSE" : (workspaceRoot_ / "LICENSE"));
-        ImGui::TextWrapped("%s", licTxt.empty()
-                                     ? "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\nContact: abmitra1999@gmail.com"
-                                     : licTxt.c_str());
-    }
-    endHiddenScroll();
-    ImGui::End();
-}
-
-void IdeShell::startAsyncUpdateCheck(bool manual) {
-    if (pendingUpdateCheck_.has_value()) return;
-    pendingUpdateCheck_ = std::async(std::launch::async, [this]() {
-        return autoUpdater_.checkForUpdates("0.1.0");
+    std::string ext = filePath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
     });
-    if (manual) pushToast("Checking for Zero Deaths updates...", ToastKind::Info);
+    std::vector<std::string> args = specOpt->argsPrefix;
+    if (ext == ".rs") {
+        // Compile standalone Rust file to temp exe and execute
+        const std::filesystem::path outExe = std::filesystem::temp_directory_path() /
+                                             (filePath.stem().string() + "_zd.exe");
+        args.push_back("rustc \"" + filePath.string() + "\" -o \"" + outExe.string() + "\" && \"" + outExe.string() + "\"");
+    } else {
+        args.push_back(filePath.string());
+    }
+    launchCommandInTerminal("Run " + filePath.filename().string() + " (" + specOpt->label + ")",
+                            specOpt->executable, args, false);
 }
 
-void IdeShell::renderUpdaterModal() {
-    if (!showUpdaterModal_) return;
-    drawModalBackdrop(0.52f);
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImVec2 winSz(std::min(680.0f, vp->Size.x - 64.0f), std::min(500.0f, vp->Size.y - 80.0f));
-    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
-                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Zero Deaths Updater", &showUpdaterModal_)) {
-        ImGui::End();
-        return;
-    }
-    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
-                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
-                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimson);
-
-    if (pendingUpdateCheck_.has_value()) {
-        ImGui::TextColored(palette::cyanVec(), "Checking GitHub Releases...");
-    } else if (!updateInfo_.error.empty()) {
-        ImGui::TextColored(palette::goldVec(), "%s", updateInfo_.error.c_str());
-    } else if (updateInfo_.updateAvailable) {
-        ImGui::TextColored(palette::emeraldVec(), "Update Available:  v%s  ->  v%s",
-                           updateInfo_.currentVersion.c_str(), updateInfo_.latestVersion.c_str());
-    } else if (updateInfo_.checked) {
-        ImGui::TextColored(palette::emeraldVec(), "You are up to date (v%s).",
-                           updateInfo_.currentVersion.c_str());
-    }
-
-    if (ImGui::SmallButton("Check Again") && !pendingUpdateCheck_.has_value()) {
-        startAsyncUpdateCheck(true);
-    }
-    ImGui::Separator();
-
-    // Markdown release notes renderer
-    if (!updateInfo_.releaseNotesMarkdown.empty()) {
-        ImGui::TextColored(palette::ivoryVec(), "Release Notes");
-        if (beginHiddenScroll("##zd_upd_notes", ImVec2(0, 220.0f), true)) {
-            std::istringstream iss(updateInfo_.releaseNotesMarkdown);
-            std::string line;
-            while (std::getline(iss, line)) {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (line.rfind("# ", 0) == 0) {
-                    ImGui::TextColored(palette::goldVec(), "%s", line.substr(2).c_str());
-                } else if (line.rfind("## ", 0) == 0) {
-                    ImGui::TextColored(palette::cyanVec(), "%s", line.substr(3).c_str());
-                } else if (line.rfind("### ", 0) == 0) {
-                    ImGui::TextColored(palette::ivoryVec(), "%s", line.substr(4).c_str());
-                } else if (line.rfind("- ", 0) == 0 || line.rfind("* ", 0) == 0) {
-                    ImGui::BulletText("%s", line.substr(2).c_str());
-                } else {
-                    ImGui::TextWrapped("%s", line.c_str());
-                }
-            }
-        }
-        endHiddenScroll();
-    }
-
-    // Dynamic download progress bar + install handoff
-    if (updateDownload_.active.load() || updateDownload_.finished.load()) {
-        const auto dlNow = updateDownload_.downloadedBytes.load();
-        const auto dlTot = updateDownload_.totalBytes.load();
-        const float frac = (dlTot > 0) ? static_cast<float>(dlNow) / static_cast<float>(dlTot) : 0.0f;
-        char pbuf[96]{};
-        std::snprintf(pbuf, sizeof(pbuf), "%s / %s (%.0f%%)",
-                      zd::extensions::WorkspaceHud::formatBytes(dlNow).c_str(),
-                      zd::extensions::WorkspaceHud::formatBytes(dlTot).c_str(),
-                      frac * 100.0f);
-        ImGui::ProgressBar(frac, ImVec2(-1, 20.0f), pbuf);
-        if (updateDownload_.finished.load() && updateDownload_.ok.load()) {
-            if (ImGui::Button("Install & Restart")) {
-                zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
-#ifdef _WIN32
-                windowsClose();
-#endif
-            }
-        }
-    } else if (updateInfo_.updateAvailable && !updateInfo_.downloadUrl.empty()) {
-        if (ImGui::Button("Download & Update")) {
-            const auto dest = std::filesystem::temp_directory_path() / "ZeroDeathsUpdater" /
-                              (updateInfo_.assetName.empty() ? "ZeroDeaths-Setup-win-x64.exe" : updateInfo_.assetName);
-            const std::string url = updateInfo_.downloadUrl;
-            pendingUpdateDownload_ = std::async(std::launch::async, [this, url, dest]() {
-                return autoUpdater_.downloadUpdate(url, dest, updateDownload_);
-            });
-        }
-    } else if (updateInfo_.updateAvailable && !updateInfo_.htmlUrl.empty()) {
-        if (ImGui::Button("Open Release Page")) openUrlInBrowser(updateInfo_.htmlUrl);
-    }
-    ImGui::End();
-}
-
-void IdeShell::renderLanguagesModal() {
-    if (!showLanguagesModal_) return;
-    drawModalBackdrop(0.50f);
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImVec2 winSz(std::min(820.0f, vp->Size.x - 64.0f), std::min(560.0f, vp->Size.y - 80.0f));
-    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
-                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Polyglot Language Pack (26 Languages — Free in Trial)", &showLanguagesModal_)) {
-        ImGui::End();
-        return;
-    }
-    if (ImGui::SmallButton("Rescan Compilers / Runtimes")) {
-        languagePack_.probeInstalled(opCoordinator_, &pulse_);
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("All language support, syntax highlighting & starter snippets are unlocked in Trial mode.");
-    ImGui::Separator();
-
-    if (ImGui::BeginTable("##zd_lang_tbl", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY)) {
-        ImGui::TableSetupColumn("Language", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-        ImGui::TableSetupColumn("Compiler / Runtime", ImGuiTableColumnFlags_WidthFixed, 140.0f);
-        ImGui::TableSetupColumn("LSP", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 78.0f);
-        ImGui::TableSetupColumn("Snippet", ImGuiTableColumnFlags_WidthFixed, 86.0f);
-        ImGui::TableHeadersRow();
-        for (const auto& l : languagePack_.languages()) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(l.displayName.c_str());
-            ImGui::TableSetColumnIndex(1); ImGui::TextDisabled("%s", l.compilerOrRuntime.c_str());
-            ImGui::TableSetColumnIndex(2); ImGui::TextDisabled("%s", l.lspServer.c_str());
-            ImGui::TableSetColumnIndex(3);
-            ImGui::TextColored(l.installed ? palette::emeraldVec() : palette::ashVec(),
-                               l.installed ? "Installed" : "Missing");
-            ImGui::TableSetColumnIndex(4);
-            if (ImGui::SmallButton(("Copy##ls_" + l.id).c_str())) {
-                ImGui::SetClipboardText(l.starterSnippet.c_str());
-                pushToast("Copied " + l.displayName + " starter snippet", ToastKind::Success);
-            }
-        }
-        ImGui::EndTable();
-    }
-    ImGui::End();
-}
 
 } // namespace zd::ui

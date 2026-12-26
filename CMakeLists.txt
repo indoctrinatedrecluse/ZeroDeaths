@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(ZeroDeaths
-  VERSION 0.1.0
+  VERSION 0.2.0
   DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
   LANGUAGES C CXX
 )
@@ -150,6 +150,7 @@ add_library(zerodeaths_core STATIC
   src/cpp/cpp_tools.cpp
   src/debug/dap_client.cpp
   src/diff/diff_engine.cpp
+  src/docs/doc_preview.cpp
   src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
@@ -257,6 +258,9 @@ add_executable(ZeroDeaths
   src/ui/extras_panel.cpp
   src/ui/ide_panels.cpp
   src/ui/ide_shell.cpp
+  src/ui/ide_shell_diff_canvas.cpp
+  src/ui/ide_shell_licensing_updater.cpp
+  src/ui/ide_shell_live_preview.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/skull_icons.cpp
   src/ui/theme.cpp
@@ -433,6 +437,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_licensing_updater_tests tests/licensing_updater_tests.cpp)
   target_link_libraries(zerodeaths_licensing_updater_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_licensing_updater_tests COMMAND zerodeaths_licensing_updater_tests)
+
+  add_executable(zerodeaths_doc_preview_tests tests/doc_preview_tests.cpp)
+  target_link_libraries(zerodeaths_doc_preview_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_doc_preview_tests COMMAND zerodeaths_doc_preview_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

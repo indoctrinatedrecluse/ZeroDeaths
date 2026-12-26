@@ -7,7 +7,7 @@
 param(
     [string]$BuildDir = "build/win-x64-release",
     [string]$OutDir   = "dist",
-    [string]$Version  = "0.1.0"
+    [string]$Version  = "0.2.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,17 +54,79 @@ foreach ($devDir in @("include", "lib")) {
     if (Test-Path $dp) { Remove-Item $dp -Recurse -Force }
 }
 
+# Bundle required Ned runtime assets (config + fonts + file-type SVGs) so portable/installed
+# builds pass Settings::looksLikeResourceRoot() and render crisp TTF fonts, LSP configs, and icons.
+$nedRes = Join-Path $repoRoot "third_party/ned/resources"
+if (Test-Path $nedRes) {
+    $cfgDst = Join-Path $stageDir "resources/config"
+    New-Item -ItemType Directory -Force -Path $cfgDst | Out-Null
+    Copy-Item (Join-Path $nedRes "config/*") $cfgDst -Recurse -Force
+
+    # Copy fonts while skipping redundant 24 MB emoji fallbacks (Windows seguiemj.ttf is used first)
+    $fontDst = Join-Path $stageDir "resources/fonts"
+    New-Item -ItemType Directory -Force -Path $fontDst | Out-Null
+    Get-ChildItem (Join-Path $nedRes "fonts") -File | Where-Object {
+        $_.Name -notin @("Emoji.ttf", "NotoColorEmoji-Regular.ttf")
+    } | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path $fontDst $_.Name) -Force
+    }
+
+    # Copy file-type & UI SVG icons without overwriting Zero Deaths skull branding
+    $icoDst = Join-Path $stageDir "resources/icons"
+    New-Item -ItemType Directory -Force -Path $icoDst | Out-Null
+    Get-ChildItem (Join-Path $nedRes "icons") -Filter "*.svg" -File | ForEach-Object {
+        $dstFile = Join-Path $icoDst $_.Name
+        if (-not (Test-Path $dstFile)) {
+            Copy-Item $_.FullName $dstFile -Force
+        }
+    }
+}
+
 # Match POST_BUILD icon alias for Ned's window/resource loader
 $zdPng = Join-Path $stageDir "resources/icons/zerodeaths.png"
 $nedPng = Join-Path $stageDir "resources/icons/ned.png"
-if ((Test-Path $zdPng) -and -not (Test-Path $nedPng)) {
+if (Test-Path $zdPng) {
     Copy-Item $zdPng $nedPng -Force
 }
 
 # Sanity-check mandatory files
-foreach ($req in @("ZeroDeaths.exe", "LICENSE", "resources/icons/zerodeaths.ico", "queries", "extensions")) {
+foreach ($req in @(
+    "ZeroDeaths.exe",
+    "LICENSE",
+    "resources/icons/zerodeaths.ico",
+    "resources/icons/ned.png",
+    "resources/icons/cpp.svg",
+    "resources/config/lsp.json",
+    "resources/config/ned.json",
+    "resources/fonts/SourceCodePro-Regular.ttf",
+    "resources/fonts/DejaVuSans.ttf",
+    "queries",
+    "extensions",
+    "plugins"
+)) {
     if (-not (Test-Path (Join-Path $stageDir $req))) {
         throw "Required staged item missing: $req"
+    }
+}
+
+# Bundle public code-signing certificate (safe to distribute; private .pfx stays gitignored)
+$pubCer = Join-Path $repoRoot "resources/signing/indoctrinatedrecluse.cer"
+if (Test-Path $pubCer) {
+    $sigDst = Join-Path $stageDir "resources/signing"
+    New-Item -ItemType Directory -Force -Path $sigDst | Out-Null
+    Copy-Item $pubCer (Join-Path $sigDst "indoctrinatedrecluse.cer") -Force
+}
+
+# Optional Authenticode signing of staged binaries BEFORE zipping (covers BOTH portable ZIP & Setup payload)
+$localPfx = Join-Path $repoRoot "certs/indoctrinatedrecluse-codesign.pfx"
+$localPass = Join-Path $repoRoot "certs/codesign.pass"
+$signScript = Join-Path $repoRoot "scripts/sign-binaries.ps1"
+if ((Test-Path $localPfx) -and (Test-Path $localPass) -and (Test-Path $signScript)) {
+    $toSign = @("ZeroDeaths.exe", "zd-ai.exe", "zd-resolve.exe") |
+              ForEach-Object { Join-Path $stageDir $_ } |
+              Where-Object { Test-Path $_ }
+    if ($toSign.Count -gt 0) {
+        & $signScript -PfxPath $localPfx -PassFile $localPass -Files $toSign
     }
 }
 
@@ -100,8 +162,22 @@ try {
     $fs.Dispose()
 }
 
+# Stage one-command Windows bootstrap script alongside release archives
+$bootstrapSrc = Join-Path $repoRoot "scripts/install.ps1"
+if (Test-Path $bootstrapSrc) {
+    Copy-Item $bootstrapSrc (Join-Path $absOut "install.ps1") -Force
+}
+
 # Remove temp stage dir
 Remove-Item $stageDir -Recurse -Force
+
+# Optional Authenticode signing of final SFX Setup EXE (MUST happen after appending ZDSETUP1 footer!)
+$localPfx = Join-Path $repoRoot "certs/indoctrinatedrecluse-codesign.pfx"
+$localPass = Join-Path $repoRoot "certs/codesign.pass"
+$signScript = Join-Path $repoRoot "scripts/sign-binaries.ps1"
+if ((Test-Path $localPfx) -and (Test-Path $localPass) -and (Test-Path $signScript)) {
+    & $signScript -PfxPath $localPfx -PassFile $localPass -Files @($setupOut)
+}
 
 # Regenerate SHA256SUMS.txt
 Get-ChildItem $absOut -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {

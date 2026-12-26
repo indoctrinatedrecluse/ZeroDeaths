@@ -209,7 +209,7 @@ HttpPostRes postJson(const std::string& url, const std::string& jsonBody) {
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-LicensorClient/0.1.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-LicensorClient/0.2.0");
     const CURLcode rc = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.code);
     curl_slist_free_all(hdrs);

@@ -61,6 +61,14 @@ std::string IdeWorkspaceState::toJson(const IdeWorkspaceState& state) {
             {"formatOnSave", state.formatOnSave},
             {"showToasts", state.showToasts},
         }},
+        {"editor", {
+            {"lastActiveFile", state.lastActiveFile},
+            {"lastCaretRow", state.lastCaretRow},
+            {"lastCaretCol", state.lastCaretCol},
+            {"openFiles", state.openFiles},
+            {"livePreviewOpen", state.livePreviewOpen},
+            {"livePreviewFile", state.livePreviewFile},
+        }},
     };
     return doc.dump(2);
 }
@@ -130,7 +138,104 @@ bool IdeWorkspaceState::fromJson(const std::string& jsonText, IdeWorkspaceState&
         out.formatOnSave = p.value("formatOnSave", false);
         out.showToasts = p.value("showToasts", true);
     }
+    if (doc.contains("editor") && doc["editor"].is_object()) {
+        const auto& e = doc["editor"];
+        out.lastActiveFile = e.value("lastActiveFile", std::string{});
+        out.lastCaretRow = e.value("lastCaretRow", 0);
+        out.lastCaretCol = e.value("lastCaretCol", 0);
+        out.livePreviewOpen = e.value("livePreviewOpen", false);
+        out.livePreviewFile = e.value("livePreviewFile", std::string{});
+        out.openFiles.clear();
+        if (e.contains("openFiles") && e["openFiles"].is_array()) {
+            for (const auto& f : e["openFiles"]) {
+                if (f.is_string()) out.openFiles.push_back(f.get<std::string>());
+            }
+        }
+    }
     return true;
+}
+
+std::filesystem::path GlobalSessionState::defaultPath() {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) > 0) {
+        return std::filesystem::path(buf) / "ZeroDeaths" / "session.json";
+    }
+#else
+    if (const char* home = std::getenv("HOME")) {
+        return std::filesystem::path(home) / ".config" / "zerodeaths" / "session.json";
+    }
+#endif
+    return std::filesystem::current_path() / ".zerodeaths" / "session.json";
+}
+
+bool GlobalSessionState::save(const GlobalSessionState& state) {
+    const auto path = defaultPath();
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    json doc = {
+        {"version", 1},
+        {"lastWorkspace", state.lastWorkspace},
+        {"recentWorkspaces", state.recentWorkspaces},
+        {"uiScale", state.uiScale},
+    };
+    const auto tmp = path.string() + ".zd-tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << doc.dump(2);
+        out.flush();
+        if (!out) return false;
+    }
+#ifdef _WIN32
+    return MoveFileExW(std::filesystem::path(tmp).c_str(),
+                       path.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+#else
+    std::filesystem::rename(tmp, path, ec);
+    return !ec;
+#endif
+}
+
+bool GlobalSessionState::load(GlobalSessionState& out) {
+    const auto path = defaultPath();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    json doc;
+    try {
+        doc = json::parse(ss.str());
+    } catch (...) {
+        return false;
+    }
+    if (!doc.is_object()) return false;
+    out.lastWorkspace = doc.value("lastWorkspace", std::string{});
+    out.uiScale = doc.value("uiScale", 1.42f);
+    out.recentWorkspaces.clear();
+    if (doc.contains("recentWorkspaces") && doc["recentWorkspaces"].is_array()) {
+        for (const auto& r : doc["recentWorkspaces"]) {
+            if (r.is_string()) out.recentWorkspaces.push_back(r.get<std::string>());
+        }
+    }
+    return true;
+}
+
+void GlobalSessionState::recordWorkspace(const std::filesystem::path& ws) {
+    if (ws.empty()) return;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(ws, ec)) return;
+    GlobalSessionState st;
+    load(st);
+    const std::string s = ws.lexically_normal().string();
+    st.lastWorkspace = s;
+    std::vector<std::string> next;
+    next.push_back(s);
+    for (const auto& r : st.recentWorkspaces) {
+        if (r != s && next.size() < 10) next.push_back(r);
+    }
+    st.recentWorkspaces = std::move(next);
+    save(st);
 }
 
 bool IdeWorkspaceState::saveToFile(const std::filesystem::path& filePath, const IdeWorkspaceState& state) {

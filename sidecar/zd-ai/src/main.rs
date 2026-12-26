@@ -545,24 +545,47 @@ async fn main() -> Result<()> {
                     match client_prompt.exec_chat_stream(&model, stream_req, None).await {
                         Ok(stream_resp) => {
                             let mut stream = stream_resp.stream;
+                            let mut in_reasoning = false;
                             while let Some(item) = stream.next().await {
                                 match item {
-                                    Ok(ChatStreamEvent::Chunk(chunk)) => {
-                                        if !chunk.content.is_empty() {
-                                            final_reply.push_str(&chunk.content);
+                                    Ok(ChatStreamEvent::ReasoningChunk(rchunk)) => {
+                                        if !rchunk.content.is_empty() {
+                                            let prefix = if !in_reasoning { in_reasoning = true; "<think>" } else { "" };
+                                            let payload = format!("{prefix}{}", rchunk.content);
                                             let _ = connection.send_notification(
                                                 SessionNotification::new(
                                                     req.session_id.clone(),
                                                     SessionUpdate::AgentMessageChunk(
                                                         ContentChunk::new(ContentBlock::Text(
-                                                            TextContent::new(chunk.content),
+                                                            TextContent::new(payload),
                                                         )),
                                                     ),
                                                 ),
                                             );
                                         }
                                     }
-                                    Ok(ChatStreamEvent::Start | ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::End(_)) => {}
+                                    Ok(ChatStreamEvent::Chunk(chunk)) => {
+                                        if !chunk.content.is_empty() {
+                                            let out_text = if in_reasoning {
+                                                in_reasoning = false;
+                                                format!("</think>{}", chunk.content)
+                                            } else {
+                                                chunk.content
+                                            };
+                                            final_reply.push_str(&out_text);
+                                            let _ = connection.send_notification(
+                                                SessionNotification::new(
+                                                    req.session_id.clone(),
+                                                    SessionUpdate::AgentMessageChunk(
+                                                        ContentChunk::new(ContentBlock::Text(
+                                                            TextContent::new(out_text),
+                                                        )),
+                                                    ),
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    Ok(ChatStreamEvent::Start | ChatStreamEvent::End(_)) => {}
                                     Err(err) => {
                                         let msg = format!("\n[stream error] {err}");
                                         final_reply.push_str(&msg);

@@ -13,7 +13,7 @@ namespace zd::updater {
 struct UpdateInfo {
     bool checked = false;
     bool updateAvailable = false;
-    std::string currentVersion = "0.1.0";
+    std::string currentVersion = "0.2.0";
     std::string latestVersion;
     std::string releaseTitle;
     std::string releaseNotesMarkdown;
@@ -44,7 +44,7 @@ class AutoUpdater {
     static UpdateInfo parseReleaseJson(const std::string& jsonText,
                                        const std::string& currentVer);
 
-    UpdateInfo checkForUpdates(const std::string& currentVer = "0.1.0") const;
+    UpdateInfo checkForUpdates(const std::string& currentVer = "0.2.0") const;
 
     bool downloadUpdate(const std::string& url,
                         const std::filesystem::path& destPath,

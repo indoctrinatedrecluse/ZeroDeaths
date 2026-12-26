@@ -4,8 +4,8 @@
 1 ICON "@ZD_ICON_PATH@"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -13,11 +13,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Abhishek Mitra (indoctrinatedrecluse)"
             VALUE "FileDescription", "Zero Deaths C/C++ IDE"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "0.2.0.0"
             VALUE "InternalName", "ZeroDeaths"
             VALUE "OriginalFilename", "ZeroDeaths.exe"
             VALUE "ProductName", "Zero Deaths"
-            VALUE "ProductVersion", "0.1.0.0"
+            VALUE "ProductVersion", "0.2.0.0"
             VALUE "LegalCopyright", "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)"
         END
     END

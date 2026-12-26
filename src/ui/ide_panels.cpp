@@ -254,7 +254,7 @@ void IdePanels::renderAboutModal() {
     }
     ImGui::BeginGroup();
     ImGui::Text("Zero Deaths C/C++ IDE");
-    ImGui::TextDisabled("Version 0.1.0  •  Apache License 2.0");
+    ImGui::TextDisabled("Version 0.2.0  •  Apache License 2.0");
     ImGui::Spacing();
     ImGui::TextWrapped("Built on Ned (MIT), Dear ImGui (MIT), Tree-sitter (MIT), "
                        "LLVM/clangd/lldb-dap (Apache-2.0 WITH LLVM-exception), "

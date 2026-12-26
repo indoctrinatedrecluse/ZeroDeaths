@@ -78,7 +78,7 @@ class LicenseManager {
     LicenseOpResult activate(const std::string& licenseKey,
                              const std::string& username,
                              const std::string& password,
-                             const std::string& appVersion = "0.1.0");
+                             const std::string& appVersion = "0.2.0");
 
     /// Validates active paid license heartbeat via POST /api/v1/license/validate.
     LicenseOpResult revalidate();

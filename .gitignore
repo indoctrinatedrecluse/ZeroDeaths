@@ -31,3 +31,10 @@ compile_commands.json
 # Local agent instructions & workspace state
 AGENTS.md
 /.zerodeaths/
+
+# Local code signing private keys (NEVER commit)
+/certs/
+*.pfx
+*.p12
+*.key
+codesign.pass

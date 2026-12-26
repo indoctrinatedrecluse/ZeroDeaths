@@ -125,7 +125,7 @@ json McpRouter::handleJsonRpc(const json& request) const {
             {"id", id},
             {"result", {
                 {"protocolVersion", "2024-11-05"},
-                {"serverInfo", {{"name", "ZeroDeaths-MCP"}, {"version", "0.1.0"}}},
+                {"serverInfo", {{"name", "ZeroDeaths-MCP"}, {"version", "0.2.0"}}},
                 {"capabilities", {{"tools", json::object()}}},
             }},
         };

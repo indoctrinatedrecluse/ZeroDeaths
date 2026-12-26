@@ -28,12 +28,14 @@ void applyZeroDeathsTheme() {
     style.PopupBorderSize = 1.0f;
     style.TabBarBorderSize = 1.0f;
 
-    style.WindowPadding = ImVec2(10.0f, 8.0f);
-    style.FramePadding = ImVec2(8.0f, 4.5f);
-    style.ItemSpacing = ImVec2(7.0f, 5.5f);
-    style.ItemInnerSpacing = ImVec2(5.5f, 4.0f);
-    style.ScrollbarSize = 9.0f;
-    style.IndentSpacing = 14.0f;
+    style.WindowPadding = ImVec2(12.0f, 10.0f);
+    style.FramePadding = ImVec2(10.0f, 6.5f);
+    style.ItemSpacing = ImVec2(9.0f, 7.0f);
+    style.ItemInnerSpacing = ImVec2(7.0f, 5.0f);
+    style.ScrollbarSize = 11.0f;
+    style.IndentSpacing = 18.0f;
+    style.GrabMinSize = 12.0f;
+    style.SeparatorTextPadding = ImVec2(16.0f, 4.0f);
 
     ImVec4* c = style.Colors;
     const ImVec4 abyssBg(0.035f, 0.043f, 0.063f, 1.00f);       // #090B10

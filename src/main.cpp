@@ -5,6 +5,7 @@
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
 #include "build/cmake_project_provider.hpp"
+#include "core/ide_state.hpp"
 #include "debug/dap_client.hpp"
 #include "ext/plugin_registry.hpp"
 #include "intel/ast_grep_client.hpp"
@@ -28,6 +29,7 @@
 #include "util/windows_window.h"
 #endif
 
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <vector>
@@ -109,6 +111,22 @@ void zdEditBreakpointCondition(const std::string& path, int line1) {
 
 int zdIsExecutionLine(const std::string& path, int line1) {
     return (gActiveShell && gActiveShell->isExecutionLine(path, line1)) ? 1 : 0;
+}
+
+int zdConfirmCloseTab(const std::string& path, const std::string& bufferText) {
+    return gActiveShell ? gActiveShell->confirmCloseTab(path, bufferText) : 0;
+}
+
+std::string zdTakePendingCloseTabPath(int* outAction) {
+    return gActiveShell ? gActiveShell->takePendingCloseTabPath(outAction) : std::string{};
+}
+
+void zdSyncOpenTabSnapshot(const std::vector<std::pair<std::string, std::string>>& tabs) {
+    if (gActiveShell) gActiveShell->syncOpenTabSnapshot(tabs);
+}
+
+bool zdConsumeSaveAllRequest() {
+    return gActiveShell ? gActiveShell->consumeSaveAllRequest() : false;
 }
 
 int main(int argc, char** argv) {
@@ -197,7 +215,14 @@ int main(int argc, char** argv) {
     }
 
     zd::ui::applyZeroDeathsTheme();
-    io.FontGlobalScale = 1.20f;
+    {
+        zd::core::GlobalSessionState gs;
+        if (zd::core::GlobalSessionState::load(gs)) {
+            io.FontGlobalScale = std::clamp(gs.uiScale, 1.0f, 1.85f);
+        } else {
+            io.FontGlobalScale = 1.42f;
+        }
+    }
 
     zd::ui::WelcomeScreen welcome;
     if (const auto logoPath = findIconFile(exeDir, "zerodeaths.png"); !logoPath.empty()) {
@@ -259,12 +284,30 @@ int main(int argc, char** argv) {
 
     std::string activeRoot = workbench.projectRoot;
     if (activeRoot.empty()) {
-        activeRoot = std::filesystem::current_path().string();
+        zd::core::GlobalSessionState gs;
+        std::error_code ec;
+        if (zd::core::GlobalSessionState::load(gs) && !gs.lastWorkspace.empty() &&
+            std::filesystem::is_directory(gs.lastWorkspace, ec)) {
+            activeRoot = gs.lastWorkspace;
+        } else {
+            activeRoot = std::filesystem::current_path().string();
+        }
     }
     shell.setWorkspaceRoot(activeRoot);
     std::cout << "[Zero Deaths] Ready (workspace: " << activeRoot << ")" << std::endl;
 
+    glfwSetWindowCloseCallback(window, [](GLFWwindow* w) {
+        if (gActiveShell && gActiveShell->requestExitWithSafetyPrompt()) {
+            // Unsaved changes exist — cancel close so the Save/Discard/Cancel modal is shown.
+            glfwSetWindowShouldClose(w, GLFW_FALSE);
+        }
+    });
+
     while (!glfwWindowShouldClose(window)) {
+        if (shell.shouldForceExit()) {
+            glfwSetWindowShouldClose(window, GLFW_TRUE);
+            break;
+        }
         glfwPollEvents();
         workbench.tick();
         shell.pollBackgroundState();
@@ -292,9 +335,9 @@ int main(int argc, char** argv) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
-        // Compute exact center editor rect before Ned draws ##ned_root
+        // Compute exact center editor rect before Ned draws ##ned_root (left half when live preview is open)
         shell.updateLayout();
-        gCenterEditorRect = shell.centerRect();
+        gCenterEditorRect = shell.editorRect();
 
         workbench.render();
         shell.render();
