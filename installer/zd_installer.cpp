@@ -33,6 +33,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <tlhelp32.h>
 
 #include <cstdint>
 #include <cstring>
@@ -355,6 +356,120 @@ void performUninstall() {
     }
 }
 
+bool pathEqualsCaseInsensitive(const fs::path& a, const fs::path& b) {
+    std::wstring sa = a.lexically_normal().wstring();
+    std::wstring sb = b.lexically_normal().wstring();
+    for (auto& ch : sa) { if (ch == L'/') ch = L'\\'; ch = static_cast<wchar_t>(towlower(ch)); }
+    for (auto& ch : sb) { if (ch == L'/') ch = L'\\'; ch = static_cast<wchar_t>(towlower(ch)); }
+    return sa == sb;
+}
+
+void cleanupOldRenamedFiles(const fs::path& dir) {
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return;
+    for (const auto& entry : fs::recursive_directory_iterator(dir, ec)) {
+        if (entry.is_regular_file(ec) && entry.path().extension() == L".zd_old") {
+            fs::remove(entry.path(), ec);
+        }
+    }
+}
+
+void waitForAppProcessesToExit(const fs::path& destDir, DWORD graceMs = 4000, DWORD totalMs = 12000) {
+    const DWORD selfPid = GetCurrentProcessId();
+    const DWORD startTick = GetTickCount();
+    const wchar_t* kNames[] = {L"zerodeaths.exe", L"zd-ai.exe", L"zd-resolve.exe"};
+
+    auto findTargets = [&]() -> std::vector<DWORD> {
+        std::vector<DWORD> pids;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return pids;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == selfPid) continue;
+                std::wstring name = pe.szExeFile;
+                for (auto& c : name) c = static_cast<wchar_t>(towlower(c));
+                bool matchName = false;
+                for (const wchar_t* n : kNames) {
+                    if (name == n) { matchName = true; break; }
+                }
+                if (!matchName) continue;
+                HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+                if (!h) continue;
+                wchar_t imgPath[MAX_PATH]{};
+                DWORD len = MAX_PATH;
+                if (QueryFullProcessImageNameW(h, 0, imgPath, &len)) {
+                    const fs::path p(imgPath);
+                    if (pathEqualsCaseInsensitive(p.parent_path(), destDir)) {
+                        pids.push_back(pe.th32ProcessID);
+                    }
+                }
+                CloseHandle(h);
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        return pids;
+    };
+
+    bool forcedKill = false;
+    while (GetTickCount() - startTick < totalMs) {
+        auto pids = findTargets();
+        if (pids.empty()) return;
+        if (!forcedKill && (GetTickCount() - startTick >= graceMs)) {
+            forcedKill = true;
+            for (DWORD pid : pids) {
+                HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+                if (h) {
+                    TerminateProcess(h, 0);
+                    WaitForSingleObject(h, 3000);
+                    CloseHandle(h);
+                }
+            }
+        } else {
+            pumpUi();
+            Sleep(150);
+        }
+    }
+}
+
+bool copyFileReplacingLocked(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+        // Rename-aside works on Windows even when an EXE is still memory-mapped!
+        const fs::path backup = dst.wstring() + L".zd_old";
+        DeleteFileW(backup.c_str());
+        if (MoveFileExW(dst.c_str(), backup.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            if (CopyFileW(src.c_str(), dst.c_str(), FALSE)) return true;
+            // Restore backup if copy unexpectedly failed
+            MoveFileExW(backup.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+        Sleep(200);
+    }
+    return false;
+}
+
+bool copyTreeReplacingLocked(const fs::path& srcRoot, const fs::path& dstRoot, std::wstring& failedFile) {
+    std::error_code ec;
+    fs::create_directories(dstRoot, ec);
+    for (const auto& entry : fs::recursive_directory_iterator(srcRoot, ec)) {
+        const auto rel = fs::relative(entry.path(), srcRoot, ec);
+        if (ec) continue;
+        const fs::path target = dstRoot / rel;
+        if (entry.is_directory(ec)) {
+            fs::create_directories(target, ec);
+        } else if (entry.is_regular_file(ec)) {
+            if (!copyFileReplacingLocked(entry.path(), target)) {
+                failedFile = rel.wstring();
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, bool pinTaskbar, bool launchAfter,
                     bool addContextMenu = false) {
     const fs::path selfExe = currentExePath();
@@ -362,13 +477,20 @@ bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, b
     std::error_code ec;
     fs::create_directories(destDir, ec);
 
+    // Ensure running ZeroDeaths.exe / sidecars from destDir exit before replacing binaries
+    setStatus(L"Waiting for Zero Deaths to close...", 8);
+    waitForAppProcessesToExit(destDir, gUpdateMode ? 3500 : 1500, 12000);
+    cleanupOldRenamedFiles(destDir);
+
     const SfxInfo sfx = probeSfxFooter(selfExe);
     if (sfx.found) {
         setStatus(L"Extracting embedded Zero Deaths payload...", 15);
         wchar_t tempDir[MAX_PATH]{};
         GetTempPathW(MAX_PATH, tempDir);
-        const fs::path tempZip = fs::path(tempDir) /
-                                 (L"ZeroDeaths-sfx-" + std::to_wstring(GetCurrentProcessId()) + L".zip");
+        const std::wstring pidStr = std::to_wstring(GetCurrentProcessId());
+        const fs::path tempZip = fs::path(tempDir) / (L"ZeroDeaths-sfx-" + pidStr + L".zip");
+        const fs::path stageDir = fs::path(tempDir) / (L"ZeroDeaths-stage-" + pidStr);
+        fs::remove_all(stageDir, ec);
         if (!extractRangeToFile(selfExe, sfx.payloadOffset, sfx.payloadSize, tempZip)) {
             if (!gSilentMode) {
                 MessageBoxW(nullptr, L"Failed to unpack embedded installer payload.",
@@ -377,13 +499,26 @@ bool performInstall(const fs::path& destDir, bool mkDesktop, bool mkStartMenu, b
             fs::remove(tempZip, ec);
             return false;
         }
-        setStatus(L"Installing files to destination...", 45);
-        const bool extracted = extractZipHidden(tempZip, destDir);
+        setStatus(L"Unpacking files...", 38);
+        const bool extracted = extractZipHidden(tempZip, stageDir);
         fs::remove(tempZip, ec);
-        if (!extracted) {
+        if (!extracted || !fs::exists(stageDir / L"ZeroDeaths.exe", ec)) {
+            fs::remove_all(stageDir, ec);
             if (!gSilentMode) {
-                MessageBoxW(nullptr, L"Failed to extract Zero Deaths archive to the target folder.",
+                MessageBoxW(nullptr, L"Failed to extract Zero Deaths archive to staging folder.",
                             L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
+            }
+            return false;
+        }
+        setStatus(L"Installing files to destination...", 56);
+        std::wstring failedRel;
+        const bool copied = copyTreeReplacingLocked(stageDir, destDir, failedRel);
+        fs::remove_all(stageDir, ec);
+        if (!copied) {
+            if (!gSilentMode) {
+                const std::wstring msg = L"Failed to overwrite: " + failedRel +
+                                         L"\n\nClose Zero Deaths completely and retry.";
+                MessageBoxW(nullptr, msg.c_str(), L"Zero Deaths Setup Error", MB_OK | MB_ICONERROR);
             }
             return false;
         }

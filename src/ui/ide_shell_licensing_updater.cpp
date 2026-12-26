@@ -250,6 +250,10 @@ void IdeShell::renderUpdaterModal() {
                 ImGui::TextColored(palette::goldVec(), "Notice: %s", updateDownload_.error.c_str());
             }
             if (ImGui::Button("Install & Restart")) {
+                acp_.stopAgentProcess();
+                triggerStopDebugging();
+                saveState();
+                forceExitApproved_ = true;
                 zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
 #ifdef _WIN32
                 windowsClose();
