@@ -259,10 +259,55 @@ void testAllRepoManifestsContract() {
     check(plan.cycles.empty(), "zero dependency cycles across all repo manifests");
 }
 
+void testPulseDismissAndClear() {
+    using namespace zd::events;
+    EventHub hub;
+    PulseEvent root;
+    root.source = "build.cmake";
+    root.category = EventCategory::Problem;
+    root.severity = EventSeverity::Error;
+    root.code = "ROOT_ERR";
+    root.title = "Root error";
+    const std::string rootId = hub.publish(root);
+
+    PulseEvent child;
+    child.source = "compiler";
+    child.category = EventCategory::Problem;
+    child.severity = EventSeverity::Error;
+    child.code = "CHILD_ERR";
+    child.title = "Child error";
+    child.parentEventId = rootId;
+    const std::string childId = hub.publish(child);
+
+    PulseEvent info;
+    info.source = "ext.snippets";
+    info.category = EventCategory::Extension;
+    info.severity = EventSeverity::Info;
+    info.code = "INFO_OK";
+    info.title = "Info msg";
+    const std::string infoId = hub.publish(info);
+
+    check(hub.totalCount() == 3, "three events published");
+    check(hub.dismiss(rootId), "dismiss removes root event");
+    check(hub.totalCount() == 2, "two events remain after dismiss");
+    bool childPromoted = false;
+    for (const auto& e : hub.events()) {
+        if (e.id == childId && e.parentEventId.empty()) childPromoted = true;
+    }
+    check(childPromoted, "orphaned child promoted when parent is dismissed");
+
+    check(hub.acknowledge(infoId), "ack info event");
+    check(hub.clearAcknowledged() == 1, "clearAcknowledged removes only acked event");
+    check(hub.totalCount() == 1, "one unacked event remains");
+    hub.clear();
+    check(hub.totalCount() == 0, "clear removes all events");
+}
+
 } // namespace
 
 int main() {
     testPulseEventHub();
+    testPulseDismissAndClear();
     testToolchainVersionConstraints();
     testFoundryAndResolver();
     testOperationCoordinatorLeases();

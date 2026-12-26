@@ -1904,7 +1904,7 @@ void IdeShell::updateLayout() {
 }
 
 void IdeShell::render() {
-    telemetryStrip_.recordFrameMs(ImGui::GetIO().DeltaTime * 1000.0f, &pulse_);
+    telemetryStrip_.recordFrameMsWithLease(ImGui::GetIO().DeltaTime * 1000.0f, opCoordinator_, &pulse_);
     frameProblems_ = collectAllProblems();
     handleShortcuts();
     renderTitleBar();
@@ -4914,6 +4914,11 @@ void IdeShell::handleShortcuts() {
         }
         return;
     }
+    // Esc: Close top open modal (when no popup menu is active)
+    if (!ctrl && !shift && !alt && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        if (closeTopModal()) return;
+    }
     // F1: Searchable Documentation Browser
     if (!ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_F1, false)) {
         showDocsBrowserModal_ = !showDocsBrowserModal_;
@@ -5172,8 +5177,9 @@ void IdeShell::renderToasts() {
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.067f, 0.078f, 0.110f, 0.97f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.28f, 0.36f, 0.85f * alpha));
         const std::string winId = "##zd_toast_" + std::to_string(i);
+        bool clickedToast = false;
         if (ImGui::Begin(winId.c_str(), nullptr,
-                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                         ImGuiWindowFlags_NoDecoration |
                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking |
                          ImGuiWindowFlags_NoFocusOnAppearing)) {
@@ -5183,10 +5189,20 @@ void IdeShell::renderToasts() {
             ImGui::TextColored(accent, "●");
             ImGui::SameLine();
             ImGui::TextUnformatted(t.text.c_str());
+            if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                clickedToast = true;
+            }
+            if (ImGui::IsWindowHovered()) {
+                ImGui::SetTooltip("Click to dismiss & open Pulse Notifications");
+            }
         }
         ImGui::End();
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar(3);
+        if (clickedToast) {
+            toasts_.erase(toasts_.begin() + i);
+            openBottomTab(BottomTab::Notifications);
+        }
         yOff -= 6.0f;
     }
 }
@@ -5658,80 +5674,308 @@ void IdeShell::renderSidebarExtensions() {
     }
 }
 
+bool IdeShell::closeTopModal() {
+    if (showCmdPalette_) { showCmdPalette_ = false; return true; }
+    if (showGhInstallPrompt_) { showGhInstallPrompt_ = false; return true; }
+    if (showBpCondModal_) { showBpCondModal_ = false; return true; }
+    if (showSettings_) { showSettings_ = false; return true; }
+    if (showAbout_) { showAbout_ = false; return true; }
+    if (showCppPreviewModal_) { showCppPreviewModal_ = false; return true; }
+    if (showDocsBrowserModal_) { showDocsBrowserModal_ = false; return true; }
+    if (showKeybindsModal_) { showKeybindsModal_ = false; return true; }
+    if (showPrStudioModal_) { showPrStudioModal_ = false; return true; }
+    if (showIssuesModal_) { showIssuesModal_ = false; return true; }
+    if (showSymbolInspectorModal_) { showSymbolInspectorModal_ = false; return true; }
+    if (showBenchTrackerModal_) { showBenchTrackerModal_ = false; return true; }
+    if (showRestClientModal_) { showRestClientModal_ = false; return true; }
+    if (showMinimapModal_) { showMinimapModal_ = false; return true; }
+    if (showGitHeatmapModal_) { showGitHeatmapModal_ = false; return true; }
+    if (showDepMatrixModal_) { showDepMatrixModal_ = false; return true; }
+    if (showLogViewerModal_) { showLogViewerModal_ = false; return true; }
+    if (showWorkspaceHudModal_) { showWorkspaceHudModal_ = false; return true; }
+    if (showSnippetsModal_) { showSnippetsModal_ = false; return true; }
+    if (showTasksModal_) { showTasksModal_ = false; return true; }
+    if (showBookmarksModal_) { showBookmarksModal_ = false; return true; }
+    if (showTodosModal_) { showTodosModal_ = false; return true; }
+    if (showThemesModal_) { showThemesModal_ = false; return true; }
+    if (showIncludesModal_) { showIncludesModal_ = false; return true; }
+    if (showEnvModal_) { showEnvModal_ = false; return true; }
+    if (showLicenseModal_) { showLicenseModal_ = false; return true; }
+    if (showHexModal_) { showHexModal_ = false; return true; }
+    if (showScratchpadModal_) { showScratchpadModal_ = false; return true; }
+    if (showBreadcrumbsModal_) { showBreadcrumbsModal_ = false; return true; }
+    if (showRegexLabModal_) { showRegexLabModal_ = false; return true; }
+    if (showLayoutsModal_) { showLayoutsModal_ = false; return true; }
+    if (showTimelineModal_) { showTimelineModal_ = false; return true; }
+    if (showPkgModal_) { showPkgModal_ = false; return true; }
+    if (showTestAdaptersModal_) { showTestAdaptersModal_ = false; return true; }
+    if (showExplorerModal_) { showExplorerModal_ = false; return true; }
+    if (showCrashDumpModal_) { showCrashDumpModal_ = false; return true; }
+    if (showDocGenModal_) { showDocGenModal_ = false; return true; }
+    if (showTelemetryModal_) { showTelemetryModal_ = false; return true; }
+    if (showBloatModal_) { showBloatModal_ = false; return true; }
+    if (showFormatStudioModal_) { showFormatStudioModal_ = false; return true; }
+    if (showCMakeGraphModal_) { showCMakeGraphModal_ = false; return true; }
+    if (showClipboardRingModal_) { showClipboardRingModal_ = false; return true; }
+    if (showHealthAuditModal_) { showHealthAuditModal_ = false; return true; }
+    return false;
+}
+
+std::string IdeShell::pulseRedirectLabel(const zd::events::PulseEvent& ev) const {
+    if (!ev.resourceFile.empty()) {
+        return "Open " + std::filesystem::path(ev.resourceFile).filename().string() +
+               ":" + std::to_string(std::max(1, ev.resourceLine));
+    }
+    const std::string& src = ev.source;
+    if (src == "ext.actions") return "Open Git Studio -> Actions";
+    if (src == "ext.prs") return "Open Pull Requests Studio";
+    if (src == "ext.issues") return "Open Issues Tracker";
+    if (src == "ext.symbols") return "Open Binary Symbol Inspector";
+    if (src == "ext.bench_tracker") return "Open Benchmark Tracker";
+    if (src == "ext.rest") return "Open REST API Client";
+    if (src == "ext.minimap") return "Open Code Minimap";
+    if (src == "ext.git_heatmap") return "Open Git Churn Heatmap";
+    if (src == "ext.dep_matrix") return "Open Dependency Matrix";
+    if (src == "ext.log_viewer") return "Open Log Viewer";
+    if (src == "ext.workspace_hud") return "Open Workspace HUD";
+    if (src == "ext.docs_browser") return "Open Documentation Browser";
+    if (src == "ext.snippets") return "Open Snippets Manager";
+    if (src == "ext.tasks") return "Open Tasks Runner";
+    if (src == "ext.bookmarks") return "Open Bookmarks";
+    if (src == "ext.todos") return "Open TODO Scanner";
+    if (src == "ext.themes") return "Open Theme Studio";
+    if (src == "ext.keybinds") return "Open Keyboard Shortcuts";
+    if (src == "ext.includes") return "Open Include Manager";
+    if (src == "ext.env") return "Open Env Profiles";
+    if (src == "ext.license") return "Open License / SPDX Checker";
+    if (src == "ext.hexview") return "Open Hex Inspector";
+    if (src == "ext.scratchpad") return "Open Scratchpad";
+    if (src == "ext.breadcrumbs") return "Open Breadcrumbs";
+    if (src == "ext.regexlab") return "Open Regex Lab";
+    if (src == "ext.layouts") return "Open Layout Presets";
+    if (src == "ext.timeline") return "Open File Timeline";
+    if (src == "ext.pkg") return "Open Package Bridge";
+    if (src == "ext.test_adapters") return "Open Test Adapters";
+    if (src == "ext.explorer") return "Open Compiler Explorer";
+    if (src == "ext.crashdump") return "Open Crash Dump Analyzer";
+    if (src == "ext.docs") return "Open Doxygen Generator";
+    if (src == "ext.telemetry") return "Open Telemetry Strip";
+    if (src == "ext.bloat") return "Open Binary Size Analyzer";
+    if (src == "ext.format_studio") return "Open Format Studio";
+    if (src == "ext.cmake_graph") return "Open CMake Graph";
+    if (src == "ext.clipboard_ring") return "Open Clipboard Ring";
+    if (src == "ext.health_audit") return "Open Project Health Audit";
+    if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) return "Open Problems Tab";
+    if (src == "ide.workspace") return "Open Explorer";
+    if (src == "resolve" || src.rfind("ext.", 0) == 0) return "Open Foundry / Resolve";
+    if (ev.category == zd::events::EventCategory::Toolchain) return "Open Toolchain Inventory";
+    if (ev.category == zd::events::EventCategory::Ai) return "Open AI Studio";
+    if (ev.category == zd::events::EventCategory::Job) return "Open Terminal / Jobs";
+    return "Open Foundry / Resolve";
+}
+
+void IdeShell::redirectPulseEvent(const zd::events::PulseEvent& ev) {
+    pulse_.acknowledge(ev.id);
+    if (!ev.resourceFile.empty()) {
+        openFileAtLocation(ev.resourceFile, std::max(1, ev.resourceLine), 1);
+        return;
+    }
+    const std::string& src = ev.source;
+    if (src == "ext.actions") {
+        activeSidebar_ = SidebarView::Vcs; sidebarOpen_ = true; vcsActiveTab_ = 5;
+        if (!cachedGhExe_.empty() && !actionRunsLoaded_) startAsyncActionsRefresh();
+        return;
+    }
+    if (src == "ext.prs") { showPrStudioModal_ = true; return; }
+    if (src == "ext.issues") { showIssuesModal_ = true; return; }
+    if (src == "ext.symbols") { showSymbolInspectorModal_ = true; return; }
+    if (src == "ext.bench_tracker") { showBenchTrackerModal_ = true; return; }
+    if (src == "ext.rest") { showRestClientModal_ = true; return; }
+    if (src == "ext.minimap") { showMinimapModal_ = true; return; }
+    if (src == "ext.git_heatmap") { showGitHeatmapModal_ = true; return; }
+    if (src == "ext.dep_matrix") { showDepMatrixModal_ = true; return; }
+    if (src == "ext.log_viewer") { showLogViewerModal_ = true; return; }
+    if (src == "ext.workspace_hud") { showWorkspaceHudModal_ = true; return; }
+    if (src == "ext.docs_browser") { showDocsBrowserModal_ = true; return; }
+    if (src == "ext.snippets") { showSnippetsModal_ = true; return; }
+    if (src == "ext.tasks") { showTasksModal_ = true; return; }
+    if (src == "ext.bookmarks") { showBookmarksModal_ = true; return; }
+    if (src == "ext.todos") { showTodosModal_ = true; return; }
+    if (src == "ext.themes") { showThemesModal_ = true; return; }
+    if (src == "ext.keybinds") { showKeybindsModal_ = true; return; }
+    if (src == "ext.includes") { showIncludesModal_ = true; return; }
+    if (src == "ext.env") { showEnvModal_ = true; return; }
+    if (src == "ext.license") { showLicenseModal_ = true; return; }
+    if (src == "ext.hexview") { showHexModal_ = true; return; }
+    if (src == "ext.scratchpad") { showScratchpadModal_ = true; return; }
+    if (src == "ext.breadcrumbs") { showBreadcrumbsModal_ = true; return; }
+    if (src == "ext.regexlab") { showRegexLabModal_ = true; return; }
+    if (src == "ext.layouts") { showLayoutsModal_ = true; return; }
+    if (src == "ext.timeline") { showTimelineModal_ = true; startAsyncTimelineLoad(); return; }
+    if (src == "ext.pkg") { showPkgModal_ = true; return; }
+    if (src == "ext.test_adapters") { showTestAdaptersModal_ = true; return; }
+    if (src == "ext.explorer") { showExplorerModal_ = true; return; }
+    if (src == "ext.crashdump") { showCrashDumpModal_ = true; return; }
+    if (src == "ext.docs") { showDocGenModal_ = true; return; }
+    if (src == "ext.telemetry") { showTelemetryModal_ = true; return; }
+    if (src == "ext.bloat") { showBloatModal_ = true; return; }
+    if (src == "ext.format_studio") { showFormatStudioModal_ = true; return; }
+    if (src == "ext.cmake_graph") { showCMakeGraphModal_ = true; return; }
+    if (src == "ext.clipboard_ring") { showClipboardRingModal_ = true; return; }
+    if (src == "ext.health_audit") { showHealthAuditModal_ = true; return; }
+    if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) {
+        openBottomTab(BottomTab::Problems);
+        return;
+    }
+    if (src == "ide.workspace") {
+        activeSidebar_ = SidebarView::Explorer; sidebarOpen_ = true;
+        return;
+    }
+    if (ev.category == zd::events::EventCategory::Toolchain) {
+        activeSidebar_ = SidebarView::Toolchain; sidebarOpen_ = true;
+        return;
+    }
+    if (ev.category == zd::events::EventCategory::Ai) {
+        activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true;
+        return;
+    }
+    if (ev.category == zd::events::EventCategory::Job) {
+        openBottomTab(BottomTab::Terminal);
+        return;
+    }
+    activeSidebar_ = SidebarView::Extensions; sidebarOpen_ = true;
+}
+
 void IdeShell::renderBottomNotifications() {
+    auto savePulse = [this]() {
+        if (!workspaceRoot_.empty()) {
+            pulse_.saveJournal(workspaceRoot_ / ".zerodeaths" / "events.jsonl");
+        }
+    };
     auto filterBtn = [&](const char* label, int val) {
         const bool active = (pulseCategoryFilter_ == val);
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.784f, 0.196f, 0.255f, 0.85f));
         if (ImGui::SmallButton(label)) pulseCategoryFilter_ = val;
         if (active) ImGui::PopStyleColor();
-        ImGui::SameLine();
     };
     filterBtn("All", -1);
-    filterBtn("Problems", static_cast<int>(zd::events::EventCategory::Problem));
-    filterBtn("Extensions", static_cast<int>(zd::events::EventCategory::Extension));
-    filterBtn("Toolchains", static_cast<int>(zd::events::EventCategory::Toolchain));
-    filterBtn("AI", static_cast<int>(zd::events::EventCategory::Ai));
-    filterBtn("Jobs", static_cast<int>(zd::events::EventCategory::Job));
+    wrapBeforeButton("Problems"); filterBtn("Problems", static_cast<int>(zd::events::EventCategory::Problem));
+    wrapBeforeButton("Extensions"); filterBtn("Extensions", static_cast<int>(zd::events::EventCategory::Extension));
+    wrapBeforeButton("Toolchains"); filterBtn("Toolchains", static_cast<int>(zd::events::EventCategory::Toolchain));
+    wrapBeforeButton("AI"); filterBtn("AI", static_cast<int>(zd::events::EventCategory::Ai));
+    wrapBeforeButton("Jobs"); filterBtn("Jobs", static_cast<int>(zd::events::EventCategory::Job));
 
-    ImGui::SameLine(0.0f, 16.0f);
-    if (ImGui::SmallButton("Ack All")) pulse_.acknowledgeAll();
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Clear")) pulse_.clear();
+    wrapBeforeButton("Resolved");
+    ImGui::Checkbox("Resolved##pulse_sr", &pulseShowResolved_);
+    wrapBeforeButton("Ack All");
+    if (ImGui::SmallButton("Ack All")) { pulse_.acknowledgeAll(); savePulse(); }
+    wrapBeforeButton("Clear Acked");
+    if (ImGui::SmallButton("Clear Acked")) { pulse_.clearAcknowledged(); savePulse(); }
+    wrapBeforeButton("Clear All");
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.14f, 0.18f, 0.85f));
+    if (ImGui::SmallButton("Clear All")) { pulse_.clear(); savePulse(); }
+    ImGui::PopStyleColor();
 
-    const auto list = pulse_.events();
-    if (ImGui::BeginChild("##zd_pulse_list", ImVec2(0, 0), true)) {
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##zd_pulse_flt", "Filter notifications by title, source, file, or code...",
+                             pulseFilterBuf_, sizeof(pulseFilterBuf_));
+
+    std::string qLow = pulseFilterBuf_;
+    std::transform(qLow.begin(), qLow.end(), qLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    const auto list = pulse_.events(pulseShowResolved_);
+    std::unordered_map<std::string, bool> presentIds;
+    for (const auto& e : list) presentIds[e.id] = true;
+
+    std::string pendingDismissId;
+    const zd::events::PulseEvent* pendingRedirectEv = nullptr;
+
+    auto matchesFilter = [&](const zd::events::PulseEvent& ev) -> bool {
+        if (pulseCategoryFilter_ >= 0 && static_cast<int>(ev.category) != pulseCategoryFilter_) return false;
+        if (!qLow.empty()) {
+            std::string hay = ev.title + " " + ev.message + " " + ev.source + " " + ev.code + " " + ev.resourceFile;
+            std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (hay.find(qLow) == std::string::npos) return false;
+        }
+        return true;
+    };
+
+    if (beginHiddenScroll("##zd_pulse_list", ImVec2(0, 0), true)) {
         if (list.empty()) {
             ImGui::TextDisabled("No notifications recorded.");
         }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
         auto drawEventRow = [&](const zd::events::PulseEvent& ev, bool indented) {
-            if (indented) ImGui::Indent(18.0f);
-            ImVec4 col(0.918f, 0.894f, 0.843f, 1.0f);
-            if (ev.severity == zd::events::EventSeverity::Success) col = ImVec4(0.37f, 0.85f, 0.51f, 1.0f);
-            else if (ev.severity == zd::events::EventSeverity::Warning) col = ImVec4(0.95f, 0.78f, 0.30f, 1.0f);
-            else if (ev.severity >= zd::events::EventSeverity::Error) col = ImVec4(0.95f, 0.32f, 0.35f, 1.0f);
+            if (indented) ImGui::Indent(16.0f);
+            ImU32 accentU32 = palette::kIceBlue;
+            if (ev.severity == zd::events::EventSeverity::Success) accentU32 = palette::kEmerald;
+            else if (ev.severity == zd::events::EventSeverity::Warning) accentU32 = palette::kGold;
+            else if (ev.severity >= zd::events::EventSeverity::Error) accentU32 = palette::kCrimsonHot;
 
-            ImGui::TextColored(col, "[%s]%s %s",
-                               zd::events::severityLabel(ev.severity),
-                               ev.acknowledged ? "" : "*",
-                               ev.title.c_str());
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%s%s)",
-                                ev.source.c_str(),
-                                ev.occurrenceCount > 1 ? (", x" + std::to_string(ev.occurrenceCount)).c_str() : "");
-            if (!ev.resourceFile.empty()) {
-                ImGui::SameLine();
-                if (ImGui::SmallButton(("Open##po_" + ev.id).c_str())) {
-                    openFileAtLocation(ev.resourceFile, std::max(1, ev.resourceLine), 1);
-                }
+            const ImVec2 rowStart = ImGui::GetCursorScreenPos();
+            const float availW = std::max(140.0f, ImGui::GetContentRegionAvail().x);
+            const float rightBtnsW = ev.acknowledged ? 82.0f : 122.0f;
+            const float clickW = std::max(80.0f, availW - rightBtnsW);
+            const float rowH = ImGui::GetTextLineHeight() + 8.0f;
+
+            // Left accent stripe
+            dl->AddRectFilled(rowStart, ImVec2(rowStart.x + 3.0f, rowStart.y + rowH),
+                              ev.acknowledged ? (accentU32 & 0x66FFFFFFu) : accentU32, 1.5f);
+
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 7.0f);
+            std::string rowText = std::string("[") + zd::events::severityLabel(ev.severity) + "]" +
+                                  (ev.acknowledged ? " " : "* ") + ev.title +
+                                  "  (" + ev.source +
+                                  (ev.occurrenceCount > 1 ? (", x" + std::to_string(ev.occurrenceCount)) : "") + ")";
+            if (ImGui::Selectable((rowText + "##psel_" + ev.id).c_str(), false, 0, ImVec2(clickW - 8.0f, rowH))) {
+                pendingRedirectEv = &ev;
             }
-            for (const auto& act : ev.actions) {
-                ImGui::SameLine();
-                if (act == "inspect_extensions" && ImGui::SmallButton(("Resolve##pa_ext_" + ev.id).c_str())) {
-                    selectSidebar(SidebarView::Extensions);
-                } else if (act == "retry_configure" && ImGui::SmallButton(("Retry Cfg##pa_cfg_" + ev.id).c_str())) {
-                    triggerConfigure();
-                } else if (act == "inspect_toolchain" && ImGui::SmallButton(("Toolchains##pa_tc_" + ev.id).c_str())) {
-                    selectSidebar(SidebarView::Extensions);
-                }
+            if (ImGui::IsItemHovered()) {
+                const std::string dest = pulseRedirectLabel(ev);
+                ImGui::SetTooltip("%s\nSource: %s | Code: %s%s\nClick to %s",
+                                  ev.message.empty() ? ev.title.c_str() : ev.message.c_str(),
+                                  ev.source.c_str(), ev.code.c_str(),
+                                  ev.resourceFile.empty() ? "" : ("\nFile: " + ev.resourceFile + ":" + std::to_string(ev.resourceLine)).c_str(),
+                                  dest.c_str());
             }
+
+            // Right-side action buttons (always visible, never clipped off screen)
+            ImGui::SameLine(0.0f, 4.0f);
             if (!ev.acknowledged) {
-                ImGui::SameLine();
                 if (ImGui::SmallButton(("Ack##pa_" + ev.id).c_str())) {
                     pulse_.acknowledge(ev.id);
+                    savePulse();
                 }
+                ImGui::SameLine(0.0f, 3.0f);
             }
-            if (indented) ImGui::Unindent(18.0f);
+            if (ImGui::SmallButton(("Go##pg_" + ev.id).c_str())) {
+                pendingRedirectEv = &ev;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s", pulseRedirectLabel(ev).c_str());
+            }
+            ImGui::SameLine(0.0f, 3.0f);
+            if (ImGui::SmallButton(("X##pd_" + ev.id).c_str())) {
+                pendingDismissId = ev.id;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Dismiss notification");
+            }
+            if (indented) ImGui::Unindent(16.0f);
         };
 
+        int rendered = 0;
         for (int i = static_cast<int>(list.size()) - 1; i >= 0; --i) {
             const auto& ev = list[static_cast<std::size_t>(i)];
-            if (!ev.parentEventId.empty()) continue; // rendered under root cause
-            if (pulseCategoryFilter_ >= 0 && static_cast<int>(ev.category) != pulseCategoryFilter_) continue;
+            // Only skip children whose parent is currently present in the visible list
+            if (!ev.parentEventId.empty() && presentIds.count(ev.parentEventId) > 0) continue;
+            if (!matchesFilter(ev)) continue;
 
+            ++rendered;
             const auto children = pulse_.consequencesOf(ev.id);
             if (!children.empty()) {
                 const std::string hdr = ev.title + " (" + std::to_string(children.size()) +
-                                        " consequence(s))##inc_" + ev.id;
+                                        " linked)##inc_" + ev.id;
                 if (ImGui::TreeNodeEx(hdr.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
                     drawEventRow(ev, false);
                     for (const auto& ch : children) {
@@ -5743,8 +5987,22 @@ void IdeShell::renderBottomNotifications() {
                 drawEventRow(ev, false);
             }
         }
+        if (rendered == 0 && !list.empty()) {
+            ImGui::TextDisabled("No notifications match the current filter.");
+        }
     }
-    ImGui::EndChild();
+    endHiddenScroll();
+
+    // Perform redirect / dismiss after iteration so references remain valid
+    if (pendingRedirectEv) {
+        const zd::events::PulseEvent copy = *pendingRedirectEv;
+        redirectPulseEvent(copy);
+        savePulse();
+    }
+    if (!pendingDismissId.empty()) {
+        pulse_.dismiss(pendingDismissId);
+        savePulse();
+    }
 }
 
 void IdeShell::renderCommandPaletteModal() {
@@ -7676,6 +7934,9 @@ void IdeShell::renderGitHeatmapModal() {
                                                       : IM_COL32(240, 78, 96, 255);
                 const ImVec2 a(cp.x + wk * (cell + gap), cp.y + day * (cell + gap));
                 dl->AddRectFilled(a, ImVec2(a.x + cell, a.y + cell), col, 2.0f);
+                if (ImGui::IsMouseHoveringRect(a, ImVec2(a.x + cell, a.y + cell))) {
+                    ImGui::SetTooltip("%d day(s) ago: %d commit(s)", 83 - idx, cnt);
+                }
             }
         }
         ImGui::Dummy(ImVec2(12 * (cell + gap), 7 * (cell + gap) + 6.0f));
@@ -7727,30 +7988,39 @@ void IdeShell::renderDepMatrixModal() {
 
     const std::size_t n = depMatrixReport_.modules.size();
     if (n > 0) {
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImVec2 op = ImGui::GetCursorScreenPos();
-        const float cell = 18.0f;
-        const float lblW = 140.0f;
-        for (std::size_t r = 0; r < n; ++r) {
-            dl->AddText(ImVec2(op.x, op.y + r * cell + 2.0f), palette::kAsh, depMatrixReport_.modules[r].c_str());
-            for (std::size_t c = 0; c < n; ++c) {
-                const ImVec2 a(op.x + lblW + c * cell, op.y + r * cell);
-                const bool edge = depMatrixReport_.adjacency[r][c] > 0;
-                const bool cyc = edge && depMatrixReport_.adjacency[c][r] > 0;
-                const ImU32 col = (r == c) ? IM_COL32(45, 52, 68, 255)
-                                : cyc ? palette::kCrimsonHot
-                                : edge ? palette::kIceBlue
-                                       : IM_COL32(22, 27, 36, 255);
-                dl->AddRectFilled(a, ImVec2(a.x + cell - 2.0f, a.y + cell - 2.0f), col, 2.0f);
-                if (edge && ImGui::IsMouseHoveringRect(a, ImVec2(a.x + cell, a.y + cell))) {
-                    ImGui::SetTooltip("%s  ->  %s%s",
-                                      depMatrixReport_.modulePaths[r].c_str(),
-                                      depMatrixReport_.modulePaths[c].c_str(),
-                                      cyc ? "\n(CYCLIC)" : "");
+        if (beginHiddenScroll("##dm_scroll", ImVec2(0, 0), true, ImGuiWindowFlags_HorizontalScrollbar)) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const ImVec2 op = ImGui::GetCursorScreenPos();
+            const float cell = 18.0f;
+            const float lblW = 148.0f;
+            for (std::size_t r = 0; r < n; ++r) {
+                dl->AddText(ImVec2(op.x, op.y + r * cell + 2.0f), palette::kAsh, depMatrixReport_.modules[r].c_str());
+                for (std::size_t c = 0; c < n; ++c) {
+                    const ImVec2 a(op.x + lblW + c * cell, op.y + r * cell);
+                    const bool edge = depMatrixReport_.adjacency[r][c] > 0;
+                    const bool cyc = edge && depMatrixReport_.adjacency[c][r] > 0;
+                    const ImU32 col = (r == c) ? IM_COL32(45, 52, 68, 255)
+                                    : cyc ? palette::kCrimsonHot
+                                    : edge ? palette::kIceBlue
+                                           : IM_COL32(22, 27, 36, 255);
+                    dl->AddRectFilled(a, ImVec2(a.x + cell - 2.0f, a.y + cell - 2.0f), col, 2.0f);
+                    if (ImGui::IsMouseHoveringRect(a, ImVec2(a.x + cell, a.y + cell))) {
+                        if (edge) {
+                            ImGui::SetTooltip("%s  ->  %s%s",
+                                              depMatrixReport_.modulePaths[r].c_str(),
+                                              depMatrixReport_.modulePaths[c].c_str(),
+                                              cyc ? "\n(CYCLIC)" : "");
+                        } else if (r != c) {
+                            ImGui::SetTooltip("%s / %s (no direct include)",
+                                              depMatrixReport_.modules[r].c_str(),
+                                              depMatrixReport_.modules[c].c_str());
+                        }
+                    }
                 }
             }
+            ImGui::Dummy(ImVec2(lblW + n * cell, n * cell + 12.0f));
         }
-        ImGui::Dummy(ImVec2(lblW + n * cell, n * cell + 12.0f));
+        endHiddenScroll();
     }
     ImGui::End();
 }
@@ -8646,7 +8916,7 @@ void IdeShell::renderDocGenModal() {
                  ImGui::GetWindowPos().y + 1.0f, palette::kIceBlue);
     ImGui::InputTextWithHint("Signature", "int compute(const Foo& a, int count = 0);", docSigBuf_, sizeof(docSigBuf_));
     if (ImGui::SmallButton("Generate")) {
-        docGenerated_ = zd::extensions::DocGenerator::generateDocstring(docSigBuf_);
+        docGenerated_ = docGenerator_.generateWithLease(docSigBuf_, opCoordinator_, &pulse_);
     }
     wrapBeforeButton("Grab Active Line");
     if (ImGui::SmallButton("Grab Active Line")) {
@@ -8654,7 +8924,7 @@ void IdeShell::renderDocGenModal() {
             int row = 0, col = 0;
             api->getCaret(row, col);
             std::snprintf(docSigBuf_, sizeof(docSigBuf_), "%s", api->line(row).c_str());
-            docGenerated_ = zd::extensions::DocGenerator::generateDocstring(docSigBuf_);
+            docGenerated_ = docGenerator_.generateWithLease(docSigBuf_, opCoordinator_, &pulse_);
         }
     }
     wrapBeforeButton("Copy##dg_cp");
@@ -8712,7 +8982,7 @@ void IdeShell::renderBloatModal() {
                                                zd::extensions::BinarySizeAnalyzer::kExtensionId,
                                                zd::resolver::LeaseMode::SharedRead);
         if (lease.valid()) {
-            bloatReport_ = zd::extensions::BinarySizeAnalyzer::parseNmSizeSort(bloatInputBuf_, 50, &pulse_);
+            bloatReport_ = binarySizeAnalyzer_.analyzeWithLease(bloatInputBuf_, 50, opCoordinator_, &pulse_);
             opCoordinator_.release(lease);
         }
     }
@@ -8897,7 +9167,7 @@ void IdeShell::renderHealthAuditModal() {
         in.todoFixmeBugs = td.fixmeCount + td.bugCount;
         in.missingIncludeGuards = includeReport_.missingGuards;
         in.missingSpdxHeaders = licenseReport_.missing;
-        healthReport_ = zd::extensions::ProjectHealthAudit::evaluate(in, &pulse_);
+        healthReport_ = healthAudit_.evaluateWithLease(in, opCoordinator_, &pulse_);
     };
 
     if (healthReport_.checks.empty()) runAudit();

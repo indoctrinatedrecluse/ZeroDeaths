@@ -285,6 +285,9 @@ class IdeShell {
     void renderBottomTests();
     void renderBottomDebugConsole();
     void renderBottomNotifications();
+    void redirectPulseEvent(const zd::events::PulseEvent& ev);
+    std::string pulseRedirectLabel(const zd::events::PulseEvent& ev) const;
+    bool closeTopModal();
     void runConflictAnalysis();
     std::filesystem::path findZdResolveSidecar() const;
     void refreshDebugStoppedState(std::int64_t threadId);
@@ -362,6 +365,8 @@ class IdeShell {
     char newFileBuf_[128]{};
     char aiModelOverrideBuf_[128]{};
     int pulseCategoryFilter_ = -1; // -1 = All
+    char pulseFilterBuf_[128]{};
+    bool pulseShowResolved_ = true;
     zd::events::EventHub pulse_;
     zd::toolchains::ToolchainInventory toolchainInv_;
     zd::extensions::ExtensionManager extManager_;

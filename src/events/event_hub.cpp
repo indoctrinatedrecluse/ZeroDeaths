@@ -235,6 +235,39 @@ void EventHub::acknowledgeAll() {
     }
 }
 
+bool EventHub::dismiss(const std::string& id) {
+    if (id.empty()) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t before = events_.size();
+    events_.erase(std::remove_if(events_.begin(), events_.end(),
+                                 [&](const PulseEvent& e) { return e.id == id; }),
+                  events_.end());
+    if (events_.size() == before) return false;
+    // Promote any child events whose root cause was dismissed so they remain visible
+    for (auto& e : events_) {
+        if (e.parentEventId == id) e.parentEventId.clear();
+    }
+    return true;
+}
+
+std::size_t EventHub::clearAcknowledged() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t before = events_.size();
+    events_.erase(std::remove_if(events_.begin(), events_.end(),
+                                 [](const PulseEvent& e) { return e.acknowledged || e.resolved; }),
+                  events_.end());
+    // Clear dangling parent pointers
+    for (auto& e : events_) {
+        if (e.parentEventId.empty()) continue;
+        bool parentAlive = false;
+        for (const auto& p : events_) {
+            if (p.id == e.parentEventId) { parentAlive = true; break; }
+        }
+        if (!parentAlive) e.parentEventId.clear();
+    }
+    return before - events_.size();
+}
+
 bool EventHub::resolve(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto& e : events_) {

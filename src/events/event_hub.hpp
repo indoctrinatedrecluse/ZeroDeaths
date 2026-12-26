@@ -74,6 +74,8 @@ class EventHub {
 
     bool acknowledge(const std::string& id);
     void acknowledgeAll();
+    bool dismiss(const std::string& id);
+    std::size_t clearAcknowledged();
     bool resolve(const std::string& id);
     /// Resolves every unresolved event whose `code` starts with `codePrefix`.
     std::size_t resolveByCodePrefix(const std::string& codePrefix);

@@ -144,6 +144,10 @@ This file tracks milestone progress, pinned component versions, verification det
     - **Header / Module Dependency Matrix** (`zd.ui.dep_matrix`, `src/extensions/dep_matrix.{hpp,cpp}`, `extensions/zd.dep_matrix/manifest.json`): real `#include "..."` N×N adjacency matrix highlighting cyclic include pairs in crimson.
     - **Structured Log & JSONL Stream Viewer** (`zd.ui.log_viewer`, `src/extensions/log_viewer.{hpp,cpp}`, `extensions/zd.log_viewer/manifest.json`): loads `.log`/`.jsonl` & Pulse journal with level detection, text filter, and color-coded table.
     - **Workspace Disk, LOC & Process HUD** (`zd.ui.perf_hud`, `src/extensions/workspace_hud.{hpp,cpp}`, `extensions/zd.workspace_hud/manifest.json`): real disk/LOC breakdown by language, top dirs/largest files, and live Windows host RAM & process working-set gauges.
+- **Pulse Notifications UX & Codebase Bugfix Run:**
+  - **Individual Dismiss & Clear All**: added thread-safe `EventHub::dismiss(id)` (automatically promoting orphaned child events so linked consequences never vanish) and `EventHub::clearAcknowledged()`, persisted immediately to `.zerodeaths/events.jsonl`.
+  - **Click-to-Redirect Routing**: clicking any notification row or `Go` button acknowledges it and redirects straight to `file:line`, the originating extension modal (all 38 extensions mapped), Git Studio → Actions, Problems, Explorer, Toolchains, AI Studio, or Terminal/Jobs with destination tooltips.
+  - **Polish & Bugfixes**: clickable toasts (dismiss + open Pulse), `Esc` closes top active modal, Pulse search box + wrapping filter pills + `Resolved` toggle, right-side action buttons pinned so they never clip, `ImGui` `beginHiddenScroll`/`endHiddenScroll` safety fix in Dependency Matrix, interactive commit-count tooltips in Git Heatmap, and full lease-guarded execution paths for `DocGenerator`, `BinarySizeAnalyzer`, `ProjectHealthAudit`, `CodeMinimap`, and `TelemetryStrip`.
 
 ---
 
