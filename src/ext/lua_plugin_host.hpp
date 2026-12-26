@@ -42,11 +42,15 @@ class LuaPluginHost {
     const std::vector<LuaScriptManifest>& scripts() const { return scripts_; }
     const std::vector<std::string>& logs() const { return logs_; }
 
+    /// Shuts down the Lua VM and clears loaded scripts/logs (for clean reload).
+    void reset();
+
   private:
     std::vector<LuaScriptManifest> scripts_;
     std::vector<std::string> logs_;
 #ifdef ZD_ENABLE_LUA
     void* luaState_ = nullptr;
+    void* hostCtx_ = nullptr;
 #endif
 };
 

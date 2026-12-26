@@ -485,6 +485,27 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
         auto extraLua = zd::ext::LuaPluginHost::discoverScripts(root / ".zerodeaths" / "plugins");
         discoveredLuaPlugins_.insert(discoveredLuaPlugins_.end(), extraLua.begin(), extraLua.end());
     }
+    if (zd::ext::LuaPluginHost::isLuaEnabled()) {
+        luaHost_.reset();
+        std::unordered_set<std::string> seenLuaIds;
+        for (auto& lp : discoveredLuaPlugins_) {
+            if (!seenLuaIds.insert(lp.id).second) continue;
+            std::string luaErr;
+            if (luaHost_.loadScript(lp.path, plugins_, &luaErr)) {
+                lp.loaded = true;
+            } else if (!luaErr.empty()) {
+                zd::events::PulseEvent lev;
+                lev.source = "ext.lua";
+                lev.category = zd::events::EventCategory::Extension;
+                lev.severity = zd::events::EventSeverity::Warning;
+                lev.code = "LUA_LOAD_ERROR";
+                lev.title = "Lua plugin failed: " + lp.id;
+                lev.message = luaErr;
+                pulse_.publish(std::move(lev));
+            }
+        }
+        plugins_.emitHook({"onProjectOpen", root.string()});
+    }
     toolchainInv_.scan();
     if (const auto* gh = toolchainInv_.findTool("gh"); gh && gh->found) {
         cachedGhExe_ = gh->path.string();
@@ -1235,6 +1256,7 @@ void IdeShell::pollBackgroundState() {
                 pulse_.resolveByCodePrefix("BUILD_FAILED");
                 statusMessage_ = "Build succeeded";
                 pushToast("Build succeeded", ToastKind::Success);
+                plugins_.emitHook({"onBuildComplete", "success"});
                 if (pendingRunAfterBuild_) {
                     pendingRunAfterBuild_ = false;
                     triggerRunSelectedTarget();
@@ -1242,6 +1264,7 @@ void IdeShell::pollBackgroundState() {
             } else {
                 pendingRunAfterBuild_ = false;
                 statusMessage_ = "Build failed (exit " + std::to_string(snap.exitCode) + ")";
+                plugins_.emitHook({"onBuildComplete", "failed"});
                 const std::string activeParent = pulse_.activeIncidentId();
                 zd::events::PulseEvent bldEv;
                 bldEv.source = "build.ninja";

@@ -72,7 +72,10 @@ $configureArgs = "cmake --preset $preset -DZD_ENABLE_TERMINAL=OFF" +
                  " -DCMAKE_DISABLE_FIND_PACKAGE_PCRE=ON" +
                  " -DCMAKE_DISABLE_FIND_PACKAGE_GSSAPI=ON"
 $vcpkgInstalled = Join-Path $buildDir "vcpkg_installed"
-if (Test-Path $vcpkgInstalled) {
+$vcpkgStampFile = Join-Path $vcpkgInstalled ".zd_vcpkg_json.sha256"
+$vcpkgJsonHash = (Get-FileHash (Join-Path $repoRoot "vcpkg.json") -Algorithm SHA256).Hash
+$prevStamp = if (Test-Path $vcpkgStampFile) { (Get-Content $vcpkgStampFile -Raw).Trim() } else { "" }
+if ((Test-Path $vcpkgInstalled) -and ($prevStamp -eq $vcpkgJsonHash)) {
     $configureArgs += " -DVCPKG_MANIFEST_INSTALL=OFF"
 }
 
@@ -90,6 +93,9 @@ Write-Host "[build.ps1] Preset: $preset"
 cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
+}
+if (Test-Path $vcpkgInstalled) {
+    Set-Content -Path $vcpkgStampFile -Value $vcpkgJsonHash -NoNewline -Encoding ASCII
 }
 
 if ($ConfigureOnly) {

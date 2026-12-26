@@ -492,6 +492,7 @@ class IdeShell {
     char extFilterBuf_[128]{};
     int extKindFilter_ = 0; // 0=All, 1=Feature/UI, 2=Tool/Build, 3=Analyzer, 4=Core/SDK
     bool graphCompactMode_ = true;
+    zd::ext::LuaPluginHost luaHost_;
     std::vector<zd::ext::LuaScriptManifest> discoveredLuaPlugins_;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;

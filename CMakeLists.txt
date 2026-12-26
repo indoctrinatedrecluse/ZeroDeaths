@@ -18,7 +18,7 @@ option(ZD_ENABLE_TERMINAL "Enable Ned embedded terminal (BUSL-1.1; OFF for pure 
 option(ZD_ENABLE_GIT      "Enable libgit2 integration via Ned" ON)
 option(ZD_ENABLE_LSP      "Enable LSP client (clangd) via Ned" ON)
 option(ZD_ENABLE_SHADERS  "Enable Ned CRT/postprocess shaders" OFF)
-option(ZD_ENABLE_LUA      "Enable optional Lua 5.4 plugin host" OFF)
+option(ZD_ENABLE_LUA      "Enable Lua 5.4/5.5 plugin host" ON)
 option(ZD_ENABLE_EXTISM   "Enable optional Extism WASM plugin host (BSD-3-Clause)" OFF)
 
 # Mirror toggles onto Ned before add_subdirectory
@@ -229,7 +229,7 @@ if(WIN32)
   target_link_libraries(zerodeaths_core PUBLIC crypt32 advapi32 bcrypt wintrust)
 endif()
 if(ZD_ENABLE_LUA)
-  find_package(Lua 5.4 REQUIRED)
+  find_package(Lua REQUIRED)
   target_compile_definitions(zerodeaths_core PUBLIC ZD_ENABLE_LUA=1)
   target_include_directories(zerodeaths_core PRIVATE ${LUA_INCLUDE_DIR})
   target_link_libraries(zerodeaths_core PUBLIC ${LUA_LIBRARIES})

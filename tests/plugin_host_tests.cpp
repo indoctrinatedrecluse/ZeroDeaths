@@ -48,17 +48,47 @@ int main() {
     std::filesystem::create_directories(tmpDir, ec);
     {
         std::ofstream luaOut(tmpDir / "alpha.lua");
-        luaOut << "zd.log('hello')\n";
+        luaOut << "zd.log('hello:' .. zd.version())\n"
+                  "zd.register_command('lua.alpha_cmd', 'Alpha Cmd', 'Plugin', function()\n"
+                  "    zd.log('cmd_executed')\n"
+                  "    return true\n"
+                  "end)\n"
+                  "zd.on('onAlphaHook', function(p)\n"
+                  "    zd.log('hook:' .. tostring(p))\n"
+                  "end)\n";
+    }
+    {
+        std::ofstream badLua(tmpDir / "broken.lua");
+        badLua << "function syntax_error(\n";
     }
     const auto luaScripts = zd::ext::LuaPluginHost::discoverScripts(tmpDir);
-    check(luaScripts.size() == 1 && luaScripts[0].id == "alpha", "LuaPluginHost discovers .lua scripts");
+    check(luaScripts.size() == 2 && luaScripts[0].id == "alpha", "LuaPluginHost discovers .lua scripts");
     zd::ext::LuaPluginHost luaHost;
     std::string luaErr;
     const bool luaLoaded = luaHost.loadScript(tmpDir / "alpha.lua", reg, &luaErr);
     if (!zd::ext::LuaPluginHost::isLuaEnabled()) {
         check(!luaLoaded && !luaErr.empty(), "Disabled Lua host reports clear opt-in message");
     } else {
-        check(luaLoaded, "Enabled Lua host loads script cleanly");
+        check(luaLoaded, "Enabled Lua host loads alpha.lua cleanly");
+        check(!luaHost.logs().empty() && luaHost.logs()[0] == "hello:0.2.0",
+              "Lua script calls zd.log() and zd.version()");
+        check(reg.executeCommand("lua.alpha_cmd"), "Lua-registered command executes cleanly");
+        reg.emitHook({"onAlphaHook", "42"});
+        bool sawCmd = false, sawHook = false;
+        for (const auto& l : luaHost.logs()) {
+            if (l == "cmd_executed") sawCmd = true;
+            if (l == "hook:42") sawHook = true;
+        }
+        check(sawCmd && sawHook, "Lua command & hook callbacks both logged output");
+
+        // Syntax error reporting
+        std::string synErr;
+        check(!luaHost.loadScript(tmpDir / "broken.lua", reg, &synErr) && !synErr.empty(),
+              "Lua host reports syntax error cleanly without crashing");
+
+        // Reset & multi-host isolation check
+        luaHost.reset();
+        check(luaHost.scripts().empty() && luaHost.logs().empty(), "LuaPluginHost::reset() clears state");
     }
 
     // 3. Extism WASM plugin host header validation & discovery

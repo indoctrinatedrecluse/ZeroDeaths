@@ -32,6 +32,11 @@ int luaZdLog(lua_State* L) {
     return 0;
 }
 
+int luaZdVersion(lua_State* L) {
+    lua_pushstring(L, "0.2.0");
+    return 1;
+}
+
 int luaZdRegisterCommand(lua_State* L) {
     auto* ctx = static_cast<LuaHostContext*>(lua_touserdata(L, lua_upvalueindex(1)));
     if (!ctx || !ctx->registry) return 0;
@@ -84,12 +89,22 @@ int luaZdOnHook(lua_State* L) {
 LuaPluginHost::LuaPluginHost() = default;
 
 LuaPluginHost::~LuaPluginHost() {
+    reset();
+}
+
+void LuaPluginHost::reset() {
 #ifdef ZD_ENABLE_LUA
     if (luaState_) {
         lua_close(static_cast<lua_State*>(luaState_));
         luaState_ = nullptr;
     }
+    if (hostCtx_) {
+        delete static_cast<LuaHostContext*>(hostCtx_);
+        hostCtx_ = nullptr;
+    }
 #endif
+    scripts_.clear();
+    logs_.clear();
 }
 
 bool LuaPluginHost::isLuaEnabled() {
@@ -131,22 +146,29 @@ bool LuaPluginHost::loadScript(const std::filesystem::path& scriptPath,
         }
         luaL_openlibs(L);
         luaState_ = L;
+        auto* ctx = new LuaHostContext();
+        ctx->registry = &registry;
+        ctx->logs = &logs_;
+        hostCtx_ = ctx;
     }
     auto* L = static_cast<lua_State*>(luaState_);
-    static LuaHostContext ctx;
-    ctx.registry = &registry;
-    ctx.logs = &logs_;
+    auto* ctx = static_cast<LuaHostContext*>(hostCtx_);
+    ctx->registry = &registry;
+    ctx->logs = &logs_;
 
     lua_newtable(L);
-    lua_pushlightuserdata(L, &ctx);
+    lua_pushlightuserdata(L, ctx);
     lua_pushcclosure(L, luaZdLog, 1);
     lua_setfield(L, -2, "log");
 
-    lua_pushlightuserdata(L, &ctx);
+    lua_pushcfunction(L, luaZdVersion);
+    lua_setfield(L, -2, "version");
+
+    lua_pushlightuserdata(L, ctx);
     lua_pushcclosure(L, luaZdRegisterCommand, 1);
     lua_setfield(L, -2, "register_command");
 
-    lua_pushlightuserdata(L, &ctx);
+    lua_pushlightuserdata(L, ctx);
     lua_pushcclosure(L, luaZdOnHook, 1);
     lua_setfield(L, -2, "on");
 
@@ -156,6 +178,7 @@ bool LuaPluginHost::loadScript(const std::filesystem::path& scriptPath,
         const char* err = lua_tostring(L, -1);
         if (errorOut) *errorOut = err ? std::string(err) : "Lua script execution error";
         lua_pop(L, 1);
+        scripts_.push_back({scriptPath.stem().string(), scriptPath, false});
         return false;
     }
     scripts_.push_back({scriptPath.stem().string(), scriptPath, true});
@@ -164,7 +187,7 @@ bool LuaPluginHost::loadScript(const std::filesystem::path& scriptPath,
     (void)registry;
     scripts_.push_back({scriptPath.stem().string(), scriptPath, false});
     if (errorOut) {
-        *errorOut = "Lua 5.4 host is disabled in this build (reconfigure with -DZD_ENABLE_LUA=ON)";
+        *errorOut = "Lua plugin host is disabled in this build (reconfigure with -DZD_ENABLE_LUA=ON)";
     }
     return false;
 #endif

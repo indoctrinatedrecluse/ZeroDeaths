@@ -270,11 +270,32 @@ void IdeShell::renderSidebarExtensions() {
                               wp.validWasmHeader ? "valid wasm" : "bad hdr",
                               wp.sizeBytes);
         }
-        ImGui::TextDisabled("Lua 5.4: %s  |  %zu found",
-                            zd::ext::LuaPluginHost::isLuaEnabled() ? "on" : "off",
-                            discoveredLuaPlugins_.size());
+        ImGui::TextDisabled("Lua: %s  |  %zu found  |  %zu logs",
+                            zd::ext::LuaPluginHost::isLuaEnabled() ? "enabled" : "off",
+                            discoveredLuaPlugins_.size(),
+                            luaHost_.logs().size());
+        if (zd::ext::LuaPluginHost::isLuaEnabled()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reload##lua_rel")) {
+                luaHost_.reset();
+                std::unordered_set<std::string> seen;
+                for (auto& lp : discoveredLuaPlugins_) {
+                    if (!seen.insert(lp.id).second) continue;
+                    std::string err;
+                    lp.loaded = luaHost_.loadScript(lp.path, plugins_, &err);
+                    if (!lp.loaded && !err.empty()) pushToast("Lua error: " + err, ToastKind::Warning);
+                }
+                pushToast("Reloaded Lua plugins", ToastKind::Success);
+            }
+        }
         for (const auto& lp : discoveredLuaPlugins_) {
-            ImGui::BulletText("%s.lua", lp.id.c_str());
+            ImGui::BulletText("%s.lua (%s)", lp.id.c_str(), lp.loaded ? "loaded" : "idle");
+        }
+        if (!luaHost_.logs().empty() && ImGui::TreeNode("Lua Logs")) {
+            for (const auto& line : luaHost_.logs()) {
+                ImGui::TextDisabled("  %s", line.c_str());
+            }
+            ImGui::TreePop();
         }
     }
 

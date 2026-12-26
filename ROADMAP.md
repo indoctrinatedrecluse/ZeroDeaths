@@ -216,7 +216,13 @@ This file tracks milestone progress, pinned component versions, verification det
     - Added `shell_internal::clampModalSize(...)` and clamped `28` modals to viewport dimensions (prevents overflow at 1280×720 and `1.42x–1.85x` UI scale); verified `beginHiddenScroll`/`endHiddenScroll` balanced (`42/42`).
     - Added `tests/plugin_host_tests.cpp` covering `PluginRegistry`, `LuaPluginHost` discovery/opt-in seam, and `WasmExtensionHost` header validation/discovery (`24/24` CTest passing).
     - Added `linux-build-check` job (`ubuntu-latest`, `continue-on-error: true` during initial validation) to `.github/workflows/ci.yml` and documented the Azure Trusted Signing / OV-EV swap path in `scripts/sign-binaries.ps1`.
+  - Live Lua Plugin Host enabled by default (`ZD_ENABLE_LUA=ON`):
+    - Added `"lua"` (`5.5.0`, MIT) to `vcpkg.json` and `liblua5.4-dev` to Linux CI; updated `THIRD_PARTY_NOTICES.md`.
+    - Fixed `static LuaHostContext` bug in `src/ext/lua_plugin_host.{hpp,cpp}` (per-instance `hostCtx_`, `reset()`, and `zd.version()`).
+    - Auto-loads discovered `.lua` plugins on workspace open, fires `onProjectOpen` / `onBuildComplete` hooks, and adds `Reload` + `Lua Logs` in Foundry & Resolve.
+    - Verified live Lua execution (`zd.log`, `zd.version`, `zd.register_command`, `zd.on`, syntax error reporting, reset) in `zerodeaths_plugin_host_tests` (`24/24` CTest passing).
+    - Updated `scripts/build.ps1` with a `vcpkg.json` SHA-256 stamp so manifest updates auto-reinstall dependencies.
 - Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
   - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and turn `linux-build-check` strict once Ubuntu CI passes.
-  - Install Lua 5.4 / Extism native SDKs when enabling `-DZD_ENABLE_LUA=ON` / `-DZD_ENABLE_EXTISM=ON` builds.
+  - Optionally install Extism native SDK if enabling `-DZD_ENABLE_EXTISM=ON`.
