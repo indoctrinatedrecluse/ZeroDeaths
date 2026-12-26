@@ -2,6 +2,7 @@
 // Proprietary — see LICENSE file.
 
 #include "core/crash_reporter.hpp"
+#include "core/version.hpp"
 #include "ui/ide_shell.hpp"
 #include "ui/ide_shell_internal.hpp"
 #include "ui/theme.hpp"
@@ -129,7 +130,7 @@ void IdeShell::renderLicenseManagerModal() {
     if (ImGui::Button(busy ? "Working..." : "Activate License") && !busy) {
         const std::string k = licKeyBuf_, u = licUserBuf_, pw = licPassBuf_;
         pendingLicOp_ = std::async(std::launch::async, [this, k, u, pw]() {
-            return licenseMgr_.activate(k, u, pw, "0.2.0");
+            return licenseMgr_.activate(k, u, pw, ZD_APP_VERSION);
         });
     }
     ImGui::SameLine();
@@ -171,7 +172,7 @@ void IdeShell::renderLicenseManagerModal() {
 void IdeShell::startAsyncUpdateCheck(bool manual) {
     if (pendingUpdateCheck_.has_value()) return;
     pendingUpdateCheck_ = std::async(std::launch::async, [this]() {
-        return autoUpdater_.checkForUpdates("0.2.0");
+        return autoUpdater_.checkForUpdates(ZD_APP_VERSION);
     });
     if (manual) pushToast("Checking for Zero Deaths updates...", ToastKind::Info);
 }
@@ -562,7 +563,7 @@ void IdeShell::exportDiagnosticsBundle() {
         logs.push_back("[" + ev.source + "][" + ev.code + "] " + ev.title + " — " + ev.message);
     }
     const auto outDir = zd::core::CrashReporter::defaultCrashDir().parent_path() / "diagnostics_bundle";
-    const auto res = zd::core::CrashReporter::exportDiagnosticsBundle(outDir, workspaceRoot_, logs, "0.2.0");
+    const auto res = zd::core::CrashReporter::exportDiagnosticsBundle(outDir, workspaceRoot_, logs, ZD_APP_VERSION);
     if (res.ok) {
         pushToast("Exported redacted diagnostics (" + std::to_string(res.filesWritten.size()) + " files)",
                   ToastKind::Success);

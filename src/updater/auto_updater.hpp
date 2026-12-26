@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/version.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -13,7 +15,7 @@ namespace zd::updater {
 struct UpdateInfo {
     bool checked = false;
     bool updateAvailable = false;
-    std::string currentVersion = "0.2.0";
+    std::string currentVersion = ZD_APP_VERSION;
     std::string latestVersion;
     std::string releaseTitle;
     std::string releaseNotesMarkdown;
@@ -69,7 +71,7 @@ class AutoUpdater {
         const std::filesystem::path& filePath,
         const std::string& pinnedThumbprint = kPinnedCertThumbprint);
 
-    UpdateInfo checkForUpdates(const std::string& currentVer = "0.2.0") const;
+    UpdateInfo checkForUpdates(const std::string& currentVer = ZD_APP_VERSION) const;
 
     bool downloadUpdate(const std::string& url,
                         const std::filesystem::path& destPath,

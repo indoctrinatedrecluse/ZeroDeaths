@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ai/acp_session.hpp"
+#include "core/version.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -260,7 +261,7 @@ json AcpSessionManager::buildInitializeRequest(int id) {
         {"method", "initialize"},
         {"params", {
             {"protocolVersion", 1},
-            {"clientInfo", {{"name", "Zero Deaths"}, {"version", "0.2.0"}}},
+            {"clientInfo", {{"name", "Zero Deaths"}, {"version", ZD_APP_VERSION}}},
             {"clientCapabilities", {{"fs", {{"readTextFile", true}, {"writeTextFile", false}}}}},
         }},
     };

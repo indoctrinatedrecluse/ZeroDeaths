@@ -26,7 +26,7 @@ namespace zd::core {
 namespace {
 
 std::string gCrashDirStr;
-std::string gAppVersion = "0.2.0";
+std::string gAppVersion = ZD_APP_VERSION;
 
 std::string utcTimestampCompact() {
     const auto now = std::chrono::system_clock::now();

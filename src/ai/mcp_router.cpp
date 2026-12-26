@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "ai/mcp_router.hpp"
+#include "core/version.hpp"
 
 #include <algorithm>
 
@@ -191,7 +192,7 @@ json McpRouter::handleJsonRpc(const json& request) const {
             {"id", id},
             {"result", {
                 {"protocolVersion", "2024-11-05"},
-                {"serverInfo", {{"name", "ZeroDeaths-MCP"}, {"version", "0.2.0"}}},
+                {"serverInfo", {{"name", "ZeroDeaths-MCP"}, {"version", ZD_APP_VERSION}}},
                 {"capabilities", {{"tools", json::object()}}},
             }},
         };

@@ -1,6 +1,7 @@
 // Copyright 2026 ZeroDeaths Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#include "core/version.hpp"
 #include "ext/lua_plugin_host.hpp"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ int luaZdLog(lua_State* L) {
 }
 
 int luaZdVersion(lua_State* L) {
-    lua_pushstring(L, "0.2.0");
+    lua_pushstring(L, ZD_APP_VERSION);
     return 1;
 }
 

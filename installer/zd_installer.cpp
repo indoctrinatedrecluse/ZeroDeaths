@@ -50,7 +50,7 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kAppVersion = L"0.2.0";
+constexpr const wchar_t* kAppVersion = L"0.3.0";
 constexpr const wchar_t* kInstallRegKey = L"Software\\ZeroDeaths";
 constexpr const wchar_t* kUninstallRegKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroDeaths";
 constexpr const char kSfxMagic[8] = {'Z', 'D', 'S', 'E', 'T', 'U', 'P', '1'};
@@ -492,7 +492,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, VARIABLE_PITCH, L"Segoe UI");
 
-        HWND hTitle = CreateWindowW(L"STATIC", L"ZERO DEATHS  —  SETUP v0.2.0",
+        HWND hTitle = CreateWindowW(L"STATIC", L"ZERO DEATHS  —  SETUP v0.3.0",
                                     WS_VISIBLE | WS_CHILD, 24, 18, 490, 34, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(hTitle, WM_SETFONT, reinterpret_cast<WPARAM>(gTitleFont), TRUE);
 
@@ -658,7 +658,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     const int w = 552, h = 420;
     const int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     const int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Zero Deaths Setup v0.2.0",
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Zero Deaths Setup v0.3.0",
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 sx, sy, w, h, nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nCmdShow);

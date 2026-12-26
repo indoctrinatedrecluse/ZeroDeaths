@@ -81,7 +81,6 @@ jobs:
 
   linux-build-check:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - name: Checkout repository with pinned submodules
         uses: actions/checkout@v4

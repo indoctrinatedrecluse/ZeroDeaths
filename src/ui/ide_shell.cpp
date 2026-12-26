@@ -7,6 +7,7 @@
 #include "build/extra_providers.hpp"
 #include "core/crash_reporter.hpp"
 #include "core/ide_state.hpp"
+#include "core/version.hpp"
 #include "process/ansi_parser.hpp"
 #include "ui/skull_icons.hpp"
 #include "ui/theme.hpp"
@@ -2572,7 +2573,7 @@ void IdeShell::renderTitleBar() {
         const ImVec2 ts = ImGui::CalcTextSize(title);
         ImGui::SetCursorPos(ImVec2(x, (h - ts.y) * 0.5f));
         ImGui::TextColored(palette::ivoryVec(), "%s", title);
-        const char* ver = "v0.2";
+        const char* ver = ZD_APP_VERSION_SHORT;
         const ImVec2 vs = ImGui::CalcTextSize(ver);
         const float badgeW = std::max(vs.y + 4.0f, vs.x + 12.0f);
         x += ts.x + 12.0f;
@@ -5744,7 +5745,7 @@ void IdeShell::renderStatusBar() {
         pill("lldb-dap", toolchain_.lldbDap.found);
         pill("jj", toolchain_.jj.found);
 
-        std::string right = "C++20  •  UTF-8  •  Zero Deaths v0.2.0";
+        std::string right = "C++20  •  UTF-8  •  Zero Deaths v" ZD_APP_VERSION;
         if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
             right = std::filesystem::path(api->path()).filename().string() + "  •  " + right;
         }
@@ -5779,7 +5780,7 @@ void IdeShell::renderAboutModal() {
     }
     ImGui::BeginGroup();
     ImGui::TextColored(palette::ivoryVec(), "ZERO DEATHS C/C++ IDE");
-    ImGui::TextColored(palette::goldVec(), "Version 0.2.0  |  Author: Abhishek Mitra (indoctrinatedrecluse)");
+    ImGui::TextColored(palette::goldVec(), "Version " ZD_APP_VERSION "  |  Author: Abhishek Mitra (indoctrinatedrecluse)");
     ImGui::Spacing();
     if (ImGui::SmallButton("GitHub Profile")) openUrlInBrowser("https://github.com/indoctrinatedrecluse/");
     ImGui::SameLine();

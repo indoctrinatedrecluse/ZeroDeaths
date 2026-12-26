@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(ZeroDeaths
-  VERSION 0.2.0
+  VERSION 0.3.0
   DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
   LANGUAGES C CXX
 )
@@ -62,6 +62,8 @@ elseif(WIN32)
   set(USE_REGEX "builtin" CACHE STRING "" FORCE)
 elseif(UNIX)
   add_compile_definitions(PLATFORM_LINUX _GNU_SOURCE _DEFAULT_SOURCE)
+  set(CMAKE_DISABLE_FIND_PACKAGE_GSSAPI ON CACHE BOOL "" FORCE)
+  set(USE_AUTH_NEGOTIATE "OFF" CACHE STRING "" FORCE)
 endif()
 
 # Pull Ned as an embedded subdirectory (no forks or patches to upstream Ned)
@@ -217,6 +219,10 @@ add_library(zerodeaths_core STATIC
 target_include_directories(zerodeaths_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${NED_ROOT}/lib" # json.hpp (nlohmann/json, MIT)
+)
+target_compile_definitions(zerodeaths_core PUBLIC
+  ZD_APP_VERSION="${PROJECT_VERSION}"
+  ZD_APP_VERSION_SHORT="v${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
 )
 find_package(CURL REQUIRED)
 target_link_libraries(zerodeaths_core PUBLIC

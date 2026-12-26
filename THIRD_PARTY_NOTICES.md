@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-ZeroDeaths is licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE)).
+ZeroDeaths is proprietary software (**All Rights Reserved**, see [LICENSE](LICENSE)). Third-party dependencies listed below remain under their respective open-source licenses.
 
 This file tracks upstream repositories embedded, linked, invoked as external tools, or consulted as architectural references. As dependencies are pinned to specific commits/releases, their exact version tags and full license texts must be recorded here and preserved in distributions.
 

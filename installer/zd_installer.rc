@@ -3,8 +3,8 @@
 1 ICON "../resources/icons/zerodeaths.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN
@@ -12,11 +12,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Abhishek Mitra (indoctrinatedrecluse)"
             VALUE "FileDescription", "Zero Deaths Setup Installer"
-            VALUE "FileVersion", "0.2.0.0"
+            VALUE "FileVersion", "0.3.0.0"
             VALUE "InternalName", "ZeroDeaths-Setup"
             VALUE "OriginalFilename", "ZeroDeaths-Setup-win-x64.exe"
             VALUE "ProductName", "Zero Deaths Setup"
-            VALUE "ProductVersion", "0.2.0.0"
+            VALUE "ProductVersion", "0.3.0.0"
             VALUE "LegalCopyright", "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)"
         END
     END

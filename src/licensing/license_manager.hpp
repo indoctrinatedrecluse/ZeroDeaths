@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/version.hpp"
+
 #include <cstdint>
 #include <string>
 
@@ -78,7 +80,7 @@ class LicenseManager {
     LicenseOpResult activate(const std::string& licenseKey,
                              const std::string& username,
                              const std::string& password,
-                             const std::string& appVersion = "0.2.0");
+                             const std::string& appVersion = ZD_APP_VERSION);
 
     /// Validates active paid license heartbeat via POST /api/v1/license/validate.
     LicenseOpResult revalidate();

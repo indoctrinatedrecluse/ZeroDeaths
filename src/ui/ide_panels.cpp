@@ -1,6 +1,7 @@
 // Copyright 2026 ZeroDeaths Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#include "core/version.hpp"
 #include "ui/ide_panels.hpp"
 
 #include "workbench.h"
@@ -254,7 +255,7 @@ void IdePanels::renderAboutModal() {
     }
     ImGui::BeginGroup();
     ImGui::Text("Zero Deaths C/C++ IDE");
-    ImGui::TextDisabled("Version 0.2.0  •  Apache License 2.0");
+    ImGui::TextDisabled("Version " ZD_APP_VERSION "  •  All Rights Reserved (see LICENSE)");
     ImGui::Spacing();
     ImGui::TextWrapped("Built on Ned (MIT), Dear ImGui (MIT), Tree-sitter (MIT), "
                        "LLVM/clangd/lldb-dap (Apache-2.0 WITH LLVM-exception), "

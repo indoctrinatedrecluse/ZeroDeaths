@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 // Proprietary — see LICENSE file.
 
+#include "core/version.hpp"
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/wasm_extension_host.hpp"
@@ -70,7 +71,7 @@ int main() {
         check(!luaLoaded && !luaErr.empty(), "Disabled Lua host reports clear opt-in message");
     } else {
         check(luaLoaded, "Enabled Lua host loads alpha.lua cleanly");
-        check(!luaHost.logs().empty() && luaHost.logs()[0] == "hello:0.2.0",
+        check(!luaHost.logs().empty() && luaHost.logs()[0] == std::string("hello:") + ZD_APP_VERSION,
               "Lua script calls zd.log() and zd.version()");
         check(reg.executeCommand("lua.alpha_cmd"), "Lua-registered command executes cleanly");
         reg.emitHook({"onAlphaHook", "42"});

@@ -316,7 +316,7 @@ UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 12L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/0.2.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
     long code = 0;
     const CURLcode rc = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
@@ -341,7 +341,7 @@ UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
             curl_easy_setopt(c2, CURLOPT_WRITEDATA, &sumsBody);
             curl_easy_setopt(c2, CURLOPT_TIMEOUT, 10L);
             curl_easy_setopt(c2, CURLOPT_FOLLOWLOCATION, 1L);
-            curl_easy_setopt(c2, CURLOPT_USERAGENT, "ZeroDeaths-Updater/0.2.0");
+            curl_easy_setopt(c2, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
             if (curl_easy_perform(c2) == CURLE_OK) {
                 info.expectedSha256 = lookupSha256InSums(sumsBody, info.assetName);
             }
@@ -389,7 +389,7 @@ bool AutoUpdater::downloadUpdate(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 300L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/0.2.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
     const CURLcode rc = curl_easy_perform(curl);
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);

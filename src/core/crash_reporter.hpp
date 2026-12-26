@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "core/version.hpp"
+
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -34,7 +36,7 @@ class CrashReporter {
         const std::filesystem::path& outDir,
         const std::filesystem::path& workspaceRoot,
         const std::vector<std::string>& recentLogs = {},
-        const std::string& appVersion = "0.2.0");
+        const std::string& appVersion = ZD_APP_VERSION);
 
     static std::vector<std::filesystem::path> listCrashReports(
         const std::filesystem::path& crashDir = defaultCrashDir());

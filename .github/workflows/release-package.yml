@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Tag name (e.g. v0.2.0)"
+        description: "Tag name (e.g. v0.3.0)"
         required: false
         type: string
         default: ""
@@ -111,7 +111,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = "${{ github.ref_name }}".TrimStart('v')
-          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "master") { $ver = "0.2.0" }
+          if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "master") { $ver = "0.3.0" }
           .\scripts\pack-installer.ps1 -BuildDir build/win-x64-release -OutDir dist -Version $ver
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

@@ -3,6 +3,36 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Live Lua Plugin Host Enabled by Default (`ZD_ENABLE_LUA=ON`)**:
+  - Added `lua` (`5.5.0`, MIT via `vcpkg`) and `liblua5.4-dev` (Ubuntu CI) with full MIT attribution in `THIRD_PARTY_NOTICES.md`.
+  - Auto-loads discovered `.lua` plugins on workspace open, emits `onProjectOpen` & `onBuildComplete` lifecycle hooks, reports load failures to Pulse (`LUA_LOAD_ERROR`), and exposes **`Reload`** + **`Lua Logs`** in Foundry & Resolve.
+  - Fixed per-instance `LuaHostContext` ownership (replaces static context), added `zd.version()` and `reset()`, and added live execution unit tests (`tests/plugin_host_tests.cpp`).
+- **Ned Canvas LSP & Inline AI Ghost-Text Completion (`src/ai/ghost_completer.{hpp,cpp}`, `src/ui/ide_shell_lsp_ghost.cpp`)**:
+  - Wired real **`F12`** Go to Definition, **`Shift+F12`** Find All References, **`Ctrl+I`** Symbol Hover Info, and Restart Language Server directly to Ned's `workbench_.lspClient` (zero patches to `third_party/ned`).
+  - Added **`F2`** workspace-wide whole-word Symbol Rename modal with match preview, `OperationCoordinator` exclusive-write lease, atomic WAL saves, and caret-preserving reload.
+  - Added **`Alt+\`** debounced inline AI Ghost-Text Completion routed through `ModelRouter::selectForTask(InlineCompletion)` + `SecretVault` API keys/endpoints, rendered at Ned's exact caret coordinates (`Tab` accept, `Esc` dismiss, auto-clears on caret move).
+- **Auto-Updater Integrity & Crash Diagnostics**:
+  - `AutoUpdater` now fetches release `SHA256SUMS.txt`, computes Windows CNG `BCrypt` SHA-256 digests, and verifies Windows Authenticode signatures (`WinVerifyTrust` + pinned publisher thumbprint), rejecting tampered/corrupted downloads.
+  - Added `CrashReporter` (`src/core/crash_reporter.{hpp,cpp}`): Windows SEH minidump / POSIX signal handlers and **`Help -> Export Diagnostics Bundle...`** (redacting API keys, tokens, passwords, and license keys).
+- **Workflow, Explorer & Debugger Ergonomics**:
+  - Added Explorer right-click **`Rename...`**, **`Duplicate`** (atomic WAL save), and **`Delete...`** (pre-delete WAL backup + lease guard).
+  - Added inline **Watch Expressions**, conditional breakpoint tooltips, and **`View Disasm (-S -O2)`** in the Debug sidebar.
+  - Added `McpRouter::registerIntelligenceTools` (live merged diagnostics, CTest results, workspace summary), ACP `session/cancel` (**`Cancel Turn`** button), and one-click **`Isolate`** Agent worktree launcher.
+- **Single-Source Version Macro (`src/core/version.hpp`) & Hardened CI**:
+  - Centralized `ZD_APP_VERSION` / `ZD_APP_VERSION_SHORT` from CMake `PROJECT_VERSION` across updater, licensing, crash reporter, MCP/ACP, Lua `zd.version()`, title bar, status bar, and About modal.
+  - Added `vcpkg-overlay-ports/fontconfig/` (4 verified mirrors for `fontconfig-2.17.1.tar.xz`), `actions/cache@v4` for both `vcpkg` and Cargo, `rust-sidecars` CI job, and strict Linux CI build (`linux-build-check` with `USE_AUTH_NEGOTIATE=OFF`).
+  - Added `vcpkg.json` SHA-256 auto-reinstall stamp in `scripts/build.ps1` and config-matched Rust sidecar staging in `CMakeLists.txt`.
+
+### Changed
+- Extracted `1,256` lines from `src/ui/ide_shell.cpp` into `src/ui/ide_shell_pulse_palette.cpp` (`10,491 → 9,235` lines).
+- Clamped **28 modals** via `shell_internal::clampModalSize(...)` to prevent overflow on 1280×720 and `1.42x–1.85x` UI scale.
+- Updated stale `Apache-2.0` labels in `THIRD_PARTY_NOTICES.md` and `ide_panels.cpp` to reflect the proprietary `LICENSE`.
+- Added `-SkipSmokeLaunch` PE header verification + Authenticode check in `scripts/verify-dist.ps1` for headless CI runners.
+- Added `zerodeaths_hardening_suite_tests`, `zerodeaths_lsp_ghost_tests`, and `zerodeaths_plugin_host_tests` (**24/24** CTest suites passing).
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
