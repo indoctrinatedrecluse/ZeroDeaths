@@ -164,6 +164,8 @@ IdeShell::IdeShell(Workbench& workbench,
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
     aiChatSuite_.registerWithIde(extManager_, &pulse_);
+    languagePack_.registerWithIde(extManager_, &pulse_);
+    zd::updater::AutoUpdater::cleanupOldTempFiles();
     if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
@@ -250,13 +252,19 @@ IdeShell::IdeShell(Workbench& workbench,
             } else if (id == 2 && msg.contains("result") && msg["result"].is_object()) {
                 std::lock_guard<std::mutex> lock(aiChatMutex_);
                 acpSessionId_ = msg["result"].value("sessionId", std::string{});
-                aiChatHistory_.push_back({false, "[zd-ai] Connected (ACP v1 session " + acpSessionId_ + ")"});
+                const std::string line = "[zd-ai] Connected (ACP v1 session " + acpSessionId_ + ")";
+                aiChatHistory_.push_back({false, line});
+                pendingAcpEvents_.push_back({AcpUiEvent::Kind::Info, "", line, ""});
             } else if (id >= 3) {
                 std::lock_guard<std::mutex> lock(aiChatMutex_);
                 aiWaitingReply_ = false;
                 aiStreamingBubbleOpen_ = false;
                 if (msg.contains("error") && msg["error"].is_object()) {
-                    aiChatHistory_.push_back({false, "[zd-ai error] " + msg["error"].value("message", std::string{"request failed"})});
+                    const std::string line = "[zd-ai error] " + msg["error"].value("message", std::string{"request failed"});
+                    aiChatHistory_.push_back({false, line});
+                    pendingAcpEvents_.push_back({AcpUiEvent::Kind::Error, "", line, ""});
+                } else {
+                    pendingAcpEvents_.push_back({AcpUiEvent::Kind::TurnDone, "", "", ""});
                 }
             }
             return;
@@ -293,9 +301,20 @@ IdeShell::IdeShell(Workbench& workbench,
                 const std::string kind = upd.value("sessionUpdate", std::string{});
                 if (kind == "tool_call") {
                     const std::string title = upd.value("title", std::string{"tool"});
+                    std::string targetPath;
+                    if (title.rfind("write_file ", 0) == 0) {
+                        const auto jsonStart = title.find('{');
+                        if (jsonStart != std::string::npos) {
+                            auto parsed = nlohmann::json::parse(title.substr(jsonStart), nullptr, false);
+                            if (parsed.is_object()) {
+                                targetPath = parsed.value("path", std::string{});
+                            }
+                        }
+                    }
                     std::lock_guard<std::mutex> lock(aiChatMutex_);
                     aiStreamingBubbleOpen_ = false;
                     aiChatHistory_.push_back({false, "[TOOL] " + title});
+                    pendingAcpEvents_.push_back({AcpUiEvent::Kind::ToolCall, title, "", targetPath});
                 } else if (kind == "agent_message_chunk" &&
                            upd.contains("content") && upd["content"].is_object()) {
                     const std::string text = upd["content"].value("text", std::string{});
@@ -307,6 +326,7 @@ IdeShell::IdeShell(Workbench& workbench,
                             aiChatHistory_.push_back({false, text});
                             aiStreamingBubbleOpen_ = true;
                         }
+                        pendingAcpEvents_.push_back({AcpUiEvent::Kind::StreamChunk, "", text, ""});
                     }
                 }
             }
@@ -386,6 +406,8 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     docsBrowser_.indexWorkspaceDocs(root, opCoordinator_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
     aiChatSuite_.registerWithIde(extManager_, &pulse_);
+    languagePack_.registerWithIde(extManager_, &pulse_);
+    zd::updater::AutoUpdater::cleanupOldTempFiles();
     if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
@@ -880,6 +902,47 @@ void IdeShell::pollBackgroundState() {
         openFileAtLocation(jump.file, jump.line, jump.column);
     }
 
+    // One-time silent launch check for updates
+    if (!startupUpdateChecked_) {
+        startupUpdateChecked_ = true;
+        startAsyncUpdateCheck(false);
+    }
+
+    if (pendingLicOp_.has_value() &&
+        pendingLicOp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto lres = pendingLicOp_->get();
+        pendingLicOp_.reset();
+        licFeedbackOk_ = lres.ok;
+        licFeedbackMsg_ = lres.message;
+        pushToast(lres.message, lres.ok ? ToastKind::Success : ToastKind::Warning);
+        if (lres.ok) {
+            std::snprintf(licKeyBuf_, sizeof(licKeyBuf_), "%s", lres.state.licenseKey.c_str());
+            std::snprintf(licUserBuf_, sizeof(licUserBuf_), "%s", lres.state.username.c_str());
+            licPassBuf_[0] = '\0';
+        }
+    }
+
+    if (pendingUpdateCheck_.has_value() &&
+        pendingUpdateCheck_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        updateInfo_ = pendingUpdateCheck_->get();
+        pendingUpdateCheck_.reset();
+        if (updateInfo_.updateAvailable) {
+            showUpdaterModal_ = true;
+            pushToast("Update available: v" + updateInfo_.latestVersion, ToastKind::Info);
+        }
+    }
+
+    if (pendingUpdateDownload_.has_value() &&
+        pendingUpdateDownload_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const bool ok = pendingUpdateDownload_->get();
+        pendingUpdateDownload_.reset();
+        if (ok) {
+            pushToast("Update downloaded! Ready to install.", ToastKind::Success);
+        } else {
+            pushToast("Update download failed: " + updateDownload_.error, ToastKind::Error);
+        }
+    }
+
     if (pendingModelProbe_.has_value() &&
         pendingModelProbe_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto mres = pendingModelProbe_->get();
@@ -896,6 +959,105 @@ void IdeShell::pollBackgroundState() {
             aiVaultStatus_[mres.providerId] = "Failed: " + mres.error;
             pushToast("Connection test failed (" + mres.providerId + "): " + mres.error, ToastKind::Error);
         }
+    }
+
+    // Drain live ACP events into bubbly activeChatDoc_ and trigger Auto-Save on AI edits
+    {
+        std::vector<AcpUiEvent> drained;
+        {
+            std::lock_guard<std::mutex> lock(aiChatMutex_);
+            if (!pendingAcpEvents_.empty()) {
+                drained.swap(pendingAcpEvents_);
+            }
+        }
+        bool saveChat = false;
+        bool autoSaveTriggered = false;
+        for (const auto& ev : drained) {
+            auto ensureAssistantMsg = [&]() -> zd::ai::ChatBubbleMessage& {
+                if (activeChatDoc_.messages.empty() || activeChatDoc_.messages.back().isUser) {
+                    zd::ai::ChatBubbleMessage amsg;
+                    amsg.isUser = false;
+                    amsg.agentId = zd::extensions::AiChatSuite::kExtensionId;
+                    amsg.modelName = aiSelectedModel_.empty() ? "zd-ai" : aiSelectedModel_;
+                    activeChatDoc_.messages.push_back(std::move(amsg));
+                }
+                return activeChatDoc_.messages.back();
+            };
+            switch (ev.kind) {
+            case AcpUiEvent::Kind::Info:
+            case AcpUiEvent::Kind::Error: {
+                auto& m = ensureAssistantMsg();
+                if (!m.text.empty()) m.text += "\n";
+                m.text += ev.text;
+                saveChat = true;
+                break;
+            }
+            case AcpUiEvent::Kind::ToolCall: {
+                auto& m = ensureAssistantMsg();
+                zd::ai::ChatToolBubble tb;
+                if (ev.title.rfind("write_file", 0) == 0) {
+                    tb.kind = "write";
+                    tb.targetPath = ev.targetPath;
+                    if (!tb.targetPath.empty()) {
+                        std::filesystem::path full = tb.targetPath;
+                        if (full.is_relative() && !workspaceRoot_.empty()) full = (workspaceRoot_ / full).lexically_normal();
+                        tb.beforeText = readFileText(full);
+                    }
+                    if (aiAutoSave_) {
+                        autoSaveTriggered = true;
+                    }
+                } else if (ev.title.rfind("run_shell", 0) == 0) {
+                    tb.kind = "command";
+                } else {
+                    tb.kind = "tool";
+                }
+                tb.title = ev.title.size() > 96 ? ev.title.substr(0, 93) + "..." : ev.title;
+                tb.detail = ev.title;
+                tb.expanded = false;
+                m.tools.push_back(std::move(tb));
+                saveChat = true;
+                break;
+            }
+            case AcpUiEvent::Kind::StreamChunk: {
+                auto& m = ensureAssistantMsg();
+                m.text += ev.text;
+                break;
+            }
+            case AcpUiEvent::Kind::TurnDone: {
+                // Capture final afterText for any write tool bubbles that just ran
+                if (!activeChatDoc_.messages.empty() && !activeChatDoc_.messages.back().isUser) {
+                    for (auto& tb : activeChatDoc_.messages.back().tools) {
+                        if (tb.kind == "write" && !tb.targetPath.empty() && tb.afterText.empty()) {
+                            std::filesystem::path full = tb.targetPath;
+                            if (full.is_relative() && !workspaceRoot_.empty()) full = (workspaceRoot_ / full).lexically_normal();
+                            tb.afterText = readFileText(full);
+                        }
+                    }
+                }
+                saveChat = true;
+                if (aiAutoSave_ && !activeChatDoc_.messages.empty() && !activeChatDoc_.messages.back().isUser) {
+                    for (const auto& tb : activeChatDoc_.messages.back().tools) {
+                        if (tb.kind == "write") {
+                            autoSaveTriggered = true;
+                            break;
+                        }
+                    }
+                }
+                break;
+            }
+            }
+        }
+        if (autoSaveTriggered) {
+            if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+                api->save();
+            }
+            explorerTreeDirty_ = true;
+            if (workbench_.fileExplorer) {
+                workbench_.fileExplorer->fileTree.refreshFileTree();
+            }
+            statusMessage_ = "AI edits auto-saved";
+        }
+        if (saveChat) saveActiveAiChat();
     }
 
     // Poll async HTTP response without blocking the frame
@@ -2011,6 +2173,9 @@ void IdeShell::render() {
     renderWorkspaceHudModal();
     renderApiKeyVaultModal();
     renderAiHistoryModal();
+    renderLicenseManagerModal();
+    renderUpdaterModal();
+    renderLanguagesModal();
     renderIncludesModal();
     renderEnvProfilesModal();
     renderLicenseModal();
@@ -2093,7 +2258,26 @@ void IdeShell::renderTitleBar() {
         x += ts.x + 12.0f;
         drawBadgePill(dl, ImVec2(wp.x + x + badgeW * 0.5f, wp.y + h * 0.5f), ver,
                       IM_COL32(212, 51, 68, 52), palette::kBone);
-        x += badgeW + 14.0f;
+        x += badgeW + 8.0f;
+
+        // Interactive License Tier Badge right in the title bar (Trial -> USER -> DEV -> ADMIN)
+        const std::string licTag = (licenseMgr_.state().tier == zd::licensing::LicenseTier::Trial)
+            ? ("TRIAL " + std::to_string(licenseMgr_.state().daysRemaining) + "d")
+            : zd::licensing::LicenseManager::tierLabel(licenseMgr_.state().tier);
+        const ImVec2 lts = ImGui::CalcTextSize(licTag.c_str());
+        const float lbw = lts.x + 18.0f;
+        ImGui::SetCursorPos(ImVec2(x, (h - 22.0f) * 0.5f));
+        if (ImGui::InvisibleButton("##zd_tb_lic_badge", ImVec2(lbw, 22.0f))) {
+            showLicenseModalMgr_ = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s\nClick to manage license", licenseMgr_.state().lastStatusMessage.c_str());
+        }
+        drawLicenseBadge(dl, ImVec2(wp.x + x + lbw * 0.5f, wp.y + h * 0.5f), true);
+#ifdef _WIN32
+        windowsExcludeCaptionRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), WindowsCaptionHit::Client);
+#endif
+        x += lbw + 10.0f;
 
         // Helper that excludes menu/button rects from HTCAPTION so clicks always reach ImGui
         auto markClient = [](ImVec2 a, ImVec2 b) {
@@ -2212,6 +2396,16 @@ void IdeShell::renderTitleBar() {
         if (ImGui::BeginPopup("##m_help")) {
             if (ImGui::MenuItem("Documentation (Searchable)", "F1")) showDocsBrowserModal_ = true;
             if (ImGui::MenuItem("Keyboard Shortcuts", "Ctrl+Shift+K")) showKeybindsModal_ = true;
+            if (ImGui::MenuItem("Polyglot Language Pack (26)")) {
+                languagePack_.probeInstalled(opCoordinator_, &pulse_);
+                showLanguagesModal_ = true;
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("License...")) showLicenseModalMgr_ = true;
+            if (ImGui::MenuItem("Check for Updates...")) {
+                showUpdaterModal_ = true;
+                startAsyncUpdateCheck(true);
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Toolchain Status")) { activeSidebar_ = SidebarView::Toolchain; sidebarOpen_ = true; }
             if (ImGui::MenuItem("About Zero Deaths")) showAbout_ = true;
@@ -3845,6 +4039,8 @@ void IdeShell::renderSidebarAi() {
         wrapBeforeButton("Keys");
         if (ImGui::SmallButton("Keys")) showApiKeyVaultModal_ = true;
     }
+    wrapBeforeButton("Auto-Save");
+    ImGui::Checkbox("Auto-Save##ai_as", &aiAutoSave_);
     // Operation mode toggle (YOLO / Turbo / Auto)
     const char* unrLabel = zd::extensions::AiChatSuite::unrestrictedModeLabel(activeAgentId);
     bool& unrFlag = aiUnrestrictedMode_[std::clamp(activeAiTab_, 0, 3)];
@@ -5192,13 +5388,22 @@ void IdeShell::renderAboutModal() {
     }
     ImGui::BeginGroup();
     ImGui::TextColored(palette::ivoryVec(), "ZERO DEATHS C/C++ IDE");
-    ImGui::TextColored(palette::goldVec(), "Version 0.1.0  •  Apache License 2.0");
+    ImGui::TextColored(palette::goldVec(), "Version 0.1.0  |  Author: Abhishek Mitra (indoctrinatedrecluse)");
     ImGui::Spacing();
-    ImGui::TextWrapped("Built on Ned (MIT), Dear ImGui (MIT), Tree-sitter (MIT), "
-                       "LLVM/clangd/lldb-dap (Apache-2.0 WITH LLVM-exception), "
-                       "CMake, Ninja, colocated Jujutsu (jj) + Git, "
-                       "and pure-permissive Rust sidecars (zd-ai + zd-resolve).");
-    ImGui::TextDisabled("See NOTICE, THIRD_PARTY_NOTICES.md, and THIRD_PARTY_LICENSES.md.");
+    if (ImGui::SmallButton("GitHub Profile")) openUrlInBrowser("https://github.com/indoctrinatedrecluse/");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Portfolio Website")) openUrlInBrowser("https://portfolio-flutter-78bcf.web.app/");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Manage License")) showLicenseModalMgr_ = true;
+    ImGui::Spacing();
+    if (ImGui::CollapsingHeader("License & Third-Party Notices")) {
+        ImGui::BeginChild("##about_lic_scroll", ImVec2(480.0f, 180.0f), true);
+        const std::string licText = readFileText(workspaceRoot_.empty() ? "LICENSE" : (workspaceRoot_ / "LICENSE"));
+        ImGui::TextWrapped("%s", licText.empty()
+                                     ? "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\nContact: abmitra1999@gmail.com"
+                                     : licText.c_str());
+        ImGui::EndChild();
+    }
     ImGui::EndGroup();
     ImGui::End();
 }
@@ -5369,7 +5574,8 @@ void IdeShell::renderSplitters() {
                             showPrStudioModal_ || showIssuesModal_ || showSymbolInspectorModal_ ||
                             showBenchTrackerModal_ || showRestClientModal_ || showMinimapModal_ ||
                             showGitHeatmapModal_ || showDepMatrixModal_ || showLogViewerModal_ ||
-                            showWorkspaceHudModal_ || showApiKeyVaultModal_ || showAiHistoryModal_;
+                            showWorkspaceHudModal_ || showApiKeyVaultModal_ || showAiHistoryModal_ ||
+                            showLicenseModalMgr_ || showUpdaterModal_ || showLanguagesModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -5763,7 +5969,23 @@ void IdeShell::renderSidebarExtensions() {
             }
             ImGui::SameLine();
             ImGui::TextDisabled("[%s]", zd::extensions::extensionKindLabel(m.kind));
-            if (m.id == zd::extensions::SnippetManager::kExtensionId && en) {
+            const bool gatedLocked = zd::licensing::LicenseManager::isExtensionGated(m.id) &&
+                                     !licenseMgr_.canUseExtension(m.id);
+            if (gatedLocked) {
+                wrapBeforeButton("PRO");
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.45f, 0.30f, 0.08f, 0.90f));
+                if (ImGui::SmallButton(("PRO##lg_" + m.id).c_str())) {
+                    showLicenseModalMgr_ = true;
+                    pushToast("Paid license required for " + m.displayName, ToastKind::Warning);
+                }
+                ImGui::PopStyleColor();
+            } else if (m.id == zd::extensions::LanguagePack::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_lp");
+                if (ImGui::SmallButton("Open##ext_open_lp")) {
+                    languagePack_.probeInstalled(opCoordinator_, &pulse_);
+                    showLanguagesModal_ = true;
+                }
+            } else if (m.id == zd::extensions::SnippetManager::kExtensionId && en) {
                 wrapBeforeButton("Open##ext_open_sn");
                 if (ImGui::SmallButton("Open##ext_open_sn")) showSnippetsModal_ = true;
             } else if (m.id == zd::extensions::TaskRunner::kExtensionId && en) {
@@ -6085,6 +6307,9 @@ bool IdeShell::closeTopModal() {
     if (showDiffCanvas_) { showDiffCanvas_ = false; return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
+    if (showLicenseModalMgr_) { showLicenseModalMgr_ = false; return true; }
+    if (showUpdaterModal_) { showUpdaterModal_ = false; return true; }
+    if (showLanguagesModal_) { showLanguagesModal_ = false; return true; }
     if (showSnippetsModal_) { showSnippetsModal_ = false; return true; }
     if (showTasksModal_) { showTasksModal_ = false; return true; }
     if (showBookmarksModal_) { showBookmarksModal_ = false; return true; }
@@ -6727,6 +6952,12 @@ void IdeShell::renderCommandPaletteModal() {
     add("AI", "Open Encrypted API Keys & Endpoints Vault", "", [&]() { showApiKeyVaultModal_ = true; });
     add("AI", "Open Workspace AI Chat History", "", [&]() { archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_); showAiHistoryModal_ = true; });
     add("AI", "Start New AI Chat (Archive Current)", "", [&]() { startNewAiChat(); });
+    add("Languages", "Open Polyglot Language Pack (26 Languages)", "", [&]() {
+        languagePack_.probeInstalled(opCoordinator_, &pulse_);
+        showLanguagesModal_ = true;
+    });
+    add("Help", "Manage License (Trial / USER / DEV / ADMIN)", "", [&]() { showLicenseModalMgr_ = true; });
+    add("Help", "Check for Updates", "", [&]() { showUpdaterModal_ = true; startAsyncUpdateCheck(true); });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
@@ -10147,6 +10378,287 @@ void IdeShell::renderAiHistoryModal() {
         chatHistoryStore_.deleteChat(currentWsHistoryKey_, pendingDeleteId);
         archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
         if (activeChatDoc_.chatId == pendingDeleteId) startNewAiChat();
+    }
+    ImGui::End();
+}
+
+void IdeShell::drawLicenseBadge(ImDrawList* dl, ImVec2 center, bool compact) const {
+    const auto& st = licenseMgr_.state();
+    std::string label = (st.tier == zd::licensing::LicenseTier::Trial)
+        ? ("TRIAL " + std::to_string(st.daysRemaining) + "d")
+        : zd::licensing::LicenseManager::tierLabel(st.tier);
+    const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+    const float w = ts.x + (compact ? 14.0f : 22.0f);
+    const float h = ts.y + (compact ? 6.0f : 10.0f);
+    const ImVec2 a(center.x - w * 0.5f, center.y - h * 0.5f);
+    const ImVec2 b(center.x + w * 0.5f, center.y + h * 0.5f);
+
+    if (st.tier == zd::licensing::LicenseTier::Admin) {
+        // Highest flair: obsidian + radiant crimson/gold breathing halo + double border
+        const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 2.8f);
+        const ImU32 halo = IM_COL32(236, 190, 78, static_cast<int>(45 + 45 * pulse));
+        dl->AddRectFilled(ImVec2(a.x - 2.0f, a.y - 2.0f), ImVec2(b.x + 2.0f, b.y + 2.0f), halo, 7.0f);
+        dl->AddRectFilled(a, b, IM_COL32(72, 16, 24, 245), 5.0f);
+        dl->AddRect(a, b, palette::kGold, 5.0f, 0, 1.6f);
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kGold, label.c_str());
+    } else if (st.tier == zd::licensing::LicenseTier::Dev) {
+        // Forged amethyst/cyan double-rimmed badge
+        dl->AddRectFilled(a, b, IM_COL32(34, 28, 56, 240), 5.0f);
+        dl->AddRect(a, b, palette::kAmethyst, 5.0f, 0, 1.3f);
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kCyan, label.c_str());
+    } else if (st.tier == zd::licensing::LicenseTier::User) {
+        // Crisp ice-blue paid badge
+        dl->AddRectFilled(a, b, IM_COL32(20, 42, 66, 235), 5.0f);
+        dl->AddRect(a, b, palette::kIceBlue, 5.0f, 0, 1.1f);
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kIvory, label.c_str());
+    } else if (st.tier == zd::licensing::LicenseTier::Expired) {
+        dl->AddRectFilled(a, b, IM_COL32(90, 20, 26, 235), 5.0f);
+        dl->AddRect(a, b, palette::kCrimsonHot, 5.0f, 0, 1.2f);
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kIvory, label.c_str());
+    } else {
+        // Trial: subtle steel/ash pill
+        dl->AddRectFilled(a, b, IM_COL32(34, 38, 48, 220), 5.0f);
+        dl->AddRect(a, b, palette::kSteelBright, 5.0f, 0, 1.0f);
+        dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), palette::kBone, label.c_str());
+    }
+}
+
+void IdeShell::renderLicenseManagerModal() {
+    if (!showLicenseModalMgr_) return;
+    if (!licInitialized_) {
+        std::snprintf(licKeyBuf_, sizeof(licKeyBuf_), "%s", licenseMgr_.state().licenseKey.c_str());
+        std::snprintf(licUserBuf_, sizeof(licUserBuf_), "%s", licenseMgr_.state().username.c_str());
+        licInitialized_ = true;
+    }
+
+    drawModalBackdrop(0.55f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(760.0f, vp->Size.x - 64.0f), std::min(620.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Zero Deaths License Manager", &showLicenseModalMgr_)) {
+        ImGui::End();
+        return;
+    }
+
+    const auto& st = licenseMgr_.state();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 bp = ImGui::GetCursorScreenPos();
+    drawLicenseBadge(dl, ImVec2(bp.x + 52.0f, bp.y + 14.0f), false);
+    ImGui::Dummy(ImVec2(115.0f, 28.0f));
+    ImGui::SameLine();
+    ImGui::TextColored(st.valid ? palette::emeraldVec() : palette::crimsonVec(),
+                       "%s", st.lastStatusMessage.c_str());
+
+    ImGui::TextDisabled("HWID: %s", st.hwid.c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Copy HWID")) {
+        ImGui::SetClipboardText(st.hwid.c_str());
+        pushToast("Copied HWID to clipboard", ToastKind::Info);
+    }
+    if (!st.username.empty()) ImGui::Text("Assigned User: %s", st.username.c_str());
+    if (!st.expiresAtIso.empty()) ImGui::Text("Expires: %s", st.expiresAtIso.c_str());
+    ImGui::Separator();
+
+    // Key input with Reveal/Hide toggle
+    ImGui::SetNextItemWidth(-90.0f);
+    ImGui::InputTextWithHint("##lic_key", "ADM-xxxx-xxxx-xxxx | DEV-xxxx-xxxx-xxxx | USER-xxxx-xxxx-xxxx",
+                             licKeyBuf_, sizeof(licKeyBuf_),
+                             licKeyRevealed_ ? 0 : ImGuiInputTextFlags_Password);
+    ImGui::SameLine();
+    if (ImGui::SmallButton(licKeyRevealed_ ? "Hide" : "Reveal")) licKeyRevealed_ = !licKeyRevealed_;
+
+    const auto draftTier = zd::licensing::LicenseManager::tierFromPrefix(licKeyBuf_);
+    ImGui::InputTextWithHint("##lic_user", "Assigned Username", licUserBuf_, sizeof(licUserBuf_));
+    if (draftTier != zd::licensing::LicenseTier::Admin) {
+        ImGui::InputTextWithHint("##lic_pass", "Password (required for USER & DEV licenses)",
+                                 licPassBuf_, sizeof(licPassBuf_), ImGuiInputTextFlags_Password);
+    } else {
+        ImGui::TextDisabled("ADM- licenses skip password verification (username + HWID recorded).");
+    }
+
+    const bool busy = pendingLicOp_.has_value();
+    if (ImGui::Button(busy ? "Working..." : "Activate License") && !busy) {
+        const std::string k = licKeyBuf_, u = licUserBuf_, pw = licPassBuf_;
+        pendingLicOp_ = std::async(std::launch::async, [this, k, u, pw]() {
+            return licenseMgr_.activate(k, u, pw, "0.1.0");
+        });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Revalidate") && !busy) {
+        pendingLicOp_ = std::async(std::launch::async, [this]() {
+            return licenseMgr_.revalidate();
+        });
+    }
+    if (st.isPaid()) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.58f, 0.16f, 0.20f, 0.90f));
+        if (ImGui::Button("Remove License") && !busy) {
+            const std::string pw = licPassBuf_;
+            pendingLicOp_ = std::async(std::launch::async, [this, pw]() {
+                return licenseMgr_.removeLicense(pw);
+            });
+        }
+        ImGui::PopStyleColor();
+    }
+    if (!licFeedbackMsg_.empty()) {
+        ImGui::TextColored(licFeedbackOk_ ? palette::emeraldVec() : palette::crimsonVec(),
+                           "%s", licFeedbackMsg_.c_str());
+    }
+
+    ImGui::Separator();
+    ImGui::TextColored(palette::ivoryVec(), "License Agreement & Third-Party Acknowledgements");
+    if (beginHiddenScroll("##zd_full_license_txt", ImVec2(0, 0), true)) {
+        const std::string licTxt = readFileText(workspaceRoot_.empty() ? "LICENSE" : (workspaceRoot_ / "LICENSE"));
+        ImGui::TextWrapped("%s", licTxt.empty()
+                                     ? "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\nContact: abmitra1999@gmail.com"
+                                     : licTxt.c_str());
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::startAsyncUpdateCheck(bool manual) {
+    if (pendingUpdateCheck_.has_value()) return;
+    pendingUpdateCheck_ = std::async(std::launch::async, [this]() {
+        return autoUpdater_.checkForUpdates("0.1.0");
+    });
+    if (manual) pushToast("Checking for Zero Deaths updates...", ToastKind::Info);
+}
+
+void IdeShell::renderUpdaterModal() {
+    if (!showUpdaterModal_) return;
+    drawModalBackdrop(0.52f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(680.0f, vp->Size.x - 64.0f), std::min(500.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Zero Deaths Updater", &showUpdaterModal_)) {
+        ImGui::End();
+        return;
+    }
+    drawGlowRule(ImGui::GetWindowDrawList(), ImGui::GetWindowPos().x,
+                 ImGui::GetWindowPos().x + ImGui::GetWindowWidth(),
+                 ImGui::GetWindowPos().y + 1.0f, palette::kCrimson);
+
+    if (pendingUpdateCheck_.has_value()) {
+        ImGui::TextColored(palette::cyanVec(), "Checking GitHub Releases...");
+    } else if (!updateInfo_.error.empty()) {
+        ImGui::TextColored(palette::goldVec(), "%s", updateInfo_.error.c_str());
+    } else if (updateInfo_.updateAvailable) {
+        ImGui::TextColored(palette::emeraldVec(), "Update Available:  v%s  ->  v%s",
+                           updateInfo_.currentVersion.c_str(), updateInfo_.latestVersion.c_str());
+    } else if (updateInfo_.checked) {
+        ImGui::TextColored(palette::emeraldVec(), "You are up to date (v%s).",
+                           updateInfo_.currentVersion.c_str());
+    }
+
+    if (ImGui::SmallButton("Check Again") && !pendingUpdateCheck_.has_value()) {
+        startAsyncUpdateCheck(true);
+    }
+    ImGui::Separator();
+
+    // Markdown release notes renderer
+    if (!updateInfo_.releaseNotesMarkdown.empty()) {
+        ImGui::TextColored(palette::ivoryVec(), "Release Notes");
+        if (beginHiddenScroll("##zd_upd_notes", ImVec2(0, 220.0f), true)) {
+            std::istringstream iss(updateInfo_.releaseNotesMarkdown);
+            std::string line;
+            while (std::getline(iss, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.rfind("# ", 0) == 0) {
+                    ImGui::TextColored(palette::goldVec(), "%s", line.substr(2).c_str());
+                } else if (line.rfind("## ", 0) == 0) {
+                    ImGui::TextColored(palette::cyanVec(), "%s", line.substr(3).c_str());
+                } else if (line.rfind("### ", 0) == 0) {
+                    ImGui::TextColored(palette::ivoryVec(), "%s", line.substr(4).c_str());
+                } else if (line.rfind("- ", 0) == 0 || line.rfind("* ", 0) == 0) {
+                    ImGui::BulletText("%s", line.substr(2).c_str());
+                } else {
+                    ImGui::TextWrapped("%s", line.c_str());
+                }
+            }
+        }
+        endHiddenScroll();
+    }
+
+    // Dynamic download progress bar + install handoff
+    if (updateDownload_.active.load() || updateDownload_.finished.load()) {
+        const auto dlNow = updateDownload_.downloadedBytes.load();
+        const auto dlTot = updateDownload_.totalBytes.load();
+        const float frac = (dlTot > 0) ? static_cast<float>(dlNow) / static_cast<float>(dlTot) : 0.0f;
+        char pbuf[96]{};
+        std::snprintf(pbuf, sizeof(pbuf), "%s / %s (%.0f%%)",
+                      zd::extensions::WorkspaceHud::formatBytes(dlNow).c_str(),
+                      zd::extensions::WorkspaceHud::formatBytes(dlTot).c_str(),
+                      frac * 100.0f);
+        ImGui::ProgressBar(frac, ImVec2(-1, 20.0f), pbuf);
+        if (updateDownload_.finished.load() && updateDownload_.ok.load()) {
+            if (ImGui::Button("Install & Restart")) {
+                zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
+#ifdef _WIN32
+                windowsClose();
+#endif
+            }
+        }
+    } else if (updateInfo_.updateAvailable && !updateInfo_.downloadUrl.empty()) {
+        if (ImGui::Button("Download & Update")) {
+            const auto dest = std::filesystem::temp_directory_path() / "ZeroDeathsUpdater" /
+                              (updateInfo_.assetName.empty() ? "ZeroDeaths-Setup-win-x64.exe" : updateInfo_.assetName);
+            const std::string url = updateInfo_.downloadUrl;
+            pendingUpdateDownload_ = std::async(std::launch::async, [this, url, dest]() {
+                return autoUpdater_.downloadUpdate(url, dest, updateDownload_);
+            });
+        }
+    } else if (updateInfo_.updateAvailable && !updateInfo_.htmlUrl.empty()) {
+        if (ImGui::Button("Open Release Page")) openUrlInBrowser(updateInfo_.htmlUrl);
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderLanguagesModal() {
+    if (!showLanguagesModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(820.0f, vp->Size.x - 64.0f), std::min(560.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Polyglot Language Pack (26 Languages — Free in Trial)", &showLanguagesModal_)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::SmallButton("Rescan Compilers / Runtimes")) {
+        languagePack_.probeInstalled(opCoordinator_, &pulse_);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("All language support, syntax highlighting & starter snippets are unlocked in Trial mode.");
+    ImGui::Separator();
+
+    if (ImGui::BeginTable("##zd_lang_tbl", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("Language", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+        ImGui::TableSetupColumn("Compiler / Runtime", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+        ImGui::TableSetupColumn("LSP", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+        ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 78.0f);
+        ImGui::TableSetupColumn("Snippet", ImGuiTableColumnFlags_WidthFixed, 86.0f);
+        ImGui::TableHeadersRow();
+        for (const auto& l : languagePack_.languages()) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(l.displayName.c_str());
+            ImGui::TableSetColumnIndex(1); ImGui::TextDisabled("%s", l.compilerOrRuntime.c_str());
+            ImGui::TableSetColumnIndex(2); ImGui::TextDisabled("%s", l.lspServer.c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextColored(l.installed ? palette::emeraldVec() : palette::ashVec(),
+                               l.installed ? "Installed" : "Missing");
+            ImGui::TableSetColumnIndex(4);
+            if (ImGui::SmallButton(("Copy##ls_" + l.id).c_str())) {
+                ImGui::SetClipboardText(l.starterSnippet.c_str());
+                pushToast("Copied " + l.displayName + " starter snippet", ToastKind::Success);
+            }
+        }
+        ImGui::EndTable();
     }
     ImGui::End();
 }

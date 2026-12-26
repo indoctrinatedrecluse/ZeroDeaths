@@ -1,0 +1,14 @@
+{
+  "id": "zd.languages.pack",
+  "displayName": "Polyglot Language & Toolchain Pack",
+  "version": "1.0.0",
+  "kind": "lsp",
+  "capabilities": ["workspace.read", "toolchain.probe"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["languages.polyglot"],
+  "ownsTargets": ["language_pack_panel"],
+  "priority": 35
+}

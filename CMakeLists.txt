@@ -176,6 +176,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/include_manager.cpp
   src/extensions/issues_tracker.cpp
   src/extensions/keybind_manager.cpp
+  src/extensions/language_pack.cpp
   src/extensions/layout_presets.cpp
   src/extensions/license_checker.cpp
   src/extensions/log_viewer.cpp
@@ -197,6 +198,7 @@ add_library(zerodeaths_core STATIC
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
+  src/licensing/license_manager.cpp
   src/lsp/clangd_bridge.cpp
   src/preservation/preservation_service.cpp
   src/process/ansi_parser.cpp
@@ -206,6 +208,7 @@ add_library(zerodeaths_core STATIC
   src/resolver/operation_coordinator.cpp
   src/search/workspace_search.cpp
   src/toolchains/inventory.cpp
+  src/updater/auto_updater.cpp
   src/vcs/workspace_manager.cpp
 )
 target_include_directories(zerodeaths_core PUBLIC
@@ -426,6 +429,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_ai_chat_suite_tests tests/ai_chat_suite_tests.cpp)
   target_link_libraries(zerodeaths_ai_chat_suite_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_ai_chat_suite_tests COMMAND zerodeaths_ai_chat_suite_tests)
+
+  add_executable(zerodeaths_licensing_updater_tests tests/licensing_updater_tests.cpp)
+  target_link_libraries(zerodeaths_licensing_updater_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_licensing_updater_tests COMMAND zerodeaths_licensing_updater_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE
@@ -469,6 +476,16 @@ if(WIN32)
       )
     endif()
   endif()
+endif()
+
+# Theme-consistent native Windows installer (WIN32_EXECUTABLE, Zero Deaths icon, zero console)
+if(WIN32)
+  add_executable(ZeroDeaths-Setup-win-x64 WIN32
+    installer/zd_installer.cpp
+    installer/zd_installer.rc
+  )
+  target_compile_features(ZeroDeaths-Setup-win-x64 PRIVATE cxx_std_20)
+  target_link_libraries(ZeroDeaths-Setup-win-x64 PRIVATE comctl32 shell32 ole32 advapi32)
 endif()
 
 # Local install & CPack packaging rules (does NOT publish or tag anything)

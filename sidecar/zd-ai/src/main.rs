@@ -35,7 +35,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const MAX_TOOL_ROUNDS: usize = 6;
+// Lenient safeguard ceiling so complex multi-file tasks succeed while preventing runaway loops.
+const MAX_TOOL_ROUNDS: usize = 16;
 const MAX_HISTORY_CHARS: usize = 24_000;
 
 #[derive(Clone, Debug)]
@@ -524,6 +525,12 @@ async fn main() -> Result<()> {
                             break;
                         }
                     }
+                }
+
+                if tools_supported && final_reply.is_empty() {
+                    final_reply = format!(
+                        "Reached the tool-loop safeguard ceiling ({MAX_TOOL_ROUNDS} rounds). Summarizing progress: please review the completed tool actions above and send a follow-up if more changes are needed."
+                    );
                 }
 
                 if tools_supported && !final_reply.is_empty() {

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 // Windows application icon (ID 1 = primary shell/Explorer/taskbar icon) & VERSIONINFO.
 1 ICON "@ZD_ICON_PATH@"
 
@@ -11,13 +11,14 @@ BEGIN
     BEGIN
         BLOCK "040904E4"
         BEGIN
-            VALUE "CompanyName", "ZeroDeaths Contributors"
+            VALUE "CompanyName", "Abhishek Mitra (indoctrinatedrecluse)"
             VALUE "FileDescription", "Zero Deaths C/C++ IDE"
             VALUE "FileVersion", "0.1.0.0"
             VALUE "InternalName", "ZeroDeaths"
             VALUE "OriginalFilename", "ZeroDeaths.exe"
             VALUE "ProductName", "Zero Deaths"
             VALUE "ProductVersion", "0.1.0.0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)"
         END
     END
     BLOCK "VarFileInfo"

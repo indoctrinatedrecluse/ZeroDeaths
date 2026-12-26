@@ -1,25 +1,22 @@
-name: Release Package (Manual Only)
+name: Release & Publish
 
-# Strictly manual trigger — never tags, builds, or publishes automatically.
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
-      confirm_publish:
-        description: "Set to true ONLY when explicitly approving a GitHub Release upload"
-        required: true
-        type: boolean
-        default: false
       release_tag:
-        description: "Tag name (used only if confirm_publish is true, e.g. v0.1.0)"
+        description: "Tag name (e.g. v0.1.0)"
         required: false
         type: string
         default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  package-windows:
+  release-windows:
     runs-on: windows-latest
     steps:
       - name: Checkout repository with pinned submodules
@@ -40,18 +37,32 @@ jobs:
           cmake --build --preset win-x64-release
           ctest --test-dir build/win-x64-release --output-on-failure
 
-      - name: Create local CPack archive
+      - name: Stage Portable ZIP, Setup Installer & SHA-256 Checksums
         shell: pwsh
-        run: cpack --config build/win-x64-release/CPackConfig.cmake
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cpack --config build/win-x64-release/CPackConfig.cmake -B dist
+          $setupExe = "build/win-x64-release/ZeroDeaths-Setup-win-x64.exe"
+          if (Test-Path $setupExe) {
+            Copy-Item $setupExe "dist/ZeroDeaths-Setup-win-x64.exe" -Force
+          }
+          Get-ChildItem dist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content dist/SHA256SUMS.txt -Encoding ASCII
 
-      - name: Upload workflow artifact (not a public release)
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ZeroDeaths-win-x64
-          path: dist/*.zip
-          retention-days: 14
+          name: ZeroDeaths-win-x64-release
+          path: dist/*
+          retention-days: 30
 
-      - name: Publish gate check
-        if: ${{ inputs.confirm_publish == false }}
-        shell: pwsh
-        run: Write-Host "confirm_publish=false — archive kept as workflow artifact only. Nothing released."
+      - name: Publish GitHub Release (on v* tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*
+          generate_release_notes: true
+          body_path: CHANGELOG.md

@@ -39,6 +39,7 @@
 #include "extensions/include_manager.hpp"
 #include "extensions/issues_tracker.hpp"
 #include "extensions/keybind_manager.hpp"
+#include "extensions/language_pack.hpp"
 #include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
 #include "extensions/log_viewer.hpp"
@@ -60,6 +61,7 @@
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
+#include "licensing/license_manager.hpp"
 #include "lsp/clangd_bridge.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
@@ -68,6 +70,7 @@
 #include "search/workspace_search.hpp"
 #include "toolchains/inventory.hpp"
 #include "ui/welcome_screen.hpp"
+#include "updater/auto_updater.hpp"
 #include "vcs/workspace_manager.hpp"
 
 #include <array>
@@ -82,6 +85,8 @@
 #include <vector>
 
 class Workbench;
+struct ImDrawList;
+struct ImVec2;
 
 namespace zd::ui {
 
@@ -284,6 +289,11 @@ class IdeShell {
     void openAiReviewAllOnCanvas(const zd::ai::ChatBubbleMessage& msg);
     void renderApiKeyVaultModal();
     void renderAiHistoryModal();
+    void renderLicenseManagerModal();
+    void renderUpdaterModal();
+    void renderLanguagesModal();
+    void drawLicenseBadge(ImDrawList* dl, ImVec2 center, bool compact = false) const;
+    void startAsyncUpdateCheck(bool manual);
     void loadWorkspaceAiHistory();
     void saveActiveAiChat();
     void startNewAiChat();
@@ -410,6 +420,26 @@ class IdeShell {
     zd::extensions::DocGenerator docGenerator_;
     zd::extensions::ActionsStudio actionsStudio_;
     zd::extensions::AiChatSuite aiChatSuite_;
+    zd::extensions::LanguagePack languagePack_;
+    zd::licensing::LicenseManager licenseMgr_;
+    zd::updater::AutoUpdater autoUpdater_;
+    bool showLicenseModalMgr_ = false;
+    bool showUpdaterModal_ = false;
+    bool showLanguagesModal_ = false;
+    char licKeyBuf_[128]{};
+    char licUserBuf_[128]{};
+    char licPassBuf_[128]{};
+    bool licKeyRevealed_ = false;
+    bool licInitialized_ = false;
+    std::string licFeedbackMsg_;
+    bool licFeedbackOk_ = false;
+    std::optional<std::future<zd::licensing::LicenseOpResult>> pendingLicOp_;
+    zd::updater::UpdateInfo updateInfo_;
+    std::optional<std::future<zd::updater::UpdateInfo>> pendingUpdateCheck_;
+    zd::updater::DownloadProgress updateDownload_;
+    std::optional<std::future<bool>> pendingUpdateDownload_;
+    bool startupUpdateChecked_ = false;
+    bool aiAutoSave_ = true;
     zd::extensions::PrStudio prStudio_;
     zd::extensions::IssuesTracker issuesTracker_;
     zd::extensions::SymbolInspector symbolInspector_;
@@ -834,7 +864,15 @@ class IdeShell {
         std::string allowOptionId = "allow_once";
         std::string denyOptionId = "deny";
     };
+    struct AcpUiEvent {
+        enum class Kind { Info, Error, ToolCall, StreamChunk, TurnDone };
+        Kind kind = Kind::Info;
+        std::string title;
+        std::string text;
+        std::string targetPath;
+    };
     std::vector<AcpPermissionCard> pendingAcpPermissions_;
+    std::vector<AcpUiEvent> pendingAcpEvents_;
     std::vector<ChatEntry> aiChatHistory_;
     std::string acpSessionId_;
     int nextAcpReqId_ = 3;

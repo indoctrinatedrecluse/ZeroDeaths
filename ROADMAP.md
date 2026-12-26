@@ -14,6 +14,7 @@ This file tracks milestone progress, pinned component versions, verification det
 | **Phase 3** | **Code Intelligence, Profiling & Testing** | Complete | `ast-grep` structural search/rewrite (atomic save); `SCIP` symbol index; `Tracy` capture args; ASan/UBSan/TSan/MSan report parser; GoogleTest / Google Benchmark JSON parsers. |
 | **Phase 4** | **AI Agents (ACP/MCP) & Local Inference** | Complete | `ModelRouter`, `McpRouter`, `AcpSessionManager`, and the companion Rust `zd-ai` sidecar built on official `agent-client-protocol`, `rmcp`, and `genai` SDKs. |
 | **Phase 5** | **Extensions, Extra Builds, Fuzzing & Docs** | Complete | `PluginRegistry` + optional Lua 5.4 host seam; `Meson`/`Bazel`/`Buck2` `ProjectProvider`s; clean-room Dash docset reader; Doxygen/Sphinx/WinDbg/`libFuzzer`/`AFL++`/`Semgrep` integration. |
+| **v0.1.0** | **Licensing, Polyglot Pack, Updater & Installer** | Complete | Licensor API client + DPAPI Registry persistence + 60-day trial + tier badges; 26-language pack; GitHub Releases auto-updater; native Win32 GUI setup installer; tag-push release workflow; proprietary LICENSE & third-party ledger. |
 
 ---
 
@@ -162,12 +163,17 @@ This file tracks milestone progress, pinned component versions, verification det
 
 ## Release Packaging, CI & Cross-Platform Readiness
 
-> **Nothing has been tagged, published, or released yet.** Packaging and CI mechanisms are prepared locally only.
-
-- **Local Packaging:** `cmake/packaging.cmake` (CPack) and `.\scripts\package-release.ps1 -Config release` generate local archives + SHA-256 checksums in `dist/` (gitignored), staging `ZeroDeaths.exe`, `zd-ai.exe` (when built), icons, licenses, and docs.
+- **v0.1.0 Licensing, Polyglot Pack, Auto-Updater & Installer:**
+  - **Proprietary License & Third-Party Ledger** ([LICENSE](LICENSE)): All Rights Reserved © 2026 Abhishek Mitra (`indoctrinatedrecluse`, `abmitra1999@gmail.com`) with complete third-party acknowledgements. `Help → About` includes author links and a minimizable license/notices section.
+  - **Licensor API & Tier Gating** (`src/licensing/license_manager.{hpp,cpp}`): connects to Licensor (`zero-deaths`), records SHA-256 HWID, skips password check for `ADM-` keys while verifying username+password+HWID for `USER-`/`DEV-`, persists encrypted DPAPI state in `HKCU\Software\ZeroDeaths\License` (surviving reinstall/uninstall), falls back to a persistent 60-day trial, and gates paid UI extensions/studios dynamically without reload (leaving language support, snippets, terminal/TUI, core editor/build/debug/VCS, docs, keybinds, Foundry/Resolve, and Pulse always free). Stylized `TRIAL` → `USER` → `DEV` → `ADMIN` badges appear in the Title Bar and `Help → License`.
+  - **Polyglot Language & Toolchain Pack** (`zd.languages.pack`, `src/extensions/language_pack.{hpp,cpp}`, `extensions/zd.languages/manifest.json`): 26 common and uncommon languages with compiler/runtime probing, LSP mappings, and starter snippets — free in Trial.
+  - **AI Tool-Loop Safeguard & Live Auto-Save**: bumped `MAX_TOOL_ROUNDS` to `16` with a wrap-up notice in `sidecar/zd-ai`, synced live ACP streaming/tool events directly into the bubbly `activeChatDoc_` UI, and wired `aiAutoSave_` on AI `write_file` completions.
+  - **Theme-Consistent Auto-Updater** (`src/updater/auto_updater.{hpp,cpp}`): checks GitHub Releases once on launch and via `Help → Check for Updates`, renders Markdown release notes with `x → y` version comparison, live `libcurl` download progress meter, silent update handoff, and temp cleanup.
+  - **Native Win32 GUI Installer** (`installer/zd_installer.cpp`, `installer/zd_installer.rc`): obsidian/crimson setup with Zero Deaths skull icon and zero console window, custom/auto-detected install directory, Desktop/Start Menu/Pin to Taskbar (unchecked by default)/Launch checkboxes, Control Panel uninstall entry preserving `License` and `Secrets`, and `/SILENT`, `/UPDATE`, `/UNINSTALL`, `/CLEANUP` flags.
+- **Release Workflow:** `.github/workflows/release-package.yml` triggers on `v*` tag push (and `workflow_dispatch`), building Release binaries, `ZeroDeaths-Setup-win-x64.exe`, portable ZIP, and `SHA256SUMS.txt`.
+- **Local Packaging:** `cmake/packaging.cmake` (CPack) and `.\scripts\package-release.ps1 -Config release` generate local archives + SHA-256 checksums in `dist/` (gitignored).
 - **CI Workflows:**
   - `.github/workflows/ci.yml`: Windows x64 configure, build, and CTest on push/PR (`ZD_ENABLE_TERMINAL=OFF`).
-  - `.github/workflows/release-package.yml`: strictly `workflow_dispatch` manual-only with `confirm_publish: false` by default.
 - **POSIX Backend Readiness:** `DapClient` and `DiffEngine` include guarded `#else` POSIX `fork`/`execvp`/pipe implementations alongside the Windows backends (untested on Linux/macOS host yet).
 - **Lua 5.4 Plugin Seam:** `-DZD_ENABLE_LUA=OFF` by default; discovers `*.lua` scripts cleanly when disabled and exposes `zd.log`, `zd.register_command`, and `zd.on` when enabled.
 
