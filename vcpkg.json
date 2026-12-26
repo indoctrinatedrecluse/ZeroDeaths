@@ -1,9 +1,9 @@
 {
   "name": "zerodeaths",
-  "version-string": "0.1.0",
+  "version-string": "0.2.0",
   "description": "ZeroDeaths — C++20 / Dear ImGui C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated Jujutsu + Git workspaces.",
-  "homepage": "https://github.com/zerodeaths",
-  "license": "Apache-2.0",
+  "homepage": "https://github.com/indoctrinatedrecluse/ZeroDeaths",
+  "license": "LicenseRef-Proprietary",
   "builtin-baseline": "cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3",
   "dependencies": [
     "glfw3",

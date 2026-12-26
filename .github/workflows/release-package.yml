@@ -18,11 +18,22 @@ permissions:
 jobs:
   release-windows:
     runs-on: windows-latest
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-bincache
     steps:
       - name: Checkout repository with pinned submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\vcpkg-bincache
+          key: vcpkg-release-${{ runner.os }}-x64-static-${{ hashFiles('vcpkg.json', 'vcpkg-overlay-ports/**', 'CMakePresets.json') }}
+          restore-keys: |
+            vcpkg-release-${{ runner.os }}-x64-static-
 
       - name: Set up Visual Studio developer environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -35,16 +46,23 @@ jobs:
       - name: Build Rust sidecars (zd-ai & zd-resolve)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           cargo build --release --manifest-path sidecar/zd-ai/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path sidecar/zd-resolve/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release & run CTest
         shell: pwsh
         run: |
-          $env:VCPKG_ROOT = "C:\vcpkg"
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           cmake --preset win-x64-release -DZD_ENABLE_TERMINAL=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build --preset win-x64-release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir build/win-x64-release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Sign Release Binaries (Portable ZIP & Setup Payload)
         shell: pwsh
@@ -52,6 +70,7 @@ jobs:
           SIGN_PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           SIGN_PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
+          $ErrorActionPreference = "Stop"
           if ([string]::IsNullOrWhiteSpace($env:SIGN_PFX_B64)) {
             Write-Host "No WINDOWS_SIGN_PFX_BASE64 secret configured; skipping Authenticode signing."
             exit 0
@@ -64,13 +83,12 @@ jobs:
                       Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
           foreach ($bin in @("build/win-x64-release/ZeroDeaths.exe", "build/win-x64-release/zd-ai.exe", "build/win-x64-release/zd-resolve.exe")) {
-            if (Test-Path $bin) {
-              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $bin
-              if ($LASTEXITCODE -ne 0) {
-                Write-Host "Timestamp failed; retrying without timestamp for $bin ..."
-                & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 $bin
-                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $bin" }
-              }
+            if (-not (Test-Path $bin)) { throw "Expected binary missing before signing: $bin" }
+            & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $bin
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Timestamp failed; retrying without timestamp for $bin ..."
+              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 $bin
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $bin" }
             }
           }
           Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
@@ -78,9 +96,11 @@ jobs:
       - name: Pack Portable ZIP & Standalone SFX Setup Installer
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $ver = "${{ github.ref_name }}".TrimStart('v')
           if ([string]::IsNullOrWhiteSpace($ver) -or $ver -eq "master") { $ver = "0.2.0" }
           .\scripts\pack-installer.ps1 -BuildDir build/win-x64-release -OutDir dist -Version $ver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Sign Final Standalone SFX Installer & Refresh SHA-256 Checksums
         shell: pwsh
@@ -88,6 +108,7 @@ jobs:
           SIGN_PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           SIGN_PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         run: |
+          $ErrorActionPreference = "Stop"
           if (-not [string]::IsNullOrWhiteSpace($env:SIGN_PFX_B64)) {
             $pfxPath = Join-Path $env:RUNNER_TEMP "zd-codesign.pfx"
             $cleanB64 = ($env:SIGN_PFX_B64 -replace '[^A-Za-z0-9+/=]', '')
@@ -95,13 +116,13 @@ jobs:
             $cleanPass = $env:SIGN_PFX_PASS.Trim()
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
                         Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
-            if ($signtool -and (Test-Path "dist/ZeroDeaths-Setup-win-x64.exe")) {
-              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
-              if ($LASTEXITCODE -ne 0) {
-                Write-Host "Timestamp failed; retrying without timestamp for Setup EXE ..."
-                & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
-                if ($LASTEXITCODE -ne 0) { throw "signtool failed for Setup EXE" }
-              }
+            if (-not $signtool) { throw "signtool.exe not found" }
+            if (-not (Test-Path "dist/ZeroDeaths-Setup-win-x64.exe")) { throw "Setup EXE missing before signing" }
+            & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Timestamp failed; retrying without timestamp for Setup EXE ..."
+              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for Setup EXE" }
             }
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
           }
@@ -112,7 +133,10 @@ jobs:
 
       - name: Verify Packaged Release Artifacts
         shell: pwsh
-        run: .\scripts\verify-dist.ps1 -DistDir dist
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\verify-dist.ps1 -DistDir dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

@@ -9,11 +9,22 @@ on:
 jobs:
   windows-build-test:
     runs-on: windows-latest
+    env:
+      VCPKG_ROOT: C:\vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-bincache
     steps:
       - name: Checkout repository with pinned submodules
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\vcpkg-bincache
+          key: vcpkg-debug-${{ runner.os }}-x64-static-${{ hashFiles('vcpkg.json', 'vcpkg-overlay-ports/**', 'CMakePresets.json') }}
+          restore-keys: |
+            vcpkg-debug-${{ runner.os }}-x64-static-
 
       - name: Set up Visual Studio developer environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -23,10 +34,16 @@ jobs:
       - name: Configure and build (Debug, pure Apache-2.0)
         shell: pwsh
         run: |
-          $env:VCPKG_ROOT = "C:\vcpkg"
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
           cmake --preset win-x64-debug -DZD_ENABLE_TERMINAL=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build --preset win-x64-debug
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run CTest suites
         shell: pwsh
-        run: ctest --test-dir build/win-x64-debug --output-on-failure
+        run: |
+          $ErrorActionPreference = "Stop"
+          ctest --test-dir build/win-x64-debug --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
