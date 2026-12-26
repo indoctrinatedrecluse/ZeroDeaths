@@ -1,0 +1,16 @@
+{
+  "id": "zd.ai.copilot",
+  "displayName": "GitHub Copilot CLI Wrapper",
+  "version": "1.0.0",
+  "kind": "ai",
+  "capabilities": ["ai.chat", "process.spawn", "workspace.read"],
+  "requiresExtensions": [
+    { "id": "zd.ai.chat", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ai.copilot"],
+  "ownsTargets": ["ai_copilot_panel"],
+  "priority": 58
+}

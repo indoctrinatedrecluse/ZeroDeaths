@@ -1,0 +1,16 @@
+{
+  "id": "zd.ai.chat",
+  "displayName": "AI Chat (Multi-Provider & Vault)",
+  "version": "1.0.0",
+  "kind": "ai",
+  "capabilities": ["ai.chat", "network.http", "workspace.read", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.ai.sidecar", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ai.chat"],
+  "ownsTargets": ["ai_chat_panel"],
+  "priority": 56
+}

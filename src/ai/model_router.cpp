@@ -82,12 +82,16 @@ ModelRouter::ModelRouter() {
                           "http://127.0.0.1:11434/v1", "", "qwen2.5-coder:7b", true, true});
     providers_.push_back({"llamacpp", "llama.cpp Server", ProviderKind::LlamaCppServer,
                           "http://127.0.0.1:8080/v1", "", "local-model", true, true});
-    providers_.push_back({"gemini", "Gemini API", ProviderKind::Gemini,
+    providers_.push_back({"gemini", "Gemini (Google AI Studio)", ProviderKind::Gemini,
                           "https://generativelanguage.googleapis.com", "GEMINI_API_KEY", "gemini-2.5-pro", false, true});
-    providers_.push_back({"anthropic", "Anthropic API", ProviderKind::AnthropicCompatible,
-                          "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet", false, true});
-    providers_.push_back({"openai", "OpenAI-Compatible", ProviderKind::OpenAiCompatible,
+    providers_.push_back({"deepseek", "DeepSeek", ProviderKind::OpenAiCompatible,
+                          "https://api.deepseek.com/v1", "DEEPSEEK_API_KEY", "deepseek-reasoner", false, true});
+    providers_.push_back({"openai", "OpenAI & Compatible", ProviderKind::OpenAiCompatible,
                           "https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-4o", false, true});
+    providers_.push_back({"openrouter", "OpenRouter & Compatible", ProviderKind::OpenAiCompatible,
+                          "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", "anthropic/claude-sonnet-4", false, true});
+    providers_.push_back({"anthropic", "Claude (Anthropic)", ProviderKind::AnthropicCompatible,
+                          "https://api.anthropic.com", "ANTHROPIC_API_KEY", "claude-sonnet-4-20250514", false, true});
 
     routes_[TaskKind::InlineCompletion] = {"ollama", "qwen2.5-coder:7b"};
     routes_[TaskKind::ExplainOrCommit] = {"ollama", "qwen2.5-coder:7b"};

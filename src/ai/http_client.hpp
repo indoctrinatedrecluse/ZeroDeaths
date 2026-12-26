@@ -54,6 +54,34 @@ class AiHttpClient {
     /// if the payload is not JSON or does not match a known schema.
     static std::string extractResponseText(ProviderKind kind,
                                            const std::string& responseBody);
+
+    /// Splits `<think>...</think>` or provider reasoning fields into separate reasoning + answer text.
+    static void splitReasoningAndAnswer(const std::string& raw,
+                                        std::string& reasoningOut,
+                                        std::string& answerOut);
+
+    struct ModelsDiscoveryResult {
+        bool ok = false;
+        long statusCode = 0;
+        std::string providerId;
+        std::string error;
+        std::vector<std::string> models;
+    };
+
+    /// Tests connectivity using the provided API key & endpoint (default or custom override)
+    /// and dynamically queries available model IDs.
+    static ModelsDiscoveryResult testConnectionAndListModels(const ProviderConfig& provider,
+                                                             const std::string& apiKey,
+                                                             const std::string& endpointOverride,
+                                                             long timeoutSeconds = 12);
+
+    /// Sends a completion request using an explicit API key (from SecretVault) + optional endpoint override.
+    static HttpResponse sendPromptWithKey(const ProviderConfig& provider,
+                                          const std::string& model,
+                                          const std::string& prompt,
+                                          const std::string& apiKey,
+                                          const std::string& endpointOverride,
+                                          long timeoutSeconds = 45);
 };
 
 } // namespace zd::ai

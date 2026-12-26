@@ -4,9 +4,11 @@
 #pragma once
 
 #include "ai/acp_session.hpp"
+#include "ai/chat_history.hpp"
 #include "ai/http_client.hpp"
 #include "ai/mcp_router.hpp"
 #include "ai/model_router.hpp"
+#include "ai/secret_vault.hpp"
 #include "build/cmake_project_provider.hpp"
 #include "cpp/cpp_tools.hpp"
 #include "debug/dap_client.hpp"
@@ -15,6 +17,7 @@
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/actions_studio.hpp"
+#include "extensions/ai_chat_suite.hpp"
 #include "extensions/bench_tracker.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
@@ -67,6 +70,7 @@
 #include "ui/welcome_screen.hpp"
 #include "vcs/workspace_manager.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <future>
@@ -270,6 +274,12 @@ class IdeShell {
     void renderDepMatrixModal();
     void renderLogViewerModal();
     void renderWorkspaceHudModal();
+    void renderApiKeyVaultModal();
+    void renderAiHistoryModal();
+    void loadWorkspaceAiHistory();
+    void saveActiveAiChat();
+    void startNewAiChat();
+    void probeAllCliAgents();
     void openUrlInBrowser(const std::string& url);
     void renderSidebarIntel();
     void renderSidebarDebug();
@@ -391,6 +401,7 @@ class IdeShell {
     zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
     zd::extensions::DocGenerator docGenerator_;
     zd::extensions::ActionsStudio actionsStudio_;
+    zd::extensions::AiChatSuite aiChatSuite_;
     zd::extensions::PrStudio prStudio_;
     zd::extensions::IssuesTracker issuesTracker_;
     zd::extensions::SymbolInspector symbolInspector_;
@@ -457,6 +468,35 @@ class IdeShell {
     bool showDepMatrixModal_ = false;
     bool showLogViewerModal_ = false;
     bool showWorkspaceHudModal_ = false;
+    bool showApiKeyVaultModal_ = false;
+    bool showAiHistoryModal_ = false;
+
+    // AI Chat Suite state (left pane: 0=AI Chat, 1=Antigravity, 2=Qoder, 3=Copilot)
+    int activeAiTab_ = 0;
+    bool aiUnrestrictedMode_[4]{false, false, false, false}; // YOLO / Turbo / Auto
+    std::string aiSelectedProviderId_ = "gemini";
+    std::string aiSelectedModel_;
+    std::unordered_map<std::string, std::vector<std::string>> aiLiveModels_; // [live] discovered models per provider
+    std::unordered_map<std::string, std::string> aiVaultStatus_;
+    std::unordered_map<std::string, std::array<char, 256>> aiKeyDrafts_;
+    std::unordered_map<std::string, std::array<char, 256>> aiEndpointDrafts_;
+    std::unordered_map<std::string, bool> aiKeyRevealed_;
+    bool aiVaultInitialized_ = false;
+    std::optional<std::future<zd::ai::AiHttpClient::ModelsDiscoveryResult>> pendingModelProbe_;
+    std::string pendingModelProbeProvider_;
+
+    // Subscription CLI agent status & manual path overrides
+    std::unordered_map<std::string, zd::extensions::CliAgentStatus> cliAgentStatus_;
+    std::unordered_map<std::string, std::string> cliManualPaths_;
+    std::unordered_map<std::string, bool> cliTosAcked_;
+    bool cliAgentsProbed_ = false;
+
+    // Workspace-scoped persistent chat history
+    zd::ai::ChatHistoryStore chatHistoryStore_;
+    std::string currentWsHistoryKey_;
+    zd::ai::ChatSessionDoc activeChatDoc_;
+    std::vector<zd::ai::ChatArchiveMeta> archivedChats_;
+    bool aiContextPopupOpen_ = false;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

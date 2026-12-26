@@ -15,6 +15,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #endif
 
@@ -162,6 +163,8 @@ IdeShell::IdeShell(Workbench& workbench,
     healthAudit_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
+    aiChatSuite_.registerWithIde(extManager_, &pulse_);
+    if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
     symbolInspector_.registerWithIde(extManager_, &pulse_);
@@ -382,6 +385,8 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.indexWorkspaceDocs(root, opCoordinator_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
+    aiChatSuite_.registerWithIde(extManager_, &pulse_);
+    if (!workspaceRoot_.empty()) loadWorkspaceAiHistory();
     prStudio_.registerWithIde(extManager_, &pulse_);
     issuesTracker_.registerWithIde(extManager_, &pulse_);
     symbolInspector_.registerWithIde(extManager_, &pulse_);
@@ -875,6 +880,24 @@ void IdeShell::pollBackgroundState() {
         openFileAtLocation(jump.file, jump.line, jump.column);
     }
 
+    if (pendingModelProbe_.has_value() &&
+        pendingModelProbe_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto mres = pendingModelProbe_->get();
+        pendingModelProbe_.reset();
+        if (mres.ok) {
+            aiLiveModels_[mres.providerId] = mres.models;
+            aiVaultStatus_[mres.providerId] = "OK (" + std::to_string(mres.models.size()) + " live model(s))";
+            if (!mres.models.empty() && aiSelectedProviderId_ == mres.providerId) {
+                aiSelectedModel_ = mres.models.front();
+            }
+            pushToast("Queried " + std::to_string(mres.models.size()) + " live model(s) from " + mres.providerId,
+                      ToastKind::Success);
+        } else {
+            aiVaultStatus_[mres.providerId] = "Failed: " + mres.error;
+            pushToast("Connection test failed (" + mres.providerId + "): " + mres.error, ToastKind::Error);
+        }
+    }
+
     // Poll async HTTP response without blocking the frame
     if (pendingHttp_.has_value() &&
         pendingHttp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -882,15 +905,24 @@ void IdeShell::pollBackgroundState() {
         pendingHttp_.reset();
         statusMessage_ = resp.ok ? ("AI HTTP " + std::to_string(resp.statusCode) + " OK")
                                  : ("AI request failed: " + resp.error);
+        zd::ai::ChatBubbleMessage amsg;
+        amsg.isUser = false;
+        amsg.agentId = zd::extensions::AiChatSuite::kExtensionId;
+        amsg.modelName = aiSelectedModel_;
         if (resp.ok && !resp.body.empty()) {
-            lastHttpOutput_ = zd::ai::AiHttpClient::extractResponseText(pendingHttpKind_, resp.body);
+            const std::string full = zd::ai::AiHttpClient::extractResponseText(pendingHttpKind_, resp.body);
+            zd::ai::AiHttpClient::splitReasoningAndAnswer(full, amsg.reasoning, amsg.text);
+            lastHttpOutput_ = amsg.text;
             std::lock_guard<std::mutex> lock(aiChatMutex_);
             aiChatHistory_.push_back({false, lastHttpOutput_});
         } else {
-            lastHttpOutput_ = resp.body.empty() ? resp.error : resp.body;
+            amsg.text = resp.body.empty() ? resp.error : resp.body;
+            lastHttpOutput_ = amsg.text;
             std::lock_guard<std::mutex> lock(aiChatMutex_);
             aiChatHistory_.push_back({false, "[AI error] " + lastHttpOutput_});
         }
+        activeChatDoc_.messages.push_back(std::move(amsg));
+        saveActiveAiChat();
     }
 
     const auto cfgSid = cmake_.lastConfigureSessionId();
@@ -1965,6 +1997,8 @@ void IdeShell::render() {
     renderDepMatrixModal();
     renderLogViewerModal();
     renderWorkspaceHudModal();
+    renderApiKeyVaultModal();
+    renderAiHistoryModal();
     renderIncludesModal();
     renderEnvProfilesModal();
     renderLicenseModal();
@@ -2153,6 +2187,14 @@ void IdeShell::renderTitleBar() {
             if (ImGui::MenuItem("Problems")) openBottomTab(BottomTab::Problems);
             if (ImGui::MenuItem("Diff & Merge")) openBottomTab(BottomTab::Diff);
             if (ImGui::MenuItem("Tests & Sanitizers")) openBottomTab(BottomTab::Tests);
+            ImGui::Separator();
+            if (ImGui::MenuItem("AI Chat (Left Pane)")) {
+                activeSidebar_ = SidebarView::Ai;
+                sidebarOpen_ = true;
+            }
+            if (ImGui::MenuItem("AI API Keys & Endpoints Vault...")) {
+                showApiKeyVaultModal_ = true;
+            }
             ImGui::EndPopup();
         }
         if (ImGui::BeginPopup("##m_help")) {
@@ -3654,32 +3696,244 @@ void IdeShell::stopZdAiSidecar() {
 }
 
 void IdeShell::renderSidebarAi() {
-    ImGui::TextColored(ImVec4(0.918f, 0.894f, 0.843f, 1.0f), "AI SIDECAR (zd-ai / ACP)");
+    if (!cliAgentsProbed_) probeAllCliAgents();
+
+    // Top agent switcher pills (Left Pane)
+    static const char* kTabNames[4] = {"AI Chat", "Antigravity", "Qoder", "Copilot"};
+    static const char* kTabIds[4] = {
+        zd::extensions::AiChatSuite::kExtensionId,
+        zd::extensions::AiChatSuite::kAntigravityId,
+        zd::extensions::AiChatSuite::kQoderId,
+        zd::extensions::AiChatSuite::kCopilotId
+    };
+    const std::string activeAgentId = kTabIds[std::clamp(activeAiTab_, 0, 3)];
+    const bool isSubCli = (activeAiTab_ >= 1);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(9.0f, 4.0f));
+    for (int i = 0; i < 4; ++i) {
+        if (i > 0) wrapBeforeButton(kTabNames[i]);
+        const bool sel = (activeAiTab_ == i);
+        if (sel) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.21f, 0.28f, 0.92f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.28f, 0.35f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::ivoryVec());
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.13f, 0.18f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.22f, 0.30f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::ashVec());
+        }
+        if (ImGui::SmallButton((std::string(kTabNames[i]) + "##aitab_" + std::to_string(i)).c_str())) {
+            activeAiTab_ = i;
+            if (i >= 1) probeAllCliAgents();
+        }
+        ImGui::PopStyleColor(3);
+    }
+    ImGui::PopStyleVar(2);
     ImGui::Separator();
 
+    // Dynamic CLI onboarding gate for subscription-based agents (Antigravity / Qoder / Copilot).
+    // Once ToS is acknowledged AND the CLI exe is validated runnable, ALL setup UI disappears.
+    if (isSubCli) {
+        const auto* spec = zd::extensions::AiChatSuite::findSpec(activeAgentId);
+        const auto stIt = cliAgentStatus_.find(activeAgentId);
+        const zd::extensions::CliAgentStatus st = (stIt != cliAgentStatus_.end())
+            ? stIt->second : zd::extensions::CliAgentStatus{};
+        const bool tosOk = cliTosAcked_[activeAgentId] ||
+                           zd::ai::SecretVault::getBoolPref("tos_ack_" + activeAgentId, false);
+        cliTosAcked_[activeAgentId] = tosOk;
+
+        if (spec && (!st.validated || !tosOk)) {
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.14f, 0.08f, 0.09f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.56f, 0.18f, 0.85f));
+            if (ImGui::BeginChild("##zd_cli_tos", ImVec2(-1, 96.0f), true)) {
+                ImGui::TextColored(palette::goldVec(), "TERMS OF SERVICE NOTICE");
+                ImGui::TextWrapped("%s", spec->tosNotice.c_str());
+                bool chk = tosOk;
+                if (ImGui::Checkbox("I understand & proceed at my own risk", &chk)) {
+                    cliTosAcked_[activeAgentId] = chk;
+                    zd::ai::SecretVault::setBoolPref("tos_ack_" + activeAgentId, chk);
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor(2);
+            ImGui::PopStyleVar();
+            ImGui::Spacing();
+
+            if (!st.validated) {
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.10f, 0.14f, 0.98f));
+                if (ImGui::BeginChild("##zd_cli_setup", ImVec2(-1, 0.0f), true)) {
+                    ImGui::TextColored(palette::crimsonVec(), "%s CLI Not Ready", spec->displayName.c_str());
+                    ImGui::TextWrapped("%s", st.error.empty() ? spec->installHint.c_str() : st.error.c_str());
+                    ImGui::Spacing();
+                    if (ImGui::Button("Browse Manual .exe...")) {
+#ifdef _WIN32
+                        char fileBuf[MAX_PATH] = {};
+                        OPENFILENAMEA ofn{};
+                        ofn.lStructSize = sizeof(ofn);
+                        ofn.lpstrFilter = "Executables (*.exe;*.cmd;*.bat)\0*.exe;*.cmd;*.bat\0All Files (*.*)\0*.*\0";
+                        ofn.lpstrFile = fileBuf;
+                        ofn.nMaxFile = MAX_PATH;
+                        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+                        if (GetOpenFileNameA(&ofn)) {
+                            const auto res = zd::extensions::AiChatSuite::validateManualExe(*spec, fileBuf);
+                            if (res.validated) {
+                                cliManualPaths_[activeAgentId] = fileBuf;
+                                cliAgentStatus_[activeAgentId] = res;
+                                pushToast("Validated " + spec->displayName + ": " + res.version, ToastKind::Success);
+                            } else {
+                                pushToast("Invalid exe: " + res.error, ToastKind::Error);
+                            }
+                        }
+#endif
+                    }
+                    wrapBeforeButton("Install Silently");
+                    if (ImGui::Button("Install Silently")) {
+                        std::string msg;
+                        const bool ok = aiChatSuite_.installCliAgentSilent(activeAgentId, opCoordinator_, &pulse_, msg);
+                        pushToast(msg, ok ? ToastKind::Success : ToastKind::Warning);
+                        probeAllCliAgents();
+                    }
+                    ImGui::Spacing();
+                    ImGui::Separator();
+                    ImGui::TextColored(palette::cyanVec(), "Manual Account Sign-In Guide");
+                    ImGui::TextWrapped("%s", spec->loginGuide.c_str());
+                    if (ImGui::Button("Open Sign-In Terminal")) {
+                        launchCommandInTerminal(spec->displayName + " Sign-In",
+                                                st.exePath.empty() ? spec->exeName : st.exePath.string(),
+                                                {"auth", "login"}, false);
+                    }
+                    wrapBeforeButton("Refresh Status");
+                    if (ImGui::Button("Refresh Status")) probeAllCliAgents();
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar();
+            } else {
+                ImGui::TextColored(palette::emeraldVec(), "● %s validated (%s)",
+                                   spec->displayName.c_str(), st.version.c_str());
+                ImGui::TextDisabled("Acknowledge the notice above to enter the chat interface.");
+            }
+            return;
+        }
+    }
+
+    // Header action bar: + New Chat, History (N), API Vault, Operation Mode pill
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+    if (ImGui::SmallButton("+ New")) startNewAiChat();
+    wrapBeforeButton("History");
+    const std::string histBtn = "History (" + std::to_string(archivedChats_.size()) + ")";
+    if (ImGui::SmallButton(histBtn.c_str())) {
+        archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
+        showAiHistoryModal_ = true;
+    }
+    if (!isSubCli) {
+        wrapBeforeButton("Keys");
+        if (ImGui::SmallButton("Keys")) showApiKeyVaultModal_ = true;
+    }
+    // Operation mode toggle (YOLO / Turbo / Auto)
+    const char* unrLabel = zd::extensions::AiChatSuite::unrestrictedModeLabel(activeAgentId);
+    bool& unrFlag = aiUnrestrictedMode_[std::clamp(activeAiTab_, 0, 3)];
+    wrapBeforeButton(unrLabel);
+    if (unrFlag) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.84f, 0.24f, 0.20f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_Text, palette::ivoryVec());
+    }
+    if (ImGui::SmallButton(unrFlag ? (std::string(unrLabel) + ": ON").c_str()
+                                   : (std::string("Mode: Default->") + unrLabel).c_str())) {
+        unrFlag = !unrFlag;
+        pushToast(unrFlag
+                      ? (std::string(unrLabel) + " mode enabled (commands/writes/web allowed without prompts)")
+                      : "Default mode enabled (writes allowed, ask for commands)",
+                  unrFlag ? ToastKind::Warning : ToastKind::Info);
+    }
+    if (unrFlag) ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+
+    // Runtime controls: ACP process OR Provider + Dynamic [live] Model Picker
     const bool running = acp_.isAgentRunning();
     std::string sessId;
     bool waiting = false;
-    std::vector<ChatEntry> history;
     {
         std::lock_guard<std::mutex> lock(aiChatMutex_);
         sessId = acpSessionId_;
         waiting = aiWaitingReply_;
-        history = aiChatHistory_;
     }
 
-    if (running) {
-        ImGui::TextColored(ImVec4(0.37f, 0.85f, 0.51f, 1.0f), "● zd-ai online");
+    if (isSubCli) {
+        const auto* spec = zd::extensions::AiChatSuite::findSpec(activeAgentId);
+        const auto& st = cliAgentStatus_[activeAgentId];
+        ImGui::TextColored(palette::emeraldVec(), "● %s %s",
+                           spec ? spec->displayName.c_str() : "CLI", st.version.c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton("Stop")) stopZdAiSidecar();
+        if (running) {
+            if (ImGui::SmallButton("Stop ACP")) stopZdAiSidecar();
+        } else if (ImGui::SmallButton("Start ACP") && spec) {
+            std::vector<std::string> acpArgs;
+            if (!spec->acpArgs.empty()) acpArgs.push_back(spec->acpArgs);
+            if (acp_.launchAgentProcess(st.exePath.string(), acpArgs, workspaceRoot_)) {
+                acp_.sendNdjson(zd::ai::AcpSessionManager::buildInitializeRequest(1));
+                pushToast("Started " + spec->displayName + " ACP client", ToastKind::Success);
+            } else {
+                pushToast("ACP start failed: " + acp_.lastAgentError(), ToastKind::Error);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Sign In")) {
+            launchCommandInTerminal(spec->displayName + " Sign-In",
+                                    st.exePath.string(), {"auth", "login"}, false);
+        }
     } else {
-        ImGui::TextColored(ImVec4(0.65f, 0.65f, 0.65f, 1.0f), "○ zd-ai offline");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Start zd-ai")) startZdAiSidecar();
-    }
-    ImGui::Checkbox("Prefer Local (Ollama/llama.cpp)", &preferLocal_);
+        // Provider + Model Picker (shows pre-populated AND [live] dynamically queried models!)
+        const auto& provs = aiRouter_.providers();
+        const zd::ai::ProviderConfig* curProv = nullptr;
+        for (const auto& p : provs) {
+            if (p.id == aiSelectedProviderId_) { curProv = &p; break; }
+        }
+        if (!curProv && !provs.empty()) { curProv = &provs.front(); aiSelectedProviderId_ = curProv->id; }
 
-    // Live ACP approval-gate cards (session/request_permission)
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.48f);
+        if (ImGui::BeginCombo("##ai_prov", curProv ? curProv->displayName.c_str() : "Provider")) {
+            for (const auto& p : provs) {
+                const bool sel = (p.id == aiSelectedProviderId_);
+                if (ImGui::Selectable(p.displayName.c_str(), sel)) {
+                    aiSelectedProviderId_ = p.id;
+                    aiSelectedModel_ = p.defaultModel;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (curProv && aiSelectedModel_.empty()) aiSelectedModel_ = curProv->defaultModel;
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##ai_model", aiSelectedModel_.c_str())) {
+            if (curProv) {
+                const std::string defLbl = curProv->defaultModel + "  [default]";
+                if (ImGui::Selectable(defLbl.c_str(), aiSelectedModel_ == curProv->defaultModel)) {
+                    aiSelectedModel_ = curProv->defaultModel;
+                }
+                if (auto it = aiLiveModels_.find(curProv->id); it != aiLiveModels_.end() && !it->second.empty()) {
+                    ImGui::Separator();
+                    for (const auto& lm : it->second) {
+                        const std::string liveLbl = lm + "  [live]";
+                        if (ImGui::Selectable(liveLbl.c_str(), aiSelectedModel_ == lm)) {
+                            aiSelectedModel_ = lm;
+                        }
+                    }
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (running) {
+            ImGui::TextColored(palette::emeraldVec(), "● zd-ai sidecar online");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Stop")) stopZdAiSidecar();
+        }
+    }
+
+    // Live ACP permission approval cards (auto-approved in YOLO/Turbo/Auto mode!)
     std::vector<AcpPermissionCard> permCards;
     {
         std::lock_guard<std::mutex> lock(aiChatMutex_);
@@ -3688,14 +3942,22 @@ void IdeShell::renderSidebarAi() {
     int resolvedPermIdx = -1;
     for (std::size_t pi = 0; pi < permCards.size(); ++pi) {
         const auto& card = permCards[pi];
+        if (unrFlag) {
+            acp_.sendNdjson({
+                {"jsonrpc", "2.0"}, {"id", card.rpcId},
+                {"result", {{"outcome", {{"outcome", "selected"}, {"optionId", card.allowOptionId}}}}},
+            });
+            resolvedPermIdx = static_cast<int>(pi);
+            continue;
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.24f, 0.30f, 1.0f));
         ImGui::BeginChild(("##zd_perm_" + std::to_string(pi)).c_str(), ImVec2(0, 62.0f), true);
-        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.46f, 1.0f), "APPROVAL REQUIRED");
+        ImGui::TextColored(palette::crimsonVec(), "APPROVAL REQUIRED");
         ImGui::TextWrapped("%s", card.title.c_str());
         if (ImGui::SmallButton(("Allow Once##pa" + std::to_string(pi)).c_str())) {
             acp_.sendNdjson({
-                {"jsonrpc", "2.0"},
-                {"id", card.rpcId},
+                {"jsonrpc", "2.0"}, {"id", card.rpcId},
                 {"result", {{"outcome", {{"outcome", "selected"}, {"optionId", card.allowOptionId}}}}},
             });
             resolvedPermIdx = static_cast<int>(pi);
@@ -3703,14 +3965,14 @@ void IdeShell::renderSidebarAi() {
         ImGui::SameLine();
         if (ImGui::SmallButton(("Deny##pd" + std::to_string(pi)).c_str())) {
             acp_.sendNdjson({
-                {"jsonrpc", "2.0"},
-                {"id", card.rpcId},
+                {"jsonrpc", "2.0"}, {"id", card.rpcId},
                 {"result", {{"outcome", {{"outcome", "selected"}, {"optionId", card.denyOptionId}}}}},
             });
             resolvedPermIdx = static_cast<int>(pi);
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
     }
     if (resolvedPermIdx >= 0) {
         std::lock_guard<std::mutex> lock(aiChatMutex_);
@@ -3719,57 +3981,144 @@ void IdeShell::renderSidebarAi() {
         }
     }
 
-    // Multi-turn chat transcript
-    if (ImGui::BeginChild("##zd_ai_chat", ImVec2(0, 150.0f), true)) {
-        for (const auto& entry : history) {
-            if (entry.isUser) {
-                ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.30f, 1.0f), "YOU:");
-                ImGui::TextWrapped("%s", entry.text.c_str());
-            } else if (entry.text.rfind("[TOOL] ", 0) == 0) {
-                ImGui::TextColored(ImVec4(0.86f, 0.45f, 0.50f, 1.0f), "%s", entry.text.c_str());
+    // Bubbly rounded-corner chat transcript
+    const float inputReserveH = 122.0f;
+    const float chatH = std::max(140.0f, ImGui::GetContentRegionAvail().y - inputReserveH);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 10.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.048f, 0.056f, 0.078f, 1.0f));
+    if (beginHiddenScroll("##zd_ai_bubbles", ImVec2(0, chatH), true)) {
+        if (activeChatDoc_.messages.empty()) {
+            ImGui::TextDisabled("Start a conversation below. Use @ to attach file/problem/diff context.");
+        }
+        for (std::size_t mi = 0; mi < activeChatDoc_.messages.size(); ++mi) {
+            auto& msg = activeChatDoc_.messages[mi];
+            ImGui::PushID(static_cast<int>(mi));
+            const float availW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+
+            if (msg.isUser) {
+                // Right-aligned user bubble (warm crimson-obsidian pill)
+                const float indent = availW * 0.14f;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.24f, 0.10f, 0.13f, 0.96f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.76f, 0.22f, 0.29f, 0.55f));
+                ImGui::BeginChild("##ub", ImVec2(availW - indent - 4.0f, 0.0f),
+                                  ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+                ImGui::TextColored(palette::goldVec(), "You");
+                ImGui::TextWrapped("%s", msg.text.c_str());
+                ImGui::EndChild();
+                ImGui::PopStyleColor(2);
             } else {
-                ImGui::TextColored(ImVec4(0.58f, 0.78f, 0.96f, 1.0f), "ZERO DEATHS AI:");
-                ImGui::TextWrapped("%s", entry.text.c_str());
+                // Left-aligned assistant bubble (obsidian slate rounded card)
+                const float bw = availW * 0.94f;
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.09f, 0.11f, 0.16f, 0.98f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.24f, 0.30f, 0.42f, 0.65f));
+                ImGui::BeginChild("##ab", ImVec2(bw, 0.0f),
+                                  ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+                // 1. Pinned minimizable Reasoning / Thinking bubble at top of query run
+                if (!msg.reasoning.empty()) {
+                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.16f, 0.14f, 0.24f, 0.95f));
+                    if (ImGui::CollapsingHeader(msg.reasoningExpanded ? "Reasoning (click to minimize)"
+                                                                      : "Reasoning (minimized)",
+                                                msg.reasoningExpanded ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+                        msg.reasoningExpanded = true;
+                        ImGui::TextColored(palette::purpleVec(), "%s", msg.reasoning.c_str());
+                    } else {
+                        msg.reasoningExpanded = false;
+                    }
+                    ImGui::PopStyleColor();
+                }
+
+                ImGui::TextColored(palette::cyanVec(), "%s%s",
+                                   kTabNames[std::clamp(activeAiTab_, 0, 3)],
+                                   msg.modelName.empty() ? "" : ("  (" + msg.modelName + ")").c_str());
+
+                // 2. Minimized-by-default tool / command / write bubbles
+                int writeCount = 0, cmdCount = 0;
+                for (std::size_t ti = 0; ti < msg.tools.size(); ++ti) {
+                    auto& tb = msg.tools[ti];
+                    if (tb.kind == "write") ++writeCount;
+                    if (tb.kind == "command") ++cmdCount;
+                    ImGui::PushID(static_cast<int>(ti));
+                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.11f, 0.13f, 0.19f, 0.95f));
+                    const std::string th = "[" + tb.kind + "] " + tb.title;
+                    if (ImGui::CollapsingHeader(th.c_str(), tb.expanded ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+                        tb.expanded = true;
+                        if (!tb.detail.empty()) ImGui::TextWrapped("%s", tb.detail.c_str());
+                        if (tb.kind == "write" && !tb.targetPath.empty()) {
+                            if (ImGui::SmallButton("Open Diff")) openDiffForFile(tb.targetPath);
+                        }
+                    } else {
+                        tb.expanded = false;
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::PopID();
+                }
+
+                // 3. Main assistant answer text
+                ImGui::TextWrapped("%s", msg.text.c_str());
+
+                // 4. End-of-query-run Summary (writes + commands only, minimized by default)
+                if (writeCount > 0 || cmdCount > 0) {
+                    const std::string sumHdr = "Run Summary (" + std::to_string(writeCount) + " write(s), " +
+                                               std::to_string(cmdCount) + " command(s))";
+                    if (ImGui::CollapsingHeader(sumHdr.c_str(),
+                                                msg.summaryExpanded ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+                        msg.summaryExpanded = true;
+                        for (const auto& tb : msg.tools) {
+                            if (tb.kind == "write" || tb.kind == "command") {
+                                ImGui::BulletText("[%s] %s", tb.kind.c_str(), tb.title.c_str());
+                                if (tb.kind == "write" && !tb.targetPath.empty()) {
+                                    ImGui::SameLine();
+                                    if (ImGui::SmallButton(("Diff##sd_" + tb.title).c_str())) {
+                                        openDiffForFile(tb.targetPath);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        msg.summaryExpanded = false;
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleColor(2);
             }
             ImGui::Spacing();
+            ImGui::PopID();
         }
-        if (history.empty()) {
-            ImGui::TextDisabled("Start zd-ai for multi-turn ACP chat (powered by agent-client-protocol + genai).");
-        }
-        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 20.0f) ImGui::SetScrollHereY(1.0f);
     }
-    ImGui::EndChild();
+    endHiddenScroll();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 
-    // One-click context pills
-    if (ImGui::SmallButton("+ File")) {
-        if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
-            std::string content = readFileText(api->path());
-            if (content.size() > 6000) content.resize(6000);
-            aiContextAttachment_ = "\n\n[Active file: " + api->path() + "]\n```\n" + content + "\n```";
-            aiContextLabel_ = std::filesystem::path(api->path()).filename().string();
+    // Context pills (@ for context)
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 8.0f);
+    if (ImGui::SmallButton("@ Context")) ImGui::OpenPopup("##ai_ctx_popup");
+    if (ImGui::BeginPopup("##ai_ctx_popup")) {
+        if (ImGui::MenuItem("Active File")) {
+            if (auto* api = workbench_.activeApi(); api && api->hasPath()) {
+                std::string content = readFileText(api->path());
+                if (content.size() > 6000) content.resize(6000);
+                aiContextAttachment_ = "\n\n[Active file: " + api->path() + "]\n```\n" + content + "\n```";
+                aiContextLabel_ = std::filesystem::path(api->path()).filename().string();
+            }
         }
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+ Problems")) {
-        const auto probs = collectAllProblems();
-        std::string ctx = "\n\n[Diagnostics (" + std::to_string(probs.size()) + ")]\n";
-        for (std::size_t i = 0; i < std::min<std::size_t>(probs.size(), 25); ++i) {
-            const auto& d = probs[i];
-            ctx += "- [" + d.origin + "][" + d.severity + "] " + d.file + ":" +
-                   std::to_string(d.line) + " " + d.message + "\n";
+        if (ImGui::MenuItem("Problems / Diagnostics")) {
+            const auto probs = collectAllProblems();
+            std::string ctx = "\n\n[Diagnostics (" + std::to_string(probs.size()) + ")]\n";
+            for (std::size_t i = 0; i < std::min<std::size_t>(probs.size(), 25); ++i) {
+                const auto& d = probs[i];
+                ctx += "- [" + d.origin + "][" + d.severity + "] " + d.file + ":" +
+                       std::to_string(d.line) + " " + d.message + "\n";
+            }
+            aiContextAttachment_ = std::move(ctx);
+            aiContextLabel_ = std::to_string(probs.size()) + " problem(s)";
         }
-        aiContextAttachment_ = std::move(ctx);
-        aiContextLabel_ = std::to_string(probs.size()) + " problem(s)";
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("+ Diff")) {
-        if (!activeDiffRelPath_.empty()) {
+        if (ImGui::MenuItem("Active Git Diff") && !activeDiffRelPath_.empty()) {
             std::string ctx = "\n\n[Diff: " + activeDiffRelPath_ + "]\n";
             for (const auto& h : activeHunks_) {
                 for (const auto& l : h.lines) {
-                    const char prefix = (l.kind == zd::diff::DiffLineKind::Added) ? '+'
-                                      : (l.kind == zd::diff::DiffLineKind::Removed) ? '-' : ' ';
-                    ctx += prefix;
+                    ctx += (l.kind == zd::diff::DiffLineKind::Added ? '+' : l.kind == zd::diff::DiffLineKind::Removed ? '-' : ' ');
                     ctx += l.text + "\n";
                 }
             }
@@ -3777,85 +4126,86 @@ void IdeShell::renderSidebarAi() {
             aiContextAttachment_ = std::move(ctx);
             aiContextLabel_ = "diff:" + activeDiffRelPath_;
         }
+        ImGui::EndPopup();
     }
     if (!aiContextLabel_.empty()) {
         ImGui::SameLine();
-        ImGui::TextDisabled("[%s]", aiContextLabel_.c_str());
+        ImGui::TextColored(palette::cyanVec(), "@%s", aiContextLabel_.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("x##clr_ctx")) {
             aiContextAttachment_.clear();
             aiContextLabel_.clear();
         }
     }
+    ImGui::PopStyleVar();
 
-    ImGui::InputTextMultiline("##ai_prompt", promptBuf_, sizeof(promptBuf_), ImVec2(-1, 64));
+    // Bubbly rounded typing area + Send button
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.09f, 0.11f, 0.15f, 1.0f));
+    ImGui::InputTextMultiline("##ai_prompt", promptBuf_, sizeof(promptBuf_), ImVec2(-1, 58.0f));
+    if (promptBuf_[0] == '@' && promptBuf_[1] == '\0') ImGui::OpenPopup("##ai_ctx_popup");
+    ImGui::PopStyleColor();
+
     if (waiting || pendingHttp_.has_value()) {
-        ImGui::TextDisabled("Waiting for response...");
-    } else if (ImGui::Button("Send Prompt") && promptBuf_[0] != '\0') {
-        const std::string userText = promptBuf_;
-        const std::string fullPrompt = userText + aiContextAttachment_;
-        promptBuf_[0] = '\0';
-        aiContextAttachment_.clear();
-        aiContextLabel_.clear();
+        ImGui::TextDisabled("Thinking...");
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.76f, 0.21f, 0.28f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.35f, 1.0f));
+        const bool sendClicked = ImGui::Button("Send Message", ImVec2(-1, 28.0f));
+        ImGui::PopStyleColor(2);
+        if (sendClicked && promptBuf_[0] != '\0') {
+            const std::string userText = promptBuf_;
+            const std::string ctxHist = zd::ai::ChatHistoryStore::buildPromptContext(activeChatDoc_);
+            const std::string fullPrompt =
+                (ctxHist.empty() ? "" : ("[Recent Context]\n" + ctxHist + "\n")) +
+                userText + aiContextAttachment_;
+            promptBuf_[0] = '\0';
+            aiContextAttachment_.clear();
+            aiContextLabel_.clear();
 
-        if (running && !sessId.empty()) {
-            const int reqId = nextAcpReqId_++;
-            {
-                std::lock_guard<std::mutex> lock(aiChatMutex_);
-                aiChatHistory_.push_back({true, userText});
-                aiWaitingReply_ = true;
-                aiStreamingBubbleOpen_ = false;
-            }
-            acp_.sendNdjson({
-                {"jsonrpc", "2.0"},
-                {"id", reqId},
-                {"method", "session/prompt"},
-                {"params", {
-                    {"sessionId", sessId},
-                    {"prompt", nlohmann::json::array({{{"type", "text"}, {"text", fullPrompt}}})},
-                }},
-            });
-        } else if (auto d = aiRouter_.selectForTask(zd::ai::TaskKind::ExplainOrCommit, preferLocal_)) {
-            for (const auto& p : aiRouter_.providers()) {
-                if (p.id == d->providerId) {
-                    {
-                        std::lock_guard<std::mutex> lock(aiChatMutex_);
-                        aiChatHistory_.push_back({true, userText});
-                    }
-                    pendingHttpKind_ = p.kind;
-                    pendingHttp_ = zd::ai::AiHttpClient::sendPromptAsync(p, d->model, fullPrompt);
-                    statusMessage_ = "Dispatched to " + p.displayName;
-                    break;
+            zd::ai::ChatBubbleMessage umsg;
+            umsg.isUser = true;
+            umsg.agentId = activeAgentId;
+            umsg.text = userText;
+            activeChatDoc_.agentId = activeAgentId;
+            activeChatDoc_.messages.push_back(std::move(umsg));
+            saveActiveAiChat();
+
+            if (running && !sessId.empty()) {
+                const int reqId = nextAcpReqId_++;
+                {
+                    std::lock_guard<std::mutex> lock(aiChatMutex_);
+                    aiChatHistory_.push_back({true, userText});
+                    aiWaitingReply_ = true;
+                    aiStreamingBubbleOpen_ = false;
+                }
+                acp_.sendNdjson({
+                    {"jsonrpc", "2.0"}, {"id", reqId}, {"method", "session/prompt"},
+                    {"params", {
+                        {"sessionId", sessId},
+                        {"prompt", nlohmann::json::array({{{"type", "text"}, {"text", fullPrompt}}})},
+                    }},
+                });
+            } else {
+                const zd::ai::ProviderConfig* targetProv = nullptr;
+                for (const auto& p : aiRouter_.providers()) {
+                    if (p.id == aiSelectedProviderId_) { targetProv = &p; break; }
+                }
+                if (targetProv) {
+                    const zd::ai::ProviderConfig pCopy = *targetProv;
+                    const std::string mdl = aiSelectedModel_.empty() ? pCopy.defaultModel : aiSelectedModel_;
+                    const std::string key = zd::ai::SecretVault::loadApiKey(pCopy.id);
+                    const std::string ep = zd::ai::SecretVault::loadEndpointOverride(pCopy.id);
+                    pendingHttpKind_ = pCopy.kind;
+                    pendingHttp_ = std::async(std::launch::async, [pCopy, mdl, fullPrompt, key, ep]() {
+                        return zd::ai::AiHttpClient::sendPromptWithKey(pCopy, mdl, fullPrompt, key, ep, 45);
+                    });
+                    statusMessage_ = "Dispatched to " + pCopy.displayName + " (" + mdl + ")";
                 }
             }
         }
     }
-    if (!lastHttpOutput_.empty()) {
-        ImGui::BeginChild("##zd_ai_resp", ImVec2(0, 72), true);
-        ImGui::TextWrapped("%s", lastHttpOutput_.c_str());
-        ImGui::EndChild();
-    }
-    ImGui::Separator();
-    ImGui::InputText("Agent WS", newAgentName_, sizeof(newAgentName_));
-    if (ImGui::Button("Spawn Agent Workspace") && newAgentName_[0] != '\0') {
-        const auto wsPath = vcs_.root().parent_path() / newAgentName_;
-        auto r = vcs_.createWorkspace(newAgentName_, wsPath, zd::vcs::WorkspaceRole::Agent);
-        if (r.ok) {
-            auto s = acp_.createSession(newAgentName_, wsPath);
-            statusMessage_ = "Spawned " + s.sessionId;
-            refreshVcs();
-        } else {
-            statusMessage_ = r.stderrText;
-        }
-    }
-    for (const auto& req : acp_.approvals()) {
-        ImGui::Text("[%s] %s", zd::ai::approvalStateLabel(req.state), req.summary.c_str());
-        if (req.state == zd::ai::ApprovalState::Pending) {
-            if (ImGui::SmallButton(("Approve##" + std::to_string(req.id)).c_str())) acp_.resolveApproval(req.id, true);
-            ImGui::SameLine();
-            if (ImGui::SmallButton(("Deny##" + std::to_string(req.id)).c_str())) acp_.resolveApproval(req.id, false);
-        }
-    }
+    ImGui::PopStyleVar();
 }
 
 void IdeShell::renderSidebarExtras() {
@@ -4992,7 +5342,7 @@ void IdeShell::renderSplitters() {
                             showPrStudioModal_ || showIssuesModal_ || showSymbolInspectorModal_ ||
                             showBenchTrackerModal_ || showRestClientModal_ || showMinimapModal_ ||
                             showGitHeatmapModal_ || showDepMatrixModal_ || showLogViewerModal_ ||
-                            showWorkspaceHudModal_;
+                            showWorkspaceHudModal_ || showApiKeyVaultModal_ || showAiHistoryModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -5526,6 +5876,18 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::WorkspaceHud::kExtensionId && en) {
                 wrapBeforeButton("Open##ext_open_wh");
                 if (ImGui::SmallButton("Open##ext_open_wh")) showWorkspaceHudModal_ = true;
+            } else if (m.id == zd::extensions::AiChatSuite::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_aic");
+                if (ImGui::SmallButton("Open##ext_open_aic")) { activeAiTab_ = 0; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; }
+            } else if (m.id == zd::extensions::AiChatSuite::kAntigravityId && en) {
+                wrapBeforeButton("Open##ext_open_agy");
+                if (ImGui::SmallButton("Open##ext_open_agy")) { activeAiTab_ = 1; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); }
+            } else if (m.id == zd::extensions::AiChatSuite::kQoderId && en) {
+                wrapBeforeButton("Open##ext_open_qod");
+                if (ImGui::SmallButton("Open##ext_open_qod")) { activeAiTab_ = 2; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); }
+            } else if (m.id == zd::extensions::AiChatSuite::kCopilotId && en) {
+                wrapBeforeButton("Open##ext_open_cop");
+                if (ImGui::SmallButton("Open##ext_open_cop")) { activeAiTab_ = 3; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); }
             }
         }
         }
@@ -5693,6 +6055,8 @@ bool IdeShell::closeTopModal() {
     if (showDepMatrixModal_) { showDepMatrixModal_ = false; return true; }
     if (showLogViewerModal_) { showLogViewerModal_ = false; return true; }
     if (showWorkspaceHudModal_) { showWorkspaceHudModal_ = false; return true; }
+    if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
+    if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
     if (showSnippetsModal_) { showSnippetsModal_ = false; return true; }
     if (showTasksModal_) { showTasksModal_ = false; return true; }
     if (showBookmarksModal_) { showBookmarksModal_ = false; return true; }
@@ -6328,6 +6692,13 @@ void IdeShell::renderCommandPaletteModal() {
     add("C++", "Open Header / Module Dependency Matrix", "", [&]() { showDepMatrixModal_ = true; });
     add("Tools", "Open Structured Log & JSONL Stream Viewer", "", [&]() { showLogViewerModal_ = true; });
     add("View", "Open Workspace Disk, LOC & Process HUD", "", [&]() { showWorkspaceHudModal_ = true; });
+    add("AI", "Open AI Chat (Left Pane)", "", [&]() { activeAiTab_ = 0; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; });
+    add("AI", "Open Antigravity ACP Client (Left Pane)", "", [&]() { activeAiTab_ = 1; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); });
+    add("AI", "Open Qoder CLI Agent (Left Pane)", "", [&]() { activeAiTab_ = 2; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); });
+    add("AI", "Open GitHub Copilot CLI Agent (Left Pane)", "", [&]() { activeAiTab_ = 3; activeSidebar_ = SidebarView::Ai; sidebarOpen_ = true; probeAllCliAgents(); });
+    add("AI", "Open Encrypted API Keys & Endpoints Vault", "", [&]() { showApiKeyVaultModal_ = true; });
+    add("AI", "Open Workspace AI Chat History", "", [&]() { archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_); showAiHistoryModal_ = true; });
+    add("AI", "Start New AI Chat (Archive Current)", "", [&]() { startNewAiChat(); });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
@@ -9190,6 +9561,207 @@ void IdeShell::renderHealthAuditModal() {
         }
     }
     endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::loadWorkspaceAiHistory() {
+    currentWsHistoryKey_ = zd::ai::ChatHistoryStore::workspaceSlug(workspaceRoot_);
+    archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
+    zd::ai::ChatSessionDoc latest;
+    if (chatHistoryStore_.loadLatestChat(currentWsHistoryKey_, latest)) {
+        activeChatDoc_ = std::move(latest);
+    } else {
+        activeChatDoc_ = zd::ai::ChatSessionDoc{};
+        activeChatDoc_.chatId = zd::ai::ChatHistoryStore::generateChatId();
+        activeChatDoc_.workspaceKey = currentWsHistoryKey_;
+        activeChatDoc_.agentId = zd::extensions::AiChatSuite::kExtensionId;
+    }
+}
+
+void IdeShell::saveActiveAiChat() {
+    if (currentWsHistoryKey_.empty()) {
+        currentWsHistoryKey_ = zd::ai::ChatHistoryStore::workspaceSlug(workspaceRoot_);
+    }
+    activeChatDoc_.workspaceKey = currentWsHistoryKey_;
+    chatHistoryStore_.saveChat(activeChatDoc_);
+    archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
+}
+
+void IdeShell::startNewAiChat() {
+    if (!activeChatDoc_.messages.empty()) {
+        saveActiveAiChat();
+    }
+    activeChatDoc_ = zd::ai::ChatSessionDoc{};
+    activeChatDoc_.chatId = zd::ai::ChatHistoryStore::generateChatId();
+    activeChatDoc_.workspaceKey = currentWsHistoryKey_;
+    activeChatDoc_.agentId = zd::extensions::AiChatSuite::kExtensionId;
+    archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
+    pushToast("Started new AI chat (previous archived)", ToastKind::Info);
+}
+
+void IdeShell::probeAllCliAgents() {
+    cliAgentsProbed_ = true;
+    for (const auto& spec : zd::extensions::AiChatSuite::subscriptionSpecs()) {
+        cliAgentStatus_[spec.id] = aiChatSuite_.probeCliAgent(
+            spec.id, cliManualPaths_[spec.id], opCoordinator_, &pulse_);
+    }
+}
+
+void IdeShell::renderApiKeyVaultModal() {
+    if (!showApiKeyVaultModal_) return;
+    if (!aiVaultInitialized_) {
+        for (const auto& p : aiRouter_.providers()) {
+            std::array<char, 256> kbuf{};
+            const std::string savedKey = zd::ai::SecretVault::loadApiKey(p.id);
+            std::snprintf(kbuf.data(), kbuf.size(), "%s", savedKey.c_str());
+            aiKeyDrafts_[p.id] = kbuf;
+
+            std::array<char, 256> ebuf{};
+            const std::string savedEp = zd::ai::SecretVault::loadEndpointOverride(p.id);
+            std::snprintf(ebuf.data(), ebuf.size(), "%s", savedEp.empty() ? p.endpointUrl.c_str() : savedEp.c_str());
+            aiEndpointDrafts_[p.id] = ebuf;
+        }
+        aiVaultInitialized_ = true;
+    }
+
+    drawModalBackdrop(0.55f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(880.0f, vp->Size.x - 64.0f), std::min(620.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("AI API Keys & Endpoints Vault (Encrypted DPAPI / Registry)", &showApiKeyVaultModal_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextColored(palette::emeraldVec(), "● Keys are encrypted via Windows DPAPI in HKCU\\Software\\ZeroDeaths\\Secrets (survive reinstalls/updates).");
+    ImGui::Separator();
+
+    if (beginHiddenScroll("##zd_vault_list", ImVec2(0, 0), false)) {
+        for (const auto& p : aiRouter_.providers()) {
+            ImGui::PushID(p.id.c_str());
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.10f, 0.14f, 0.98f));
+            if (ImGui::BeginChild("##pv", ImVec2(-1, 108.0f), true)) {
+                ImGui::TextColored(palette::ivoryVec(), "%s", p.displayName.c_str());
+                ImGui::SameLine();
+                ImGui::TextDisabled("(%s | default: %s)", zd::ai::providerKindLabel(p.kind), p.defaultModel.c_str());
+                if (auto stIt = aiVaultStatus_.find(p.id); stIt != aiVaultStatus_.end()) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(stIt->second.rfind("OK", 0) == 0 ? palette::emeraldVec() : palette::crimsonVec(),
+                                       "  %s", stIt->second.c_str());
+                }
+
+                // API Key row with auto-switching Reveal / Hide button
+                auto& kbuf = aiKeyDrafts_[p.id];
+                bool& revealed = aiKeyRevealed_[p.id];
+                ImGui::SetNextItemWidth(-165.0f);
+                ImGui::InputTextWithHint("##key", p.isLocal ? "(optional for local)" : "Paste API key...",
+                                         kbuf.data(), kbuf.size(),
+                                         revealed ? 0 : ImGuiInputTextFlags_Password);
+                ImGui::SameLine();
+                if (ImGui::SmallButton(revealed ? "Hide" : "Reveal")) revealed = !revealed;
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save Key")) {
+                    std::string err;
+                    if (zd::ai::SecretVault::storeApiKey(p.id, kbuf.data(), &err)) {
+                        pushToast("Encrypted & saved key for " + p.displayName, ToastKind::Success);
+                    } else {
+                        pushToast(err.empty() ? "Failed to save key" : err, ToastKind::Error);
+                    }
+                }
+
+                // Endpoint override row + Test Connection & Query Live Models
+                auto& ebuf = aiEndpointDrafts_[p.id];
+                ImGui::SetNextItemWidth(-210.0f);
+                ImGui::InputTextWithHint("##ep", p.endpointUrl.c_str(), ebuf.data(), ebuf.size());
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Save URL")) {
+                    const std::string epStr = ebuf.data();
+                    if (epStr == p.endpointUrl) zd::ai::SecretVault::clearEndpointOverride(p.id);
+                    else zd::ai::SecretVault::storeEndpointOverride(p.id, epStr);
+                    pushToast("Saved endpoint for " + p.displayName, ToastKind::Info);
+                }
+                ImGui::SameLine();
+                const bool busyProbe = pendingModelProbe_.has_value();
+                if (ImGui::SmallButton(busyProbe ? "Testing..." : "Test Connection") && !busyProbe) {
+                    const zd::ai::ProviderConfig pCopy = p;
+                    const std::string apiKey = kbuf.data();
+                    const std::string epStr = ebuf.data();
+                    pendingModelProbeProvider_ = p.id;
+                    pendingModelProbe_ = std::async(std::launch::async, [pCopy, apiKey, epStr]() {
+                        return zd::ai::AiHttpClient::testConnectionAndListModels(pCopy, apiKey, epStr, 12);
+                    });
+                }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleColor();
+            ImGui::PopStyleVar();
+            ImGui::Spacing();
+            ImGui::PopID();
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderAiHistoryModal() {
+    if (!showAiHistoryModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(680.0f, vp->Size.x - 64.0f), std::min(500.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Workspace AI Chat History", &showAiHistoryModal_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextDisabled("Workspace: %s  (%zu archived chat(s))",
+                        currentWsHistoryKey_.c_str(), archivedChats_.size());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ New Chat")) {
+        startNewAiChat();
+        showAiHistoryModal_ = false;
+    }
+    ImGui::Separator();
+
+    std::string pendingDeleteId;
+    if (beginHiddenScroll("##zd_ai_hist_list", ImVec2(0, 0), true)) {
+        if (archivedChats_.empty()) {
+            ImGui::TextDisabled("No archived chats for this workspace yet.");
+        }
+        for (const auto& meta : archivedChats_) {
+            ImGui::PushID(meta.chatId.c_str());
+            const bool active = (meta.chatId == activeChatDoc_.chatId);
+            ImGui::TextColored(active ? palette::emeraldVec() : palette::ivoryVec(),
+                               "%s%s", active ? "* " : "", meta.title.c_str());
+            ImGui::TextDisabled("  %zu msgs | %s | %s",
+                                meta.messageCount, meta.agentId.c_str(), meta.updatedAt.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Open")) {
+                zd::ai::ChatSessionDoc loaded;
+                if (chatHistoryStore_.loadChat(currentWsHistoryKey_, meta.chatId, loaded)) {
+                    activeChatDoc_ = std::move(loaded);
+                    showAiHistoryModal_ = false;
+                    pushToast("Opened chat: " + activeChatDoc_.title, ToastKind::Info);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Delete")) {
+                pendingDeleteId = meta.chatId;
+            }
+            ImGui::Separator();
+            ImGui::PopID();
+        }
+    }
+    endHiddenScroll();
+
+    if (!pendingDeleteId.empty()) {
+        chatHistoryStore_.deleteChat(currentWsHistoryKey_, pendingDeleteId);
+        archivedChats_ = chatHistoryStore_.listChats(currentWsHistoryKey_);
+        if (activeChatDoc_.chatId == pendingDeleteId) startNewAiChat();
+    }
     ImGui::End();
 }
 

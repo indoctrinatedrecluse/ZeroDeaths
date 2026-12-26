@@ -202,4 +202,145 @@ std::string AiHttpClient::extractResponseText(ProviderKind kind,
     return responseBody;
 }
 
+void AiHttpClient::splitReasoningAndAnswer(const std::string& raw,
+                                           std::string& reasoningOut,
+                                           std::string& answerOut) {
+    reasoningOut.clear();
+    answerOut.clear();
+    const std::string openTag = "<think>";
+    const std::string closeTag = "</think>";
+    const auto p0 = raw.find(openTag);
+    if (p0 == std::string::npos) {
+        answerOut = raw;
+        return;
+    }
+    const auto p1 = raw.find(closeTag, p0 + openTag.size());
+    if (p1 == std::string::npos) {
+        // Still streaming reasoning
+        reasoningOut = raw.substr(p0 + openTag.size());
+        answerOut = raw.substr(0, p0);
+        return;
+    }
+    reasoningOut = raw.substr(p0 + openTag.size(), p1 - (p0 + openTag.size()));
+    answerOut = raw.substr(0, p0) + raw.substr(p1 + closeTag.size());
+    while (!answerOut.empty() && (answerOut.front() == '\n' || answerOut.front() == '\r')) {
+        answerOut.erase(answerOut.begin());
+    }
+}
+
+AiHttpClient::ModelsDiscoveryResult AiHttpClient::testConnectionAndListModels(
+    const ProviderConfig& provider,
+    const std::string& apiKey,
+    const std::string& endpointOverride,
+    long timeoutSeconds) {
+    ModelsDiscoveryResult res;
+    res.providerId = provider.id;
+
+    std::string base = endpointOverride.empty() ? provider.endpointUrl : endpointOverride;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    if (base.empty()) {
+        res.error = "Endpoint URL is empty.";
+        return res;
+    }
+
+    std::string url;
+    std::vector<std::string> headers;
+    if (provider.kind == ProviderKind::Gemini) {
+        url = base + "/v1beta/models";
+        if (!apiKey.empty()) headers.push_back("x-goog-api-key: " + apiKey);
+    } else if (provider.kind == ProviderKind::AnthropicCompatible) {
+        url = base + "/v1/models";
+        if (!apiKey.empty()) headers.push_back("x-api-key: " + apiKey);
+        headers.push_back("anthropic-version: 2023-06-01");
+    } else if (provider.kind == ProviderKind::Ollama) {
+        // Prefer native /api/tags (strip /v1 suffix if present)
+        std::string root = base;
+        if (root.size() > 3 && root.compare(root.size() - 3, 3, "/v1") == 0) {
+            root.resize(root.size() - 3);
+        }
+        url = root + "/api/tags";
+    } else {
+        url = base + "/models";
+        if (!apiKey.empty()) headers.push_back("Authorization: Bearer " + apiKey);
+    }
+
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        res.error = "curl_easy_init failed.";
+        return res;
+    }
+    curl_slist* hlist = nullptr;
+    for (const auto& h : headers) hlist = curl_slist_append(hlist, h.c_str());
+
+    std::string body;
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    if (hlist) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hlist);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-IDE/0.1");
+
+    const CURLcode rc = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.statusCode);
+    curl_slist_free_all(hlist);
+    curl_easy_cleanup(curl);
+
+    if (rc != CURLE_OK) {
+        res.error = curl_easy_strerror(rc);
+        return res;
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.error = "HTTP " + std::to_string(res.statusCode) + " from " + url;
+        return res;
+    }
+
+    json doc = json::parse(body, nullptr, false);
+    if (!doc.is_discarded() && doc.is_object()) {
+        if (doc.contains("data") && doc["data"].is_array()) {
+            for (const auto& item : doc["data"]) {
+                if (item.is_object() && item.contains("id") && item["id"].is_string()) {
+                    res.models.push_back(item["id"].get<std::string>());
+                }
+            }
+        } else if (doc.contains("models") && doc["models"].is_array()) {
+            for (const auto& item : doc["models"]) {
+                if (!item.is_object()) continue;
+                std::string name = item.value("name", std::string{});
+                if (name.rfind("models/", 0) == 0) name = name.substr(7);
+                if (!name.empty()) res.models.push_back(std::move(name));
+            }
+        }
+    }
+    res.ok = true;
+    return res;
+}
+
+HttpResponse AiHttpClient::sendPromptWithKey(const ProviderConfig& provider,
+                                             const std::string& model,
+                                             const std::string& prompt,
+                                             const std::string& apiKey,
+                                             const std::string& endpointOverride,
+                                             long timeoutSeconds) {
+    ProviderConfig cfg = provider;
+    if (!endpointOverride.empty()) cfg.endpointUrl = endpointOverride;
+    std::string url;
+    std::vector<std::string> headers;
+    std::string body;
+    buildCompletionRequest(cfg, model, prompt, url, headers, body);
+    // Replace or inject vault API key header if explicitly provided
+    if (!apiKey.empty()) {
+        headers.clear();
+        if (cfg.kind == ProviderKind::AnthropicCompatible) {
+            headers.push_back("x-api-key: " + apiKey);
+            headers.push_back("anthropic-version: 2023-06-01");
+        } else if (cfg.kind == ProviderKind::Gemini) {
+            headers.push_back("x-goog-api-key: " + apiKey);
+        } else if (cfg.kind == ProviderKind::OpenAiCompatible) {
+            headers.push_back("Authorization: Bearer " + apiKey);
+        }
+    }
+    return postJson(url, body, headers, timeoutSeconds);
+}
+
 } // namespace zd::ai

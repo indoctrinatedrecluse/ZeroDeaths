@@ -139,9 +139,11 @@ target_include_directories(ned_embed PUBLIC
 # ZeroDeaths core services (no ImGui/OpenGL dependency — unit-testable via CTest)
 add_library(zerodeaths_core STATIC
   src/ai/acp_session.cpp
+  src/ai/chat_history.cpp
   src/ai/http_client.cpp
   src/ai/mcp_router.cpp
   src/ai/model_router.cpp
+  src/ai/secret_vault.cpp
   src/build/cmake_project_provider.cpp
   src/build/extra_providers.cpp
   src/core/ide_state.cpp
@@ -152,6 +154,7 @@ add_library(zerodeaths_core STATIC
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
   src/extensions/actions_studio.cpp
+  src/extensions/ai_chat_suite.cpp
   src/extensions/bench_tracker.cpp
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
@@ -215,6 +218,9 @@ target_link_libraries(zerodeaths_core PUBLIC
 )
 if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "static")
   target_compile_definitions(zerodeaths_core PUBLIC CURL_STATICLIB)
+endif()
+if(WIN32)
+  target_link_libraries(zerodeaths_core PUBLIC crypt32 advapi32)
 endif()
 if(ZD_ENABLE_LUA)
   find_package(Lua 5.4 REQUIRED)
@@ -416,6 +422,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_batch6_extensions_tests tests/batch6_extensions_tests.cpp)
   target_link_libraries(zerodeaths_batch6_extensions_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_batch6_extensions_tests COMMAND zerodeaths_batch6_extensions_tests)
+
+  add_executable(zerodeaths_ai_chat_suite_tests tests/ai_chat_suite_tests.cpp)
+  target_link_libraries(zerodeaths_ai_chat_suite_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_ai_chat_suite_tests COMMAND zerodeaths_ai_chat_suite_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

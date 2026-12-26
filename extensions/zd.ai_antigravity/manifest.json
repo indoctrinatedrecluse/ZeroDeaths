@@ -1,0 +1,16 @@
+{
+  "id": "zd.ai.antigravity",
+  "displayName": "Antigravity ACP Client",
+  "version": "1.0.0",
+  "kind": "ai",
+  "capabilities": ["ai.chat", "process.spawn", "workspace.read", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.ai.chat", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ai.antigravity"],
+  "ownsTargets": ["ai_antigravity_panel"],
+  "priority": 57
+}
