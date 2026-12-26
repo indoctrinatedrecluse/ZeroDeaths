@@ -57,13 +57,20 @@ jobs:
             exit 0
           }
           $pfxPath = Join-Path $env:RUNNER_TEMP "zd-codesign.pfx"
-          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGN_PFX_B64))
+          $cleanB64 = ($env:SIGN_PFX_B64 -replace '[^A-Za-z0-9+/=]', '')
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($cleanB64))
+          $cleanPass = $env:SIGN_PFX_PASS.Trim()
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
                       Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $signtool) { throw "signtool.exe not found" }
           foreach ($bin in @("build/win-x64-release/ZeroDeaths.exe", "build/win-x64-release/zd-ai.exe", "build/win-x64-release/zd-resolve.exe")) {
             if (Test-Path $bin) {
-              & $signtool.FullName sign /f $pfxPath /p $env:SIGN_PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $bin
+              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $bin
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Timestamp failed; retrying without timestamp for $bin ..."
+                & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 $bin
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $bin" }
+              }
             }
           }
           Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
@@ -83,11 +90,18 @@ jobs:
         run: |
           if (-not [string]::IsNullOrWhiteSpace($env:SIGN_PFX_B64)) {
             $pfxPath = Join-Path $env:RUNNER_TEMP "zd-codesign.pfx"
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:SIGN_PFX_B64))
+            $cleanB64 = ($env:SIGN_PFX_B64 -replace '[^A-Za-z0-9+/=]', '')
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($cleanB64))
+            $cleanPass = $env:SIGN_PFX_PASS.Trim()
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
                         Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
             if ($signtool -and (Test-Path "dist/ZeroDeaths-Setup-win-x64.exe")) {
-              & $signtool.FullName sign /f $pfxPath /p $env:SIGN_PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
+              & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Timestamp failed; retrying without timestamp for Setup EXE ..."
+                & $signtool.FullName sign /f $pfxPath /p $cleanPass /fd SHA256 "dist/ZeroDeaths-Setup-win-x64.exe"
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for Setup EXE" }
+              }
             }
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
           }
