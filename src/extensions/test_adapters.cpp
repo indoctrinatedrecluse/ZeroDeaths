@@ -106,6 +106,7 @@ std::vector<DiscoveredTestCase> TestFrameworkAdapter::discoverWorkspace(
         ev.code = "TESTS_DISCOVERED";
         ev.title = "Discovered " + std::to_string(out.size()) + " GTest/Catch2/doctest case(s)";
         ev.dedupKey = "ext.test_adapters.scan";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return out;

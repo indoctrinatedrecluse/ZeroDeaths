@@ -100,4 +100,24 @@ std::vector<DoxygenWarning> DocGenerator::parseWarnings(const std::string& rawOu
     return out;
 }
 
+std::string DocGenerator::generateWithLease(const std::string& signatureLine,
+                                            zd::resolver::OperationCoordinator& coordinator,
+                                            zd::events::EventHub* pulse) const {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) return {};
+    auto doc = generateDocstring(signatureLine);
+    coordinator.release(lease);
+    if (pulse) {
+        zd::events::PulseEvent ev;
+        ev.source = "ext.docs";
+        ev.category = zd::events::EventCategory::Extension;
+        ev.severity = zd::events::EventSeverity::Info;
+        ev.code = "DOCSTRING_GENERATED";
+        ev.title = "Generated Doxygen comment";
+        ev.actions = {"inspect_extensions"};
+        pulse->publish(std::move(ev));
+    }
+    return doc;
+}
+
 } // namespace zd::extensions

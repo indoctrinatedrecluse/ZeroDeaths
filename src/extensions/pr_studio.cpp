@@ -123,6 +123,7 @@ PrListResult PrStudio::listPrs(const std::filesystem::path& repoRoot,
             ev.title = "Failed to fetch pull requests";
             ev.message = res.error;
             ev.dedupKey = "prs.list.err";
+            ev.actions = {"inspect_extensions"};
             pulse->publish(std::move(ev));
         }
         return res;
@@ -152,6 +153,7 @@ PrOpResult PrStudio::checkoutPr(const std::filesystem::path& repoRoot,
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "PR_CHECKED_OUT" : "PR_CHECKOUT_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;
@@ -180,6 +182,7 @@ PrOpResult PrStudio::commentPr(const std::filesystem::path& repoRoot,
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "PR_COMMENTED" : "PR_COMMENT_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;
@@ -210,6 +213,7 @@ PrOpResult PrStudio::mergePr(const std::filesystem::path& repoRoot,
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "PR_MERGED" : "PR_MERGE_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;

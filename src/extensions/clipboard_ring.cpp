@@ -97,6 +97,7 @@ bool ClipboardRing::push(const std::string& text,
         ev.code = "CLIPBOARD_CAPTURED";
         ev.title = "Captured clipboard item (" + std::to_string(items_.size()) + " in ring)";
         ev.dedupKey = "ext.clipboard.ring";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return true;

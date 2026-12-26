@@ -231,6 +231,34 @@ void testSnippetManagerExtension() {
     std::filesystem::remove_all(tmpDir, ec);
 }
 
+void testAllRepoManifestsContract() {
+    using namespace zd::extensions;
+    std::filesystem::path extDir;
+    for (const auto& candidate : {
+             std::filesystem::path("extensions"),
+             std::filesystem::path("../extensions"),
+             std::filesystem::path("../../extensions"),
+         }) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec)) {
+            extDir = candidate;
+            break;
+        }
+    }
+    if (extDir.empty()) return; // skipped outside repo checkout
+
+    zd::toolchains::ToolchainInventory inv;
+    ExtensionManager foundry;
+    foundry.registerBuiltinManifests();
+    const std::size_t scanned = foundry.scanExtensionsDir(extDir);
+    check(scanned >= 38, "all 38+ extension manifests discovered on disk");
+
+    auto plan = foundry.analyzeConflicts(inv);
+    check(plan.valid, "Resolve produces conflict-free plan across all repo manifests");
+    check(plan.conflicts.empty(), "zero conflicts across all repo manifests");
+    check(plan.cycles.empty(), "zero dependency cycles across all repo manifests");
+}
+
 } // namespace
 
 int main() {
@@ -240,6 +268,7 @@ int main() {
     testOperationCoordinatorLeases();
     testWasmExtensionHost();
     testSnippetManagerExtension();
+    testAllRepoManifestsContract();
 
     std::cout << "[pulse_foundry_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";
     return gFailures == 0 ? 0 : 1;

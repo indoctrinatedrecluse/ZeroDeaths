@@ -191,6 +191,7 @@ void DocsBrowser::indexWorkspaceDocs(const std::filesystem::path& workspaceRoot,
         ev.code = "DOCS_INDEXED";
         ev.title = "Indexed " + std::to_string(added) + " workspace doc file(s)";
         ev.dedupKey = "ext.docs_browser.index";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
 }

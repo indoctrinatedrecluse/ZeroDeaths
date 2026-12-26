@@ -181,6 +181,7 @@ WorkspaceHudReport WorkspaceHud::scanWorkspace(const std::filesystem::path& work
         ev.severity = zd::events::EventSeverity::Info;
         ev.code = "WORKSPACE_HUD_SCANNED";
         ev.title = "HUD scanned " + std::to_string(rep.totalFiles) + " files (" + formatBytes(rep.totalBytes) + ")";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

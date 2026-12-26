@@ -75,6 +75,7 @@ void BenchTracker::recordSample(const std::string& name,
                 ev.code = "PERF_REGRESSION";
                 ev.title = "Perf regression: " + name + " (+" +
                            std::to_string(static_cast<int>(d.deltaPct)) + "%)";
+                ev.actions = {"inspect_extensions"};
                 pulse->publish(std::move(ev));
                 break;
             }
@@ -201,6 +202,7 @@ bool BenchTracker::saveToFile(const std::filesystem::path& filePath,
     ev.severity = zd::events::EventSeverity::Info;
     ev.code = "BENCH_HISTORY_SAVED";
     ev.title = "Saved benchmark history (" + std::to_string(samples_.size()) + " samples)";
+    ev.actions = {"inspect_extensions"};
     pulse.publish(std::move(ev));
     return true;
 }

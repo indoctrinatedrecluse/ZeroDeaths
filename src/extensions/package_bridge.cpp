@@ -136,6 +136,7 @@ PackageManifestReport PackageBridge::discover(const std::filesystem::path& works
         ev.code = "PKG_SCANNED";
         ev.title = "Package Bridge: " + rep.summary;
         ev.dedupKey = "ext.pkg.scan";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

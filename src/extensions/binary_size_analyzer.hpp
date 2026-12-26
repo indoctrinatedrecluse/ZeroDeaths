@@ -36,6 +36,12 @@ class BinarySizeAnalyzer {
     static BloatReport parseNmSizeSort(const std::string& raw,
                                        std::size_t topN = 50,
                                        zd::events::EventHub* pulse = nullptr);
+
+    /// Lease-guarded wrapper coordinating concurrent symbol-map analyses.
+    BloatReport analyzeWithLease(const std::string& raw,
+                                 std::size_t topN,
+                                 zd::resolver::OperationCoordinator& coordinator,
+                                 zd::events::EventHub* pulse = nullptr) const;
 };
 
 } // namespace zd::extensions

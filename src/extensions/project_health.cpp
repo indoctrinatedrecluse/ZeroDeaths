@@ -122,4 +122,14 @@ HealthAuditReport ProjectHealthAudit::evaluate(const HealthInputs& in,
     return rep;
 }
 
+HealthAuditReport ProjectHealthAudit::evaluateWithLease(const HealthInputs& in,
+                                                         zd::resolver::OperationCoordinator& coordinator,
+                                                         zd::events::EventHub* pulse) const {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) return {};
+    auto rep = evaluate(in, pulse);
+    coordinator.release(lease);
+    return rep;
+}
+
 } // namespace zd::extensions

@@ -5,6 +5,7 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/extension_manager.hpp"
+#include "resolver/operation_coordinator.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -48,6 +49,9 @@ class CodeMinimap {
 
     static MinimapSnapshot analyzeText(const std::string& text, const std::string& label = {});
     static MinimapSnapshot analyzeFile(const std::filesystem::path& filePath);
+    MinimapSnapshot analyzeFileWithLease(const std::filesystem::path& filePath,
+                                         zd::resolver::OperationCoordinator& coordinator,
+                                         zd::events::EventHub* pulse = nullptr) const;
 };
 
 } // namespace zd::extensions

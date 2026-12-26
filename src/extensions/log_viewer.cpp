@@ -160,6 +160,7 @@ LogLoadResult LogViewer::loadFile(const std::filesystem::path& filePath,
         ev.severity = zd::events::EventSeverity::Info;
         ev.code = "LOG_FILE_LOADED";
         ev.title = "Loaded " + std::to_string(res.rows.size()) + " log row(s)";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;

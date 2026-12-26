@@ -164,6 +164,7 @@ DepMatrixReport DepMatrixAnalyzer::scanWorkspace(const std::filesystem::path& wo
         ev.code = "DEP_MATRIX_SCANNED";
         ev.title = "Dependency Matrix: " + std::to_string(rep.modules.size()) + " modules, " +
                    std::to_string(rep.totalEdges) + " edges";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

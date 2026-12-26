@@ -143,6 +143,7 @@ IssuesListResult IssuesTracker::listIssues(const std::filesystem::path& repoRoot
             ev.title = "Failed to fetch GitHub issues";
             ev.message = res.error;
             ev.dedupKey = "issues.list.err";
+            ev.actions = {"inspect_extensions"};
             pulse->publish(std::move(ev));
         }
         return res;
@@ -180,6 +181,7 @@ IssueOpResult IssuesTracker::createIssue(const std::filesystem::path& repoRoot,
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "ISSUE_CREATED" : "ISSUE_CREATE_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;
@@ -208,6 +210,7 @@ IssueOpResult IssuesTracker::setIssueState(const std::filesystem::path& repoRoot
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "ISSUE_STATE_CHANGED" : "ISSUE_STATE_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;
@@ -237,6 +240,7 @@ IssueOpResult IssuesTracker::commentIssue(const std::filesystem::path& repoRoot,
         ev.severity = res.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = res.ok ? "ISSUE_COMMENTED" : "ISSUE_COMMENT_FAILED";
         ev.title = res.message;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return res;

@@ -135,6 +135,7 @@ std::vector<FileTimelineEntry> FileTimeline::loadHistory(const std::filesystem::
         ev.code = "TIMELINE_LOADED";
         ev.title = "Timeline: " + std::to_string(entries.size()) + " commit(s) for " + filePath.filename().string();
         ev.dedupKey = "ext.timeline.load";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return entries;

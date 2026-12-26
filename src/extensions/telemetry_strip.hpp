@@ -5,6 +5,7 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/extension_manager.hpp"
+#include "resolver/operation_coordinator.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -28,6 +29,9 @@ class TelemetryStrip {
     void registerWithIde(ExtensionManager& foundry, zd::events::EventHub* pulse = nullptr);
 
     void recordFrameMs(float frameMs, zd::events::EventHub* pulse = nullptr);
+    void recordFrameMsWithLease(float frameMs,
+                                zd::resolver::OperationCoordinator& coordinator,
+                                zd::events::EventHub* pulse = nullptr);
     const std::vector<float>& history() const { return frameHistory_; }
     TelemetryStats stats() const;
     static std::uint64_t queryWorkingSetBytes();

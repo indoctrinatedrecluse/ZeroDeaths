@@ -55,6 +55,7 @@ void TelemetryStrip::recordFrameMs(float frameMs, zd::events::EventHub* pulse) {
         ev.code = "FRAME_SPIKE";
         ev.title = "Frame spike detected (" + std::to_string(static_cast<int>(frameMs)) + " ms)";
         ev.dedupKey = "ext.telemetry.spike";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
         lastSpikeReportTime_ = static_cast<double>(frameMs);
     }
@@ -81,6 +82,15 @@ TelemetryStats TelemetryStrip::stats() const {
     }
     s.workingSetBytes = queryWorkingSetBytes();
     return s;
+}
+
+void TelemetryStrip::recordFrameMsWithLease(float frameMs,
+                                            zd::resolver::OperationCoordinator& coordinator,
+                                            zd::events::EventHub* pulse) {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::ExclusiveWrite);
+    if (!lease.valid()) return;
+    recordFrameMs(frameMs, pulse);
+    coordinator.release(lease);
 }
 
 } // namespace zd::extensions

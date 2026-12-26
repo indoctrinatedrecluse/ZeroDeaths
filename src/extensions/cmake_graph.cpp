@@ -92,6 +92,7 @@ CMakeGraphReport CMakeGraphInspector::inspectFile(const std::filesystem::path& c
         ev.title = "CMake graph: " + std::to_string(rep.targets.size()) + " target(s), " +
                    std::to_string(rep.subdirectories.size()) + " subdir(s)";
         ev.dedupKey = "ext.cmake_graph.parse";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

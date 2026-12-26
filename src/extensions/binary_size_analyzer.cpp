@@ -72,8 +72,20 @@ BloatReport BinarySizeAnalyzer::parseNmSizeSort(const std::string& raw,
         ev.title = "Large symbol: " + rep.topSymbols.front().symbol + " (" +
                    std::to_string(rep.topSymbols.front().sizeBytes / 1024) + " KB)";
         ev.dedupKey = "ext.bloat.top";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
+    return rep;
+}
+
+BloatReport BinarySizeAnalyzer::analyzeWithLease(const std::string& raw,
+                                                 std::size_t topN,
+                                                 zd::resolver::OperationCoordinator& coordinator,
+                                                 zd::events::EventHub* pulse) const {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) return {};
+    auto rep = parseNmSizeSort(raw, topN, pulse);
+    coordinator.release(lease);
     return rep;
 }
 

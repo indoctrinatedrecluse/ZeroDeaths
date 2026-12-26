@@ -132,6 +132,7 @@ HexPage HexViewer::readPage(const std::filesystem::path& filePath,
         ev.code = "HEXVIEW_OPENED";
         ev.title = "Inspected " + filePath.filename().string() + " (" + std::to_string(page.bytes.size()) + " B)";
         ev.dedupKey = "ext.hexview.open";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return page;

@@ -281,6 +281,7 @@ BinaryInspectionReport SymbolInspector::inspectFile(const std::filesystem::path&
         ev.title = rep.ok
             ? ("Inspected " + filePath.filename().string() + " (" + rep.format + " " + rep.architecture + ")")
             : rep.error;
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

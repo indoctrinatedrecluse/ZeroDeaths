@@ -7580,11 +7580,11 @@ void IdeShell::renderMinimapModal() {
     std::string activePath;
     if (auto* api = workbench_.activeApi(); api && api->hasPath()) activePath = api->path();
     if (!activePath.empty() && activePath != minimapLastPath_) {
-        minimapSnap_ = zd::extensions::CodeMinimap::analyzeFile(activePath);
+        minimapSnap_ = codeMinimap_.analyzeFileWithLease(activePath, opCoordinator_, &pulse_);
         minimapLastPath_ = activePath;
     }
     if (ImGui::SmallButton("Refresh Active File") && !activePath.empty()) {
-        minimapSnap_ = zd::extensions::CodeMinimap::analyzeFile(activePath);
+        minimapSnap_ = codeMinimap_.analyzeFileWithLease(activePath, opCoordinator_, &pulse_);
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%d lines (%d code, %d comment, %d TODO)",

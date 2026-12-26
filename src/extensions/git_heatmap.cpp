@@ -185,6 +185,7 @@ GitHeatmapReport GitHeatmap::analyzeRepo(const std::filesystem::path& repoRoot,
         ev.severity = zd::events::EventSeverity::Info;
         ev.code = "GIT_HEATMAP_UPDATED";
         ev.title = "Heatmap analyzed " + std::to_string(rep.totalCommits) + " commits";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return rep;

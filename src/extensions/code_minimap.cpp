@@ -95,4 +95,24 @@ MinimapSnapshot CodeMinimap::analyzeFile(const std::filesystem::path& filePath) 
     return analyzeText(ss.str(), filePath.string());
 }
 
+MinimapSnapshot CodeMinimap::analyzeFileWithLease(const std::filesystem::path& filePath,
+                                                  zd::resolver::OperationCoordinator& coordinator,
+                                                  zd::events::EventHub* pulse) const {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) return {};
+    auto snap = analyzeFile(filePath);
+    coordinator.release(lease);
+    if (pulse) {
+        zd::events::PulseEvent ev;
+        ev.source = "ext.minimap";
+        ev.category = zd::events::EventCategory::Extension;
+        ev.severity = zd::events::EventSeverity::Info;
+        ev.code = "MINIMAP_UPDATED";
+        ev.title = "Minimap analyzed " + filePath.filename().string() + " (" + std::to_string(snap.totalLines) + " lines)";
+        ev.actions = {"inspect_extensions"};
+        pulse->publish(std::move(ev));
+    }
+    return snap;
+}
+
 } // namespace zd::extensions

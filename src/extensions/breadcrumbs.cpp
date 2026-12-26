@@ -60,4 +60,17 @@ BreadcrumbTrail BreadcrumbsExtension::buildTrail(const std::filesystem::path& wo
     return trail;
 }
 
+BreadcrumbTrail BreadcrumbsExtension::buildTrailWithLease(
+    const std::filesystem::path& workspaceRoot,
+    const std::filesystem::path& activeFile,
+    const std::vector<zd::cpp::OutlineSymbol>& outline,
+    int caretLine1,
+    zd::resolver::OperationCoordinator& coordinator) const {
+    auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::SharedRead);
+    if (!lease.valid()) return {};
+    auto trail = buildTrail(workspaceRoot, activeFile, outline, caretLine1);
+    coordinator.release(lease);
+    return trail;
+}
+
 } // namespace zd::extensions

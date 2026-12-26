@@ -99,6 +99,7 @@ bool CrashDumpAnalyzer::inspectFileHeader(const std::filesystem::path& dumpPath,
         ev.severity = zd::events::EventSeverity::Info;
         ev.code = "CRASHDUMP_INSPECTED";
         ev.title = "Inspected dump: " + dumpPath.filename().string() + " [" + formatOut + "]";
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return true;

@@ -79,6 +79,7 @@ RegexLabResult RegexLab::evaluate(const std::string& pattern,
             ev.code = "REGEX_INVALID";
             ev.title = std::string("Invalid regex: ") + ex.what();
             ev.dedupKey = "ext.regexlab.err";
+            ev.actions = {"inspect_extensions"};
             pulse->publish(std::move(ev));
         }
     }

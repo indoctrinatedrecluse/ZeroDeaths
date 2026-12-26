@@ -5,6 +5,7 @@
 
 #include "events/event_hub.hpp"
 #include "extensions/extension_manager.hpp"
+#include "resolver/operation_coordinator.hpp"
 
 #include <string>
 #include <vector>
@@ -41,11 +42,16 @@ struct HealthAuditReport {
 class ProjectHealthAudit {
   public:
     static constexpr const char* kExtensionId = "zd.ui.health_audit";
+    static constexpr const char* kResourceKey = "ui.health_audit";
 
     void registerWithIde(ExtensionManager& foundry, zd::events::EventHub* pulse = nullptr);
 
     static HealthAuditReport evaluate(const HealthInputs& in,
                                       zd::events::EventHub* pulse = nullptr);
+
+    HealthAuditReport evaluateWithLease(const HealthInputs& in,
+                                        zd::resolver::OperationCoordinator& coordinator,
+                                        zd::events::EventHub* pulse = nullptr) const;
 };
 
 } // namespace zd::extensions

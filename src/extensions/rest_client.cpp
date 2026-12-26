@@ -137,6 +137,7 @@ RestResponse RestClient::execute(const RestRequestItem& req,
         ev.severity = resp.ok ? zd::events::EventSeverity::Info : zd::events::EventSeverity::Warning;
         ev.code = resp.ok ? "REST_REQUEST_OK" : "REST_REQUEST_FAILED";
         ev.title = req.method + " " + req.url + " -> " + std::to_string(resp.statusCode);
+        ev.actions = {"inspect_extensions"};
         pulse->publish(std::move(ev));
     }
     return resp;
@@ -174,6 +175,7 @@ bool RestClient::upsertRequest(RestRequestItem item,
     ev.severity = zd::events::EventSeverity::Info;
     ev.code = updated ? "REST_REQUEST_UPDATED" : "REST_REQUEST_ADDED";
     ev.title = "Saved REST request: " + item.name;
+    ev.actions = {"inspect_extensions"};
     pulse.publish(std::move(ev));
     return true;
 }
@@ -200,6 +202,7 @@ bool RestClient::removeRequest(const std::string& id,
     ev.severity = zd::events::EventSeverity::Info;
     ev.code = "REST_REQUEST_REMOVED";
     ev.title = "Removed REST request: " + id;
+    ev.actions = {"inspect_extensions"};
     pulse.publish(std::move(ev));
     return true;
 }
@@ -267,6 +270,7 @@ bool RestClient::saveToFile(const std::filesystem::path& filePath,
     ev.severity = zd::events::EventSeverity::Info;
     ev.code = "REST_COLLECTION_SAVED";
     ev.title = "Saved REST collection (" + std::to_string(collection_.size()) + ")";
+    ev.actions = {"inspect_extensions"};
     pulse.publish(std::move(ev));
     return true;
 }
