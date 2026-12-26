@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.log_viewer",
+  "displayName": "Structured Log & JSONL Stream Viewer",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["workspace.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.log_viewer"],
+  "ownsTargets": ["log_viewer_panel"],
+  "priority": 54
+}

@@ -1,0 +1,16 @@
+{
+  "id": "zd.ui.git_heatmap",
+  "displayName": "Repo Churn & Contributor Heatmap",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["vcs.read", "process.spawn"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.git_heatmap"],
+  "ownsTargets": ["git_heatmap_panel"],
+  "priority": 53
+}

@@ -1,0 +1,16 @@
+{
+  "id": "zd.vcs.issues",
+  "displayName": "GitHub Issues & Triage Tracker",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["vcs.read", "process.spawn"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["vcs.issues"],
+  "ownsTargets": ["vcs_issues_panel"],
+  "priority": 49
+}

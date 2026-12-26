@@ -1,0 +1,16 @@
+{
+  "id": "zd.vcs.prs",
+  "displayName": "Pull Requests & Review Studio",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["vcs.read", "process.spawn"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["vcs.prs"],
+  "ownsTargets": ["vcs_prs_panel"],
+  "priority": 49
+}

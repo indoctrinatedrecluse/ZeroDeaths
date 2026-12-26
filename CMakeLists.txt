@@ -152,35 +152,45 @@ add_library(zerodeaths_core STATIC
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
   src/extensions/actions_studio.cpp
+  src/extensions/bench_tracker.cpp
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
   src/extensions/breadcrumbs.cpp
   src/extensions/clipboard_ring.cpp
   src/extensions/cmake_graph.cpp
+  src/extensions/code_minimap.cpp
   src/extensions/compiler_explorer.cpp
   src/extensions/crashdump_analyzer.cpp
+  src/extensions/dep_matrix.cpp
   src/extensions/doc_generator.cpp
   src/extensions/docs_browser.cpp
   src/extensions/env_profiles.cpp
   src/extensions/extension_manager.cpp
   src/extensions/file_timeline.cpp
   src/extensions/format_studio.cpp
+  src/extensions/git_heatmap.cpp
   src/extensions/hex_viewer.cpp
   src/extensions/include_manager.cpp
+  src/extensions/issues_tracker.cpp
   src/extensions/keybind_manager.cpp
   src/extensions/layout_presets.cpp
   src/extensions/license_checker.cpp
+  src/extensions/log_viewer.cpp
   src/extensions/package_bridge.cpp
+  src/extensions/pr_studio.cpp
   src/extensions/project_health.cpp
   src/extensions/regex_lab.cpp
+  src/extensions/rest_client.cpp
   src/extensions/scratchpad.cpp
   src/extensions/snippet_manager.cpp
+  src/extensions/symbol_inspector.cpp
   src/extensions/task_runner.cpp
   src/extensions/telemetry_strip.cpp
   src/extensions/test_adapters.cpp
   src/extensions/theme_studio.cpp
   src/extensions/todo_scanner.cpp
   src/extensions/wasm_extension_host.cpp
+  src/extensions/workspace_hud.cpp
   src/extras/extras_toolkit.cpp
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
@@ -402,6 +412,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_batch5_extensions_tests tests/batch5_extensions_tests.cpp)
   target_link_libraries(zerodeaths_batch5_extensions_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_batch5_extensions_tests COMMAND zerodeaths_batch5_extensions_tests)
+
+  add_executable(zerodeaths_batch6_extensions_tests tests/batch6_extensions_tests.cpp)
+  target_link_libraries(zerodeaths_batch6_extensions_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_batch6_extensions_tests COMMAND zerodeaths_batch6_extensions_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

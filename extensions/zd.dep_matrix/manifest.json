@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.dep_matrix",
+  "displayName": "Header / Module Dependency Matrix",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["workspace.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.dep_matrix"],
+  "ownsTargets": ["dep_matrix_panel"],
+  "priority": 54
+}

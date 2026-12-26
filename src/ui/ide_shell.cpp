@@ -162,6 +162,16 @@ IdeShell::IdeShell(Workbench& workbench,
     healthAudit_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
+    prStudio_.registerWithIde(extManager_, &pulse_);
+    issuesTracker_.registerWithIde(extManager_, &pulse_);
+    symbolInspector_.registerWithIde(extManager_, &pulse_);
+    benchTracker_.registerWithIde(extManager_, &pulse_);
+    restClient_.registerWithIde(extManager_, &pulse_);
+    codeMinimap_.registerWithIde(extManager_, &pulse_);
+    gitHeatmap_.registerWithIde(extManager_, &pulse_);
+    depMatrix_.registerWithIde(extManager_, &pulse_);
+    logViewer_.registerWithIde(extManager_, &pulse_);
+    workspaceHud_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
     if (const auto* gh = toolchainInv_.findTool("gh"); gh && gh->found) {
         cachedGhExe_ = gh->path.string();
@@ -372,6 +382,18 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.indexWorkspaceDocs(root, opCoordinator_, &pulse_);
     actionsStudio_.registerWithIde(extManager_, &pulse_);
+    prStudio_.registerWithIde(extManager_, &pulse_);
+    issuesTracker_.registerWithIde(extManager_, &pulse_);
+    symbolInspector_.registerWithIde(extManager_, &pulse_);
+    benchTracker_.registerWithIde(extManager_, &pulse_);
+    benchTracker_.loadFromFile(root / ".zerodeaths" / "bench_history.json", &pulse_);
+    restClient_.registerWithIde(extManager_, &pulse_);
+    restClient_.loadFromFile(root / ".zerodeaths" / "rest_collection.json", &pulse_);
+    codeMinimap_.registerWithIde(extManager_, &pulse_);
+    gitHeatmap_.registerWithIde(extManager_, &pulse_);
+    depMatrix_.registerWithIde(extManager_, &pulse_);
+    logViewer_.registerWithIde(extManager_, &pulse_);
+    workspaceHud_.registerWithIde(extManager_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -764,6 +786,72 @@ void IdeShell::pollBackgroundState() {
             startAsyncActionsRefresh();
             if (res.runId != 0) startAsyncActionsJobs(res.runId);
         }
+    }
+
+    if (pendingPrList_.has_value() && pendingPrList_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingPrList_->get();
+        pendingPrList_.reset();
+        if (res.ok) { prItems_ = std::move(res.items); prError_.clear(); }
+        else { prError_ = res.error; }
+    }
+    if (pendingPrOp_.has_value() && pendingPrOp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingPrOp_->get();
+        pendingPrOp_.reset();
+        if (res.action == "diff" && res.ok) {
+            prDiffPreview_ = res.message;
+        } else {
+            pushToast(res.message, res.ok ? ToastKind::Success : ToastKind::Error);
+            if (res.ok && res.action != "diff" && !cachedGhExe_.empty()) {
+                const auto root = workspaceRoot_;
+                const std::string gh = cachedGhExe_;
+                static const char* kSt[] = {"open", "closed", "merged", "all"};
+                const std::string st = kSt[std::clamp(prStateIdx_, 0, 3)];
+                pendingPrList_ = std::async(std::launch::async, [this, root, gh, st]() {
+                    return prStudio_.listPrs(root, gh, st, opCoordinator_, &pulse_, 25);
+                });
+            }
+        }
+    }
+    if (pendingIssueList_.has_value() && pendingIssueList_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingIssueList_->get();
+        pendingIssueList_.reset();
+        if (res.ok) { issueItems_ = std::move(res.items); issueError_.clear(); }
+        else { issueError_ = res.error; }
+    }
+    if (pendingIssueOp_.has_value() && pendingIssueOp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingIssueOp_->get();
+        pendingIssueOp_.reset();
+        pushToast(res.message, res.ok ? ToastKind::Success : ToastKind::Error);
+        if (res.ok && !cachedGhExe_.empty()) {
+            const auto root = workspaceRoot_;
+            const std::string gh = cachedGhExe_;
+            static const char* kSt[] = {"open", "closed", "all"};
+            const std::string st = kSt[std::clamp(issueStateIdx_, 0, 2)];
+            const std::string lbl = issueLabelFilterBuf_;
+            pendingIssueList_ = std::async(std::launch::async, [this, root, gh, st, lbl]() {
+                return issuesTracker_.listIssues(root, gh, st, lbl, opCoordinator_, &pulse_, 30);
+            });
+        }
+    }
+    if (pendingRestResp_.has_value() && pendingRestResp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        restLastResp_ = pendingRestResp_->get();
+        pendingRestResp_.reset();
+        pushToast(restLastResp_.ok
+            ? ("HTTP " + std::to_string(restLastResp_.statusCode) + " (" + std::to_string(static_cast<int>(restLastResp_.elapsedMs)) + " ms)")
+            : ("HTTP error: " + restLastResp_.error),
+            restLastResp_.ok ? ToastKind::Success : ToastKind::Warning);
+    }
+    if (pendingHeatmap_.has_value() && pendingHeatmap_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        heatmapReport_ = pendingHeatmap_->get();
+        pendingHeatmap_.reset();
+    }
+    if (pendingDepMatrix_.has_value() && pendingDepMatrix_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        depMatrixReport_ = pendingDepMatrix_->get();
+        pendingDepMatrix_.reset();
+    }
+    if (pendingHudScan_.has_value() && pendingHudScan_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        hudReport_ = pendingHudScan_->get();
+        pendingHudScan_.reset();
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1867,6 +1955,16 @@ void IdeShell::render() {
     renderKeybindsModal();
     renderDocsBrowserModal();
     renderGhInstallPromptModal();
+    renderPrStudioModal();
+    renderIssuesModal();
+    renderSymbolInspectorModal();
+    renderBenchTrackerModal();
+    renderRestClientModal();
+    renderMinimapModal();
+    renderGitHeatmapModal();
+    renderDepMatrixModal();
+    renderLogViewerModal();
+    renderWorkspaceHudModal();
     renderIncludesModal();
     renderEnvProfilesModal();
     renderLicenseModal();
@@ -4885,7 +4983,11 @@ void IdeShell::renderSplitters() {
                             showCrashDumpModal_ || showDocGenModal_ || showTelemetryModal_ ||
                             showBloatModal_ || showFormatStudioModal_ || showCMakeGraphModal_ ||
                             showClipboardRingModal_ || showHealthAuditModal_ || showCppPreviewModal_ ||
-                            showDocsBrowserModal_ || showGhInstallPrompt_;
+                            showDocsBrowserModal_ || showGhInstallPrompt_ ||
+                            showPrStudioModal_ || showIssuesModal_ || showSymbolInspectorModal_ ||
+                            showBenchTrackerModal_ || showRestClientModal_ || showMinimapModal_ ||
+                            showGitHeatmapModal_ || showDepMatrixModal_ || showLogViewerModal_ ||
+                            showWorkspaceHudModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -5378,6 +5480,36 @@ void IdeShell::renderSidebarExtensions() {
                     vcsActiveTab_ = 5;
                     if (!cachedGhExe_.empty() && !actionRunsLoaded_) startAsyncActionsRefresh();
                 }
+            } else if (m.id == zd::extensions::PrStudio::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_pr");
+                if (ImGui::SmallButton("Open##ext_open_pr")) showPrStudioModal_ = true;
+            } else if (m.id == zd::extensions::IssuesTracker::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_is");
+                if (ImGui::SmallButton("Open##ext_open_is")) showIssuesModal_ = true;
+            } else if (m.id == zd::extensions::SymbolInspector::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_sy");
+                if (ImGui::SmallButton("Open##ext_open_sy")) showSymbolInspectorModal_ = true;
+            } else if (m.id == zd::extensions::BenchTracker::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_bt");
+                if (ImGui::SmallButton("Open##ext_open_bt")) showBenchTrackerModal_ = true;
+            } else if (m.id == zd::extensions::RestClient::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_rs");
+                if (ImGui::SmallButton("Open##ext_open_rs")) showRestClientModal_ = true;
+            } else if (m.id == zd::extensions::CodeMinimap::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_mm");
+                if (ImGui::SmallButton("Open##ext_open_mm")) showMinimapModal_ = true;
+            } else if (m.id == zd::extensions::GitHeatmap::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_hm");
+                if (ImGui::SmallButton("Open##ext_open_hm")) showGitHeatmapModal_ = true;
+            } else if (m.id == zd::extensions::DepMatrixAnalyzer::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_dm");
+                if (ImGui::SmallButton("Open##ext_open_dm")) showDepMatrixModal_ = true;
+            } else if (m.id == zd::extensions::LogViewer::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_lv");
+                if (ImGui::SmallButton("Open##ext_open_lv")) showLogViewerModal_ = true;
+            } else if (m.id == zd::extensions::WorkspaceHud::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_wh");
+                if (ImGui::SmallButton("Open##ext_open_wh")) showWorkspaceHudModal_ = true;
             }
         }
         }
@@ -5928,6 +6060,16 @@ void IdeShell::renderCommandPaletteModal() {
         if (cachedGhExe_.empty()) showGhInstallPrompt_ = true;
         else startAsyncActionsRefresh();
     });
+    add("VCS", "Open Pull Requests & Review Studio", "", [&]() { showPrStudioModal_ = true; });
+    add("VCS", "Open GitHub Issues & Triage Tracker", "", [&]() { showIssuesModal_ = true; });
+    add("Debug", "Open Binary PE/ELF & Symbol Inspector", "", [&]() { showSymbolInspectorModal_ = true; });
+    add("Perf", "Open Build Time & Benchmark Regression Tracker", "", [&]() { showBenchTrackerModal_ = true; });
+    add("Net", "Open HTTP / REST API Client Lab", "", [&]() { showRestClientModal_ = true; });
+    add("View", "Open Live Code & Diagnostics Minimap", "", [&]() { showMinimapModal_ = true; });
+    add("VCS", "Open Repo Churn & Contributor Heatmap", "", [&]() { showGitHeatmapModal_ = true; });
+    add("C++", "Open Header / Module Dependency Matrix", "", [&]() { showDepMatrixModal_ = true; });
+    add("Tools", "Open Structured Log & JSONL Stream Viewer", "", [&]() { showLogViewerModal_ = true; });
+    add("View", "Open Workspace Disk, LOC & Process HUD", "", [&]() { showWorkspaceHudModal_ = true; });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
@@ -6961,6 +7103,780 @@ void IdeShell::renderGhInstallPromptModal() {
     ImGui::SameLine();
     if (ImGui::Button("Open cli.github.com")) {
         openUrlInBrowser("https://cli.github.com/");
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderPrStudioModal() {
+    if (!showPrStudioModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(900.0f, vp->Size.x - 64.0f), std::min(600.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Pull Requests & Review Studio (zd.vcs.prs)", &showPrStudioModal_)) {
+        ImGui::End();
+        return;
+    }
+    if (cachedGhExe_.empty()) {
+        ImGui::TextColored(palette::goldVec(), "GitHub CLI (gh) not detected.");
+        if (ImGui::Button("Install GitHub CLI...")) showGhInstallPrompt_ = true;
+        ImGui::End();
+        return;
+    }
+    static const char* kStates[] = {"open", "closed", "merged", "all"};
+    const bool busy = pendingPrList_.has_value();
+    if (ImGui::SmallButton(busy ? "Loading..." : "Refresh PRs") && !busy) {
+        const auto root = workspaceRoot_;
+        const std::string gh = cachedGhExe_;
+        const std::string st = kStates[std::clamp(prStateIdx_, 0, 3)];
+        pendingPrList_ = std::async(std::launch::async, [this, root, gh, st]() {
+            return prStudio_.listPrs(root, gh, st, opCoordinator_, &pulse_, 25);
+        });
+    }
+    for (int i = 0; i < 4; ++i) {
+        ImGui::SameLine();
+        const bool act = (prStateIdx_ == i);
+        if (act) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.45f, 0.72f, 0.90f));
+        if (ImGui::SmallButton((std::string(kStates[i]) + "##prs_" + std::to_string(i)).c_str())) {
+            prStateIdx_ = i;
+            if (!pendingPrList_.has_value()) {
+                const auto root = workspaceRoot_;
+                const std::string gh = cachedGhExe_;
+                const std::string st = kStates[i];
+                pendingPrList_ = std::async(std::launch::async, [this, root, gh, st]() {
+                    return prStudio_.listPrs(root, gh, st, opCoordinator_, &pulse_, 25);
+                });
+            }
+        }
+        if (act) ImGui::PopStyleColor();
+    }
+    if (!prError_.empty()) ImGui::TextColored(palette::crimsonVec(), "%s", prError_.c_str());
+    ImGui::Separator();
+
+    const zd::extensions::PullRequestItem* sel = nullptr;
+    if (ImGui::BeginTable("##zd_pr_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("Pull Requests", ImGuiTableColumnFlags_WidthFixed, 310.0f);
+        ImGui::TableSetupColumn("Details", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (beginHiddenScroll("##zd_pr_list", ImVec2(0, 0), false)) {
+            if (prItems_.empty()) ImGui::TextDisabled(busy ? "Loading..." : "No PRs loaded. Click 'Refresh PRs'.");
+            for (const auto& p : prItems_) {
+                if (p.number == selectedPrNum_) sel = &p;
+                const std::string lbl = "#" + std::to_string(p.number) + " " + p.title + "##pr_" + std::to_string(p.number);
+                if (ImGui::Selectable(lbl.c_str(), p.number == selectedPrNum_)) {
+                    selectedPrNum_ = p.number;
+                    sel = &p;
+                    prDiffPreview_.clear();
+                }
+                ImGui::TextDisabled("  %s | %s -> %s | +%d/-%d", p.author.c_str(),
+                                    p.headRefName.c_str(), p.baseRefName.c_str(), p.additions, p.deletions);
+            }
+        }
+        endHiddenScroll();
+        ImGui::TableSetColumnIndex(1);
+        if (beginHiddenScroll("##zd_pr_det", ImVec2(0, 0), false)) {
+            if (!sel) {
+                ImGui::TextDisabled("Select a pull request.");
+            } else {
+                ImGui::TextColored(palette::ivoryVec(), "#%d %s", sel->number, sel->title.c_str());
+                ImGui::TextDisabled("State: %s | Checks: %d ok / %d fail / %d pending | %d file(s)",
+                                    sel->state.c_str(), sel->checksPassed, sel->checksFailed,
+                                    sel->checksPending, sel->changedFiles);
+                const bool opBusy = pendingPrOp_.has_value();
+                if (ImGui::SmallButton("Checkout") && !opBusy) {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    pendingPrOp_ = std::async(std::launch::async, [this, root, gh, num]() {
+                        return prStudio_.checkoutPr(root, gh, num, opCoordinator_, &pulse_);
+                    });
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Load Diff") && !opBusy) {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    pendingPrOp_ = std::async(std::launch::async, [this, root, gh, num]() {
+                        return prStudio_.fetchPrDiff(root, gh, num, opCoordinator_);
+                    });
+                }
+                ImGui::SameLine();
+                if (sel->state == "OPEN" && ImGui::SmallButton("Squash Merge") && !opBusy) {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    pendingPrOp_ = std::async(std::launch::async, [this, root, gh, num]() {
+                        return prStudio_.mergePr(root, gh, num, "squash", opCoordinator_, &pulse_);
+                    });
+                }
+                ImGui::SameLine();
+                if (!sel->url.empty() && ImGui::SmallButton("Web")) openUrlInBrowser(sel->url);
+                ImGui::Separator();
+                if (!sel->body.empty()) ImGui::TextWrapped("%s", sel->body.c_str());
+                ImGui::Spacing();
+                ImGui::SetNextItemWidth(-90.0f);
+                ImGui::InputTextWithHint("##pr_cmt", "Add review comment...", prCommentBuf_, sizeof(prCommentBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Comment") && !opBusy && prCommentBuf_[0] != '\0') {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    const std::string txt = prCommentBuf_;
+                    prCommentBuf_[0] = '\0';
+                    pendingPrOp_ = std::async(std::launch::async, [this, root, gh, num, txt]() {
+                        return prStudio_.commentPr(root, gh, num, txt, opCoordinator_, &pulse_);
+                    });
+                }
+                if (!prDiffPreview_.empty()) {
+                    ImGui::Separator();
+                    ImGui::TextColored(palette::cyanVec(), "Diff Preview");
+                    ImGui::TextUnformatted(prDiffPreview_.c_str());
+                }
+            }
+        }
+        endHiddenScroll();
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderIssuesModal() {
+    if (!showIssuesModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(900.0f, vp->Size.x - 64.0f), std::min(600.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("GitHub Issues & Triage Tracker (zd.vcs.issues)", &showIssuesModal_)) {
+        ImGui::End();
+        return;
+    }
+    if (cachedGhExe_.empty()) {
+        ImGui::TextColored(palette::goldVec(), "GitHub CLI (gh) not detected.");
+        if (ImGui::Button("Install GitHub CLI...")) showGhInstallPrompt_ = true;
+        ImGui::End();
+        return;
+    }
+    static const char* kSt[] = {"open", "closed", "all"};
+    const bool busy = pendingIssueList_.has_value();
+    if (ImGui::SmallButton(busy ? "Loading..." : "Refresh Issues") && !busy) {
+        const auto root = workspaceRoot_;
+        const std::string gh = cachedGhExe_;
+        const std::string st = kSt[std::clamp(issueStateIdx_, 0, 2)];
+        const std::string lbl = issueLabelFilterBuf_;
+        pendingIssueList_ = std::async(std::launch::async, [this, root, gh, st, lbl]() {
+            return issuesTracker_.listIssues(root, gh, st, lbl, opCoordinator_, &pulse_, 30);
+        });
+    }
+    for (int i = 0; i < 3; ++i) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton((std::string(kSt[i]) + "##iss_" + std::to_string(i)).c_str())) issueStateIdx_ = i;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(140.0f);
+    ImGui::InputTextWithHint("##iss_lbl", "Label filter...", issueLabelFilterBuf_, sizeof(issueLabelFilterBuf_));
+    if (!issueError_.empty()) ImGui::TextColored(palette::crimsonVec(), "%s", issueError_.c_str());
+
+    if (ImGui::CollapsingHeader("Create New Issue")) {
+        ImGui::InputTextWithHint("##in_title", "Title", issueNewTitleBuf_, sizeof(issueNewTitleBuf_));
+        ImGui::InputTextWithHint("##in_lbl", "Label (optional)", issueNewLabelBuf_, sizeof(issueNewLabelBuf_));
+        ImGui::InputTextMultiline("##in_body", issueNewBodyBuf_, sizeof(issueNewBodyBuf_), ImVec2(-1, 64));
+        if (ImGui::Button("Submit Issue") && !pendingIssueOp_.has_value() && issueNewTitleBuf_[0] != '\0') {
+            const auto root = workspaceRoot_;
+            const std::string gh = cachedGhExe_;
+            const std::string t = issueNewTitleBuf_, b = issueNewBodyBuf_, l = issueNewLabelBuf_;
+            issueNewTitleBuf_[0] = issueNewBodyBuf_[0] = issueNewLabelBuf_[0] = '\0';
+            pendingIssueOp_ = std::async(std::launch::async, [this, root, gh, t, b, l]() {
+                return issuesTracker_.createIssue(root, gh, t, b, l, opCoordinator_, &pulse_);
+            });
+        }
+    }
+    ImGui::Separator();
+
+    const zd::extensions::GitHubIssue* sel = nullptr;
+    if (ImGui::BeginTable("##zd_iss_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("Issues", ImGuiTableColumnFlags_WidthFixed, 300.0f);
+        ImGui::TableSetupColumn("Detail", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (beginHiddenScroll("##zd_iss_list", ImVec2(0, 0), false)) {
+            if (issueItems_.empty()) ImGui::TextDisabled(busy ? "Loading..." : "Click 'Refresh Issues'.");
+            for (const auto& it : issueItems_) {
+                if (it.number == selectedIssueNum_) sel = &it;
+                const std::string lbl = "#" + std::to_string(it.number) + " " + it.title + "##is_" + std::to_string(it.number);
+                if (ImGui::Selectable(lbl.c_str(), it.number == selectedIssueNum_)) {
+                    selectedIssueNum_ = it.number;
+                    sel = &it;
+                }
+            }
+        }
+        endHiddenScroll();
+        ImGui::TableSetColumnIndex(1);
+        if (beginHiddenScroll("##zd_iss_det", ImVec2(0, 0), false)) {
+            if (!sel) ImGui::TextDisabled("Select an issue.");
+            else {
+                ImGui::TextColored(palette::ivoryVec(), "#%d %s", sel->number, sel->title.c_str());
+                ImGui::TextDisabled("%s | %s | %d comments", sel->state.c_str(), sel->author.c_str(), sel->commentCount);
+                const bool opBusy = pendingIssueOp_.has_value();
+                const bool isOpen = (sel->state == "OPEN");
+                if (ImGui::SmallButton(isOpen ? "Close Issue" : "Reopen Issue") && !opBusy) {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    pendingIssueOp_ = std::async(std::launch::async, [this, root, gh, num, isOpen]() {
+                        return issuesTracker_.setIssueState(root, gh, num, !isOpen, opCoordinator_, &pulse_);
+                    });
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Copy Branch Name")) {
+                    const std::string br = zd::extensions::IssuesTracker::suggestBranchName(sel->number, sel->title);
+                    ImGui::SetClipboardText(br.c_str());
+                    pushToast("Copied branch: " + br, ToastKind::Success);
+                }
+                ImGui::SameLine();
+                if (!sel->url.empty() && ImGui::SmallButton("Web")) openUrlInBrowser(sel->url);
+                ImGui::Separator();
+                if (!sel->body.empty()) ImGui::TextWrapped("%s", sel->body.c_str());
+                ImGui::Spacing();
+                ImGui::SetNextItemWidth(-90.0f);
+                ImGui::InputTextWithHint("##is_cmt", "Add comment...", issueCommentBuf_, sizeof(issueCommentBuf_));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Post") && !opBusy && issueCommentBuf_[0] != '\0') {
+                    const auto root = workspaceRoot_;
+                    const std::string gh = cachedGhExe_;
+                    const int num = sel->number;
+                    const std::string txt = issueCommentBuf_;
+                    issueCommentBuf_[0] = '\0';
+                    pendingIssueOp_ = std::async(std::launch::async, [this, root, gh, num, txt]() {
+                        return issuesTracker_.commentIssue(root, gh, num, txt, opCoordinator_, &pulse_);
+                    });
+                }
+            }
+        }
+        endHiddenScroll();
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderSymbolInspectorModal() {
+    if (!showSymbolInspectorModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(840.0f, vp->Size.x - 64.0f), std::min(560.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Binary PE/ELF & Symbol Inspector (zd.debug.symbols)", &showSymbolInspectorModal_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::SetNextItemWidth(-180.0f);
+    ImGui::InputTextWithHint("##sym_path", "Path to .exe / .dll / .lib / ELF binary...", symPathBuf_, sizeof(symPathBuf_));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Inspect")) {
+        auto nmExe = zd::lsp::findExecutable("llvm-nm", {"C:\\Program Files\\LLVM\\bin"});
+        symReport_ = symbolInspector_.inspectFile(symPathBuf_, nmExe ? nmExe->string() : std::string{}, opCoordinator_, &pulse_);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Self Exe")) {
+        const auto self = workspaceRoot_ / "build" / "win-x64-release" / "ZeroDeaths.exe";
+        std::snprintf(symPathBuf_, sizeof(symPathBuf_), "%s", self.string().c_str());
+        auto nmExe = zd::lsp::findExecutable("llvm-nm", {"C:\\Program Files\\LLVM\\bin"});
+        symReport_ = symbolInspector_.inspectFile(self, nmExe ? nmExe->string() : std::string{}, opCoordinator_, &pulse_);
+    }
+    ImGui::Separator();
+    if (!symReport_.error.empty()) ImGui::TextColored(palette::crimsonVec(), "%s", symReport_.error.c_str());
+    if (symReport_.ok) {
+        ImGui::TextColored(palette::emeraldVec(), "%s  |  %s  |  %s  |  %s  |  Entry RVA: 0x%llX",
+                           symReport_.format.c_str(), symReport_.architecture.c_str(),
+                           symReport_.subsystem.c_str(),
+                           zd::extensions::WorkspaceHud::formatBytes(symReport_.fileSize).c_str(),
+                           static_cast<unsigned long long>(symReport_.entryPointRva));
+        if (ImGui::BeginTabBar("##sym_tabs")) {
+            if (ImGui::BeginTabItem(("Sections (" + std::to_string(symReport_.sections.size()) + ")").c_str())) {
+                if (ImGui::BeginTable("##sec_tbl", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY)) {
+                    ImGui::TableSetupColumn("Name"); ImGui::TableSetupColumn("VA"); ImGui::TableSetupColumn("Raw Size"); ImGui::TableSetupColumn("Flags");
+                    ImGui::TableHeadersRow();
+                    for (const auto& s : symReport_.sections) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(s.name.c_str());
+                        ImGui::TableSetColumnIndex(1); ImGui::Text("0x%llX", static_cast<unsigned long long>(s.virtualAddress));
+                        ImGui::TableSetColumnIndex(2); ImGui::Text("%s", zd::extensions::WorkspaceHud::formatBytes(s.rawSize).c_str());
+                        ImGui::TableSetColumnIndex(3); ImGui::TextDisabled("%s", s.characteristics.c_str());
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(("Imports (" + std::to_string(symReport_.importedDlls.size()) + ")").c_str())) {
+                for (const auto& d : symReport_.importedDlls) ImGui::BulletText("%s", d.c_str());
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(("Symbols (" + std::to_string(symReport_.symbols.size()) + ")").c_str())) {
+                if (beginHiddenScroll("##sym_list", ImVec2(0, 0), false)) {
+                    for (const auto& sy : symReport_.symbols) {
+                        ImGui::Text("[%s] 0x%llX  %s", sy.kind.c_str(),
+                                    static_cast<unsigned long long>(sy.address), sy.name.c_str());
+                    }
+                }
+                endHiddenScroll();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderBenchTrackerModal() {
+    if (!showBenchTrackerModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(820.0f, vp->Size.x - 64.0f), std::min(560.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Build Time & Benchmark Regression Tracker (zd.cpp.perf_diff)", &showBenchTrackerModal_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::SetNextItemWidth(200.0f);
+    ImGui::InputTextWithHint("##bt_name", "Metric / target name...", benchNameBuf_, sizeof(benchNameBuf_));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::InputDouble("ms##bt_ms", &benchValueMs_, 0.0, 0.0, "%.2f");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Record Sample") && benchNameBuf_[0] != '\0') {
+        benchTracker_.recordSample(benchNameBuf_, "build", benchValueMs_, &pulse_);
+        std::string err;
+        benchTracker_.saveToFile(workspaceRoot_ / ".zerodeaths" / "bench_history.json", preservation_, opCoordinator_, pulse_, &err);
+    }
+    ImGui::SetNextItemWidth(-150.0f);
+    ImGui::InputTextWithHint("##bt_json", "Google Benchmark JSON file path...", benchJsonPathBuf_, sizeof(benchJsonPathBuf_));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Import JSON")) {
+        const std::string text = readFileText(benchJsonPathBuf_);
+        const auto cnt = benchTracker_.importGoogleBenchmarkJson(text, &pulse_);
+        std::string err;
+        benchTracker_.saveToFile(workspaceRoot_ / ".zerodeaths" / "bench_history.json", preservation_, opCoordinator_, pulse_, &err);
+        pushToast("Imported " + std::to_string(cnt) + " benchmark sample(s)", cnt > 0 ? ToastKind::Success : ToastKind::Warning);
+    }
+    ImGui::Separator();
+    const auto deltas = benchTracker_.computeDeltas(10.0);
+    if (deltas.empty()) {
+        ImGui::TextDisabled("No samples yet. Record a build duration or import a Google Benchmark JSON file.");
+    } else if (ImGui::BeginTable("##bt_tbl", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("Metric"); ImGui::TableSetupColumn("Baseline"); ImGui::TableSetupColumn("Latest");
+        ImGui::TableSetupColumn("Delta"); ImGui::TableSetupColumn("Trend");
+        ImGui::TableHeadersRow();
+        for (const auto& d : deltas) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0); ImGui::TextUnformatted(d.name.c_str());
+            ImGui::TableSetColumnIndex(1); ImGui::Text("%.2f ms", d.baselineMs);
+            ImGui::TableSetColumnIndex(2); ImGui::Text("%.2f ms", d.latestMs);
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextColored(d.regressed ? palette::crimsonVec() : (d.deltaPct < -2.0 ? palette::emeraldVec() : palette::ashVec()),
+                               "%+.1f%%", d.deltaPct);
+            ImGui::TableSetColumnIndex(4);
+            std::vector<float> vals;
+            for (double v : d.history) vals.push_back(static_cast<float>(v));
+            ImGui::PlotLines(("##pl_" + d.name).c_str(), vals.data(), static_cast<int>(vals.size()), 0, nullptr, 0.0f, FLT_MAX, ImVec2(140.0f, 22.0f));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderRestClientModal() {
+    if (!showRestClientModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(900.0f, vp->Size.x - 64.0f), std::min(600.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("HTTP / REST API Client Lab (zd.net.rest)", &showRestClientModal_)) {
+        ImGui::End();
+        return;
+    }
+    static const char* kMethods[] = {"GET", "POST", "PUT", "PATCH", "DELETE"};
+    ImGui::SetNextItemWidth(92.0f);
+    ImGui::Combo("##rm", &restMethodIdx_, kMethods, 5);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-145.0f);
+    ImGui::InputTextWithHint("##rurl", "https://api.github.com/repos/...", restUrlBuf_, sizeof(restUrlBuf_));
+    ImGui::SameLine();
+    const bool busy = pendingRestResp_.has_value();
+    if (ImGui::Button(busy ? "Sending..." : "Send") && !busy && restUrlBuf_[0] != '\0') {
+        zd::extensions::RestRequestItem req{"", restNameBuf_, kMethods[restMethodIdx_], restUrlBuf_, restHeadersBuf_, restBodyBuf_};
+        pendingRestResp_ = std::async(std::launch::async, [this, req]() {
+            return restClient_.execute(req, &pulse_, 20);
+        });
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save") && restUrlBuf_[0] != '\0') {
+        std::string err;
+        zd::extensions::RestRequestItem req{"", restNameBuf_, kMethods[restMethodIdx_], restUrlBuf_, restHeadersBuf_, restBodyBuf_};
+        if (restClient_.upsertRequest(req, opCoordinator_, pulse_, &err)) {
+            restClient_.saveToFile(workspaceRoot_ / ".zerodeaths" / "rest_collection.json", preservation_, opCoordinator_, pulse_, &err);
+        }
+    }
+
+    if (ImGui::BeginTable("##rest_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn("Saved", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+        ImGui::TableSetupColumn("Request / Response", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (beginHiddenScroll("##rest_col", ImVec2(0, 0), false)) {
+            if (restClient_.collection().empty()) ImGui::TextDisabled("No saved requests.");
+            for (const auto& item : restClient_.collection()) {
+                if (ImGui::Selectable((item.method + " " + item.name + "##rc_" + item.id).c_str())) {
+                    std::snprintf(restNameBuf_, sizeof(restNameBuf_), "%s", item.name.c_str());
+                    std::snprintf(restUrlBuf_, sizeof(restUrlBuf_), "%s", item.url.c_str());
+                    std::snprintf(restHeadersBuf_, sizeof(restHeadersBuf_), "%s", item.headersText.c_str());
+                    std::snprintf(restBodyBuf_, sizeof(restBodyBuf_), "%s", item.body.c_str());
+                    for (int i = 0; i < 5; ++i) if (item.method == kMethods[i]) restMethodIdx_ = i;
+                }
+            }
+        }
+        endHiddenScroll();
+        ImGui::TableSetColumnIndex(1);
+        ImGui::InputTextWithHint("##rname", "Request label (optional)", restNameBuf_, sizeof(restNameBuf_));
+        ImGui::InputTextMultiline("##rhdr", restHeadersBuf_, sizeof(restHeadersBuf_), ImVec2(-1, 56));
+        ImGui::InputTextMultiline("##rbody", restBodyBuf_, sizeof(restBodyBuf_), ImVec2(-1, 78));
+        ImGui::Separator();
+        if (restLastResp_.statusCode > 0 || !restLastResp_.error.empty()) {
+            ImGui::TextColored(restLastResp_.ok ? palette::emeraldVec() : palette::crimsonVec(),
+                               "Status: %ld  |  %.1f ms  %s", restLastResp_.statusCode,
+                               restLastResp_.elapsedMs, restLastResp_.error.c_str());
+            if (beginHiddenScroll("##rest_resp", ImVec2(0, 0), true)) {
+                const std::string& body = restLastResp_.prettyBody.empty() ? restLastResp_.body : restLastResp_.prettyBody;
+                ImGui::TextUnformatted(body.c_str());
+            }
+            endHiddenScroll();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderMinimapModal() {
+    if (!showMinimapModal_) return;
+    drawModalBackdrop(0.42f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(560.0f, vp->Size.x - 64.0f), std::min(620.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - winSz.x - 32.0f,
+                                   vp->Pos.y + 44.0f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Live Code & Diagnostics Minimap (zd.ui.minimap)", &showMinimapModal_)) {
+        ImGui::End();
+        return;
+    }
+    std::string activePath;
+    if (auto* api = workbench_.activeApi(); api && api->hasPath()) activePath = api->path();
+    if (!activePath.empty() && activePath != minimapLastPath_) {
+        minimapSnap_ = zd::extensions::CodeMinimap::analyzeFile(activePath);
+        minimapLastPath_ = activePath;
+    }
+    if (ImGui::SmallButton("Refresh Active File") && !activePath.empty()) {
+        minimapSnap_ = zd::extensions::CodeMinimap::analyzeFile(activePath);
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d lines (%d code, %d comment, %d TODO)",
+                        minimapSnap_.totalLines, minimapSnap_.codeLines,
+                        minimapSnap_.commentLines, minimapSnap_.todoLines);
+    ImGui::Separator();
+
+    const std::string activeKey = fastPathKey(activePath);
+    if (beginHiddenScroll("##zd_minimap_canvas", ImVec2(0, 0), true)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float w = std::max(180.0f, ImGui::GetContentRegionAvail().x);
+        const float lineH = 2.6f;
+        const float totalH = std::max(120.0f, static_cast<float>(minimapSnap_.lines.size()) * lineH);
+        ImGui::InvisibleButton("##mm_hit", ImVec2(w, totalH));
+        if (ImGui::IsItemClicked() && !activePath.empty()) {
+            const float relY = ImGui::GetIO().MousePos.y - origin.y;
+            const int targetLine = std::clamp(static_cast<int>(relY / lineH) + 1, 1, std::max(1, minimapSnap_.totalLines));
+            openFileAtLocation(activePath, targetLine, 1);
+        }
+        for (std::size_t i = 0; i < minimapSnap_.lines.size(); ++i) {
+            const auto& ml = minimapSnap_.lines[i];
+            const float y = origin.y + static_cast<float>(i) * lineH;
+            if (ml.kind != zd::extensions::MinimapLineKind::Empty) {
+                ImU32 col = IM_COL32(130, 148, 178, 190);
+                if (ml.kind == zd::extensions::MinimapLineKind::Comment) col = IM_COL32(88, 128, 102, 180);
+                else if (ml.kind == zd::extensions::MinimapLineKind::Preprocessor) col = IM_COL32(175, 130, 225, 210);
+                else if (ml.kind == zd::extensions::MinimapLineKind::FunctionOrType) col = IM_COL32(105, 185, 250, 240);
+                else if (ml.kind == zd::extensions::MinimapLineKind::TodoMarker) col = palette::kGold;
+                const float x0 = origin.x + std::min(w * 0.4f, static_cast<float>(ml.indent) * 2.5f);
+                const float x1 = std::min(origin.x + w - 16.0f, x0 + std::max(4.0f, static_cast<float>(ml.length) * 1.9f));
+                dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + std::max(1.4f, lineH - 0.6f)), col);
+            }
+            if (hasBreakpointAtLine(activePath, ml.lineNumber) != 0) {
+                dl->AddCircleFilled(ImVec2(origin.x + w - 8.0f, y + 1.2f), 2.8f, palette::kCrimsonHot);
+            }
+        }
+        for (const auto& pr : frameProblems_) {
+            if (!activeKey.empty() && fastPathKey(pr.file) == activeKey && pr.line > 0) {
+                const float y = origin.y + static_cast<float>(pr.line - 1) * lineH;
+                dl->AddRectFilled(ImVec2(origin.x + w - 14.0f, y), ImVec2(origin.x + w - 1.0f, y + 3.0f),
+                                  pr.severity == "error" ? palette::kCrimsonHot : palette::kGold);
+            }
+        }
+    }
+    endHiddenScroll();
+    ImGui::End();
+}
+
+void IdeShell::renderGitHeatmapModal() {
+    if (!showGitHeatmapModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(880.0f, vp->Size.x - 64.0f), std::min(580.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Repo Churn & Contributor Heatmap (zd.ui.git_heatmap)", &showGitHeatmapModal_)) {
+        ImGui::End();
+        return;
+    }
+    const bool busy = pendingHeatmap_.has_value();
+    if (ImGui::SmallButton(busy ? "Analyzing..." : "Analyze Repo History") && !busy && !cachedGitExe_.empty()) {
+        const auto root = workspaceRoot_;
+        const std::string git = cachedGitExe_;
+        pendingHeatmap_ = std::async(std::launch::async, [this, root, git]() {
+            return gitHeatmap_.analyzeRepo(root, git, opCoordinator_, &pulse_, 250);
+        });
+    }
+    if (!heatmapReport_.error.empty()) ImGui::TextColored(palette::crimsonVec(), "%s", heatmapReport_.error.c_str());
+    if (heatmapReport_.ok) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("Total commits analyzed: %d  |  Max/day: %d",
+                            heatmapReport_.totalCommits, heatmapReport_.maxDailyCommits);
+        ImGui::Spacing();
+        ImGui::TextColored(palette::ivoryVec(), "12-Week Commit Activity Heatmap");
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 cp = ImGui::GetCursorScreenPos();
+        const float cell = 14.0f, gap = 3.0f;
+        for (int wk = 0; wk < 12; ++wk) {
+            for (int day = 0; day < 7; ++day) {
+                const int idx = wk * 7 + day;
+                const int cnt = heatmapReport_.dailyCommits[idx];
+                const float intensity = (heatmapReport_.maxDailyCommits > 0)
+                    ? static_cast<float>(cnt) / static_cast<float>(heatmapReport_.maxDailyCommits) : 0.0f;
+                const ImU32 col = (cnt == 0) ? IM_COL32(28, 34, 46, 255)
+                                : (intensity < 0.35f) ? IM_COL32(95, 28, 38, 255)
+                                : (intensity < 0.70f) ? IM_COL32(170, 42, 56, 255)
+                                                      : IM_COL32(240, 78, 96, 255);
+                const ImVec2 a(cp.x + wk * (cell + gap), cp.y + day * (cell + gap));
+                dl->AddRectFilled(a, ImVec2(a.x + cell, a.y + cell), col, 2.0f);
+            }
+        }
+        ImGui::Dummy(ImVec2(12 * (cell + gap), 7 * (cell + gap) + 6.0f));
+        ImGui::Separator();
+
+        if (ImGui::BeginTable("##hm_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("Churn Hotspots", ImGuiTableColumnFlags_WidthStretch, 1.3f);
+            ImGui::TableSetupColumn("Contributors", ImGuiTableColumnFlags_WidthStretch, 0.7f);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            for (const auto& f : heatmapReport_.hotspots) {
+                ImGui::Text("%3d commits  +%d/-%d  %s", f.commits, f.added, f.deleted, f.path.c_str());
+            }
+            ImGui::TableSetColumnIndex(1);
+            for (const auto& c : heatmapReport_.contributors) {
+                ImGui::Text("%s: %d commits (+%d/-%d)", c.author.c_str(), c.commits, c.added, c.deleted);
+            }
+            ImGui::EndTable();
+        }
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderDepMatrixModal() {
+    if (!showDepMatrixModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(880.0f, vp->Size.x - 64.0f), std::min(600.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Header / Module Dependency Matrix (zd.ui.dep_matrix)", &showDepMatrixModal_)) {
+        ImGui::End();
+        return;
+    }
+    const bool busy = pendingDepMatrix_.has_value();
+    if (ImGui::SmallButton(busy ? "Scanning..." : "Scan Workspace Includes") && !busy) {
+        std::vector<std::filesystem::path> files;
+        for (const auto& cf : workspaceFileCache_) files.push_back(cf.fullPath);
+        const auto root = workspaceRoot_;
+        pendingDepMatrix_ = std::async(std::launch::async, [this, root, files = std::move(files)]() {
+            return depMatrix_.scanWorkspace(root, files, opCoordinator_, &pulse_, 26);
+        });
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%zu modules | %d edges | %zu cyclic pair(s)",
+                        depMatrixReport_.modules.size(), depMatrixReport_.totalEdges, depMatrixReport_.cyclicPairs.size());
+    ImGui::Separator();
+
+    const std::size_t n = depMatrixReport_.modules.size();
+    if (n > 0) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 op = ImGui::GetCursorScreenPos();
+        const float cell = 18.0f;
+        const float lblW = 140.0f;
+        for (std::size_t r = 0; r < n; ++r) {
+            dl->AddText(ImVec2(op.x, op.y + r * cell + 2.0f), palette::kAsh, depMatrixReport_.modules[r].c_str());
+            for (std::size_t c = 0; c < n; ++c) {
+                const ImVec2 a(op.x + lblW + c * cell, op.y + r * cell);
+                const bool edge = depMatrixReport_.adjacency[r][c] > 0;
+                const bool cyc = edge && depMatrixReport_.adjacency[c][r] > 0;
+                const ImU32 col = (r == c) ? IM_COL32(45, 52, 68, 255)
+                                : cyc ? palette::kCrimsonHot
+                                : edge ? palette::kIceBlue
+                                       : IM_COL32(22, 27, 36, 255);
+                dl->AddRectFilled(a, ImVec2(a.x + cell - 2.0f, a.y + cell - 2.0f), col, 2.0f);
+                if (edge && ImGui::IsMouseHoveringRect(a, ImVec2(a.x + cell, a.y + cell))) {
+                    ImGui::SetTooltip("%s  ->  %s%s",
+                                      depMatrixReport_.modulePaths[r].c_str(),
+                                      depMatrixReport_.modulePaths[c].c_str(),
+                                      cyc ? "\n(CYCLIC)" : "");
+                }
+            }
+        }
+        ImGui::Dummy(ImVec2(lblW + n * cell, n * cell + 12.0f));
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderLogViewerModal() {
+    if (!showLogViewerModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(900.0f, vp->Size.x - 64.0f), std::min(580.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Structured Log & JSONL Stream Viewer (zd.ui.log_viewer)", &showLogViewerModal_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::SetNextItemWidth(-210.0f);
+    ImGui::InputTextWithHint("##lv_path", "Path to .log / .jsonl file...", logPathBuf_, sizeof(logPathBuf_));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Load File") && logPathBuf_[0] != '\0') {
+        logResult_ = logViewer_.loadFile(logPathBuf_, opCoordinator_, &pulse_);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Pulse Journal")) {
+        const auto jp = workspaceRoot_ / ".zerodeaths" / "events.jsonl";
+        std::snprintf(logPathBuf_, sizeof(logPathBuf_), "%s", jp.string().c_str());
+        logResult_ = logViewer_.loadFile(jp, opCoordinator_, &pulse_);
+    }
+    ImGui::SetNextItemWidth(220.0f);
+    ImGui::InputTextWithHint("##lv_flt", "Filter text...", logFilterBuf_, sizeof(logFilterBuf_));
+    ImGui::SameLine();
+    static const char* kLv[] = {"All", "Info+", "Warn+", "Error+"};
+    ImGui::SetNextItemWidth(90.0f);
+    ImGui::Combo("Level##lv_lvl", &logMinLevel_, kLv, 4);
+    ImGui::SameLine();
+    ImGui::TextDisabled("Info:%d  Warn:%d  Error:%d", logResult_.infoCount, logResult_.warnCount, logResult_.errorCount);
+    if (!logResult_.error.empty()) ImGui::TextColored(palette::crimsonVec(), "%s", logResult_.error.c_str());
+    ImGui::Separator();
+
+    std::string fltLow = logFilterBuf_;
+    std::transform(fltLow.begin(), fltLow.end(), fltLow.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    if (ImGui::BeginTable("##lv_tbl", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY)) {
+        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 44.0f);
+        ImGui::TableSetupColumn("Level", ImGuiTableColumnFlags_WidthFixed, 62.0f);
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed, 130.0f);
+        ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        for (const auto& r : logResult_.rows) {
+            if (logMinLevel_ == 1 && static_cast<int>(r.level) < static_cast<int>(zd::extensions::LogLevel::Info)) continue;
+            if (logMinLevel_ == 2 && static_cast<int>(r.level) < static_cast<int>(zd::extensions::LogLevel::Warn)) continue;
+            if (logMinLevel_ == 3 && static_cast<int>(r.level) < static_cast<int>(zd::extensions::LogLevel::Error)) continue;
+            if (!fltLow.empty()) {
+                std::string hay = r.raw;
+                std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if (hay.find(fltLow) == std::string::npos) continue;
+            }
+            const ImVec4 col = (r.level == zd::extensions::LogLevel::Error || r.level == zd::extensions::LogLevel::Fatal) ? palette::crimsonVec()
+                             : (r.level == zd::extensions::LogLevel::Warn) ? palette::goldVec()
+                             : (r.level == zd::extensions::LogLevel::Info) ? palette::cyanVec()
+                                                                           : palette::ashVec();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("%d", r.lineNumber);
+            ImGui::TableSetColumnIndex(1); ImGui::TextColored(col, "%s", zd::extensions::LogViewer::levelLabel(r.level));
+            ImGui::TableSetColumnIndex(2); ImGui::TextDisabled("%s", r.source.c_str());
+            ImGui::TableSetColumnIndex(3); ImGui::TextUnformatted(r.message.c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::renderWorkspaceHudModal() {
+    if (!showWorkspaceHudModal_) return;
+    drawModalBackdrop(0.50f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(860.0f, vp->Size.x - 64.0f), std::min(580.0f, vp->Size.y - 80.0f));
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Workspace Disk, LOC & Process HUD (zd.ui.perf_hud)", &showWorkspaceHudModal_)) {
+        ImGui::End();
+        return;
+    }
+    const bool busy = pendingHudScan_.has_value();
+    if (ImGui::SmallButton(busy ? "Scanning..." : "Scan Workspace") && !busy) {
+        const auto root = workspaceRoot_;
+        pendingHudScan_ = std::async(std::launch::async, [this, root]() {
+            return workspaceHud_.scanWorkspace(root, opCoordinator_, &pulse_);
+        });
+    }
+    const auto liveMem = zd::extensions::WorkspaceHud::sampleSystemMemory();
+    ImGui::SameLine();
+    ImGui::TextDisabled("RAM: %u%% used | Process WS: %s | Avail: %s",
+                        liveMem.memoryLoadPct,
+                        zd::extensions::WorkspaceHud::formatBytes(liveMem.processWorkingSetBytes).c_str(),
+                        zd::extensions::WorkspaceHud::formatBytes(liveMem.availPhysBytes).c_str());
+    ImGui::ProgressBar(static_cast<float>(liveMem.memoryLoadPct) / 100.0f, ImVec2(-1, 14.0f), "Host Memory Load");
+    ImGui::Separator();
+    if (hudReport_.ok) {
+        ImGui::TextColored(palette::ivoryVec(), "Files: %llu  |  Disk: %s  |  Total LOC: %llu",
+                           static_cast<unsigned long long>(hudReport_.totalFiles),
+                           zd::extensions::WorkspaceHud::formatBytes(hudReport_.totalBytes).c_str(),
+                           static_cast<unsigned long long>(hudReport_.totalLoc));
+        if (ImGui::BeginTable("##hud_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("LOC by Language");
+            ImGui::TableSetupColumn("Top Dirs & Largest Files");
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            for (const auto& l : hudReport_.languages) {
+                ImGui::Text("%s: %llu LOC (%d files, %s)", l.language.c_str(),
+                            static_cast<unsigned long long>(l.lines), l.files,
+                            zd::extensions::WorkspaceHud::formatBytes(l.bytes).c_str());
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextColored(palette::cyanVec(), "Top Directories");
+            for (const auto& d : hudReport_.topDirs) {
+                ImGui::Text("  %s  (%s)", d.relPath.c_str(), zd::extensions::WorkspaceHud::formatBytes(d.bytes).c_str());
+            }
+            ImGui::Spacing();
+            ImGui::TextColored(palette::goldVec(), "Largest Files");
+            for (const auto& f : hudReport_.largestFiles) {
+                ImGui::Text("  %s  (%s)", f.relPath.c_str(), zd::extensions::WorkspaceHud::formatBytes(f.bytes).c_str());
+            }
+            ImGui::EndTable();
+        }
     }
     ImGui::End();
 }

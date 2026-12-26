@@ -15,35 +15,45 @@
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
 #include "extensions/actions_studio.hpp"
+#include "extensions/bench_tracker.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
 #include "extensions/clipboard_ring.hpp"
 #include "extensions/cmake_graph.hpp"
+#include "extensions/code_minimap.hpp"
 #include "extensions/compiler_explorer.hpp"
 #include "extensions/crashdump_analyzer.hpp"
+#include "extensions/dep_matrix.hpp"
 #include "extensions/doc_generator.hpp"
 #include "extensions/docs_browser.hpp"
 #include "extensions/env_profiles.hpp"
 #include "extensions/extension_manager.hpp"
 #include "extensions/file_timeline.hpp"
 #include "extensions/format_studio.hpp"
+#include "extensions/git_heatmap.hpp"
 #include "extensions/hex_viewer.hpp"
 #include "extensions/include_manager.hpp"
+#include "extensions/issues_tracker.hpp"
 #include "extensions/keybind_manager.hpp"
 #include "extensions/layout_presets.hpp"
 #include "extensions/license_checker.hpp"
+#include "extensions/log_viewer.hpp"
 #include "extensions/package_bridge.hpp"
+#include "extensions/pr_studio.hpp"
 #include "extensions/project_health.hpp"
 #include "extensions/regex_lab.hpp"
+#include "extensions/rest_client.hpp"
 #include "extensions/scratchpad.hpp"
 #include "extensions/snippet_manager.hpp"
+#include "extensions/symbol_inspector.hpp"
 #include "extensions/task_runner.hpp"
 #include "extensions/telemetry_strip.hpp"
 #include "extensions/test_adapters.hpp"
 #include "extensions/theme_studio.hpp"
 #include "extensions/todo_scanner.hpp"
 #include "extensions/wasm_extension_host.hpp"
+#include "extensions/workspace_hud.hpp"
 #include "extras/extras_toolkit.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
@@ -250,6 +260,16 @@ class IdeShell {
     void startAsyncActionsRerun(std::int64_t runId, bool failedOnly);
     void startAsyncGhInstall();
     void renderGhInstallPromptModal();
+    void renderPrStudioModal();
+    void renderIssuesModal();
+    void renderSymbolInspectorModal();
+    void renderBenchTrackerModal();
+    void renderRestClientModal();
+    void renderMinimapModal();
+    void renderGitHeatmapModal();
+    void renderDepMatrixModal();
+    void renderLogViewerModal();
+    void renderWorkspaceHudModal();
     void openUrlInBrowser(const std::string& url);
     void renderSidebarIntel();
     void renderSidebarDebug();
@@ -366,6 +386,16 @@ class IdeShell {
     zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
     zd::extensions::DocGenerator docGenerator_;
     zd::extensions::ActionsStudio actionsStudio_;
+    zd::extensions::PrStudio prStudio_;
+    zd::extensions::IssuesTracker issuesTracker_;
+    zd::extensions::SymbolInspector symbolInspector_;
+    zd::extensions::BenchTracker benchTracker_;
+    zd::extensions::RestClient restClient_;
+    zd::extensions::CodeMinimap codeMinimap_;
+    zd::extensions::GitHeatmap gitHeatmap_;
+    zd::extensions::DepMatrixAnalyzer depMatrix_;
+    zd::extensions::LogViewer logViewer_;
+    zd::extensions::WorkspaceHud workspaceHud_;
     zd::extensions::DocsBrowser docsBrowser_;
     zd::extensions::TelemetryStrip telemetryStrip_;
     zd::extensions::BinarySizeAnalyzer binarySizeAnalyzer_;
@@ -412,6 +442,79 @@ class IdeShell {
     int keybindCatIdx_ = 0;
     int vcsActiveTab_ = 0; // 0=Changes, 1=Graph, 2=Branches, 3=Spaces, 4=Undo, 5=Actions
     bool showGhInstallPrompt_ = false;
+    bool showPrStudioModal_ = false;
+    bool showIssuesModal_ = false;
+    bool showSymbolInspectorModal_ = false;
+    bool showBenchTrackerModal_ = false;
+    bool showRestClientModal_ = false;
+    bool showMinimapModal_ = false;
+    bool showGitHeatmapModal_ = false;
+    bool showDepMatrixModal_ = false;
+    bool showLogViewerModal_ = false;
+    bool showWorkspaceHudModal_ = false;
+
+    // PR Studio state
+    int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all
+    int selectedPrNum_ = 0;
+    std::vector<zd::extensions::PullRequestItem> prItems_;
+    std::string prError_;
+    std::string prDiffPreview_;
+    char prCommentBuf_[512]{};
+    std::optional<std::future<zd::extensions::PrListResult>> pendingPrList_;
+    std::optional<std::future<zd::extensions::PrOpResult>> pendingPrOp_;
+
+    // Issues Tracker state
+    int issueStateIdx_ = 0; // 0=open, 1=closed, 2=all
+    int selectedIssueNum_ = 0;
+    std::vector<zd::extensions::GitHubIssue> issueItems_;
+    std::string issueError_;
+    char issueLabelFilterBuf_[64]{};
+    char issueNewTitleBuf_[200]{};
+    char issueNewBodyBuf_[1024]{};
+    char issueNewLabelBuf_[64]{};
+    char issueCommentBuf_[512]{};
+    std::optional<std::future<zd::extensions::IssuesListResult>> pendingIssueList_;
+    std::optional<std::future<zd::extensions::IssueOpResult>> pendingIssueOp_;
+
+    // Symbol Inspector state
+    char symPathBuf_[300]{};
+    zd::extensions::BinaryInspectionReport symReport_;
+
+    // Bench Tracker state
+    char benchNameBuf_[128]{};
+    double benchValueMs_ = 0.0;
+    char benchJsonPathBuf_[300]{};
+
+    // REST Client state
+    int restMethodIdx_ = 0;
+    char restNameBuf_[128]{};
+    char restUrlBuf_[512]{};
+    char restHeadersBuf_[1024]{};
+    char restBodyBuf_[4096]{};
+    zd::extensions::RestResponse restLastResp_;
+    std::optional<std::future<zd::extensions::RestResponse>> pendingRestResp_;
+
+    // Minimap state
+    zd::extensions::MinimapSnapshot minimapSnap_;
+    std::string minimapLastPath_;
+
+    // Git Heatmap state
+    zd::extensions::GitHeatmapReport heatmapReport_;
+    std::optional<std::future<zd::extensions::GitHeatmapReport>> pendingHeatmap_;
+
+    // Dependency Matrix state
+    zd::extensions::DepMatrixReport depMatrixReport_;
+    std::optional<std::future<zd::extensions::DepMatrixReport>> pendingDepMatrix_;
+
+    // Log Viewer state
+    char logPathBuf_[300]{};
+    char logFilterBuf_[128]{};
+    int logMinLevel_ = 0; // 0=All, 1=Info+, 2=Warn+, 3=Error+
+    zd::extensions::LogLoadResult logResult_;
+
+    // Workspace HUD state
+    zd::extensions::WorkspaceHudReport hudReport_;
+    std::optional<std::future<zd::extensions::WorkspaceHudReport>> pendingHudScan_;
     std::string cachedGhExe_;
     std::vector<zd::extensions::WorkflowRun> actionRuns_;
     std::string actionRunsError_;

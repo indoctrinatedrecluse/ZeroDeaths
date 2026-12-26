@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.minimap",
+  "displayName": "Live Code & Diagnostics Minimap",
+  "version": "1.0.0",
+  "kind": "feature",
+  "capabilities": ["workspace.read"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.minimap"],
+  "ownsTargets": ["code_minimap_panel"],
+  "priority": 53
+}

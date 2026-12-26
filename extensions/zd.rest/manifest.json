@@ -1,0 +1,14 @@
+{
+  "id": "zd.net.rest",
+  "displayName": "HTTP / REST API Client Lab",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["network.http", "workspace.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["net.rest"],
+  "ownsTargets": ["rest_client_panel"],
+  "priority": 52
+}
