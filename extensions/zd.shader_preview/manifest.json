@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.shader_preview",
+  "displayName": "Shader Lab (GLSL/HLSL Preview & Validator)",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["ui.canvas", "workspace.read", "shader.validate", "workspace.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.shader_lab", "shader.validator"],
+  "ownsTargets": ["shader_preview_panel"],
+  "priority": 58
+}

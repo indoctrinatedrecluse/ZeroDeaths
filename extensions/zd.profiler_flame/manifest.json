@@ -1,0 +1,14 @@
+{
+  "id": "zd.ui.profiler_flame",
+  "displayName": "Trace & Flamegraph Viewer",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["ui.canvas", "perf.trace", "workspace.read", "workspace.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.flamegraph", "perf.trace_viewer"],
+  "ownsTargets": ["profiler_flame_panel"],
+  "priority": 60
+}

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(ZeroDeaths
-  VERSION 0.3.0
+  VERSION 0.4.0
   DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
   LANGUAGES C CXX
 )
@@ -172,6 +172,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/compiler_explorer.cpp
   src/extensions/crashdump_analyzer.cpp
   src/extensions/dep_matrix.cpp
+  src/extensions/diff_history.cpp
   src/extensions/doc_generator.cpp
   src/extensions/docs_browser.cpp
   src/extensions/env_profiles.cpp
@@ -193,11 +194,16 @@ add_library(zerodeaths_core STATIC
   src/extensions/package_bridge.cpp
   src/extensions/pipeline_runner.cpp
   src/extensions/pr_studio.cpp
+  src/extensions/profiler_flame.cpp
   src/extensions/project_health.cpp
   src/extensions/regex_lab.cpp
   src/extensions/rest_client.cpp
   src/extensions/scratchpad.cpp
+  src/extensions/shader_preview.cpp
   src/extensions/snippet_manager.cpp
+  src/extensions/socket_monitor.cpp
+  src/extensions/sqlite_browser.cpp
+  src/extensions/struct_layout.cpp
   src/extensions/symbol_inspector.cpp
   src/extensions/task_runner.cpp
   src/extensions/telemetry_strip.cpp
@@ -280,6 +286,7 @@ add_executable(ZeroDeaths
   src/ui/ide_shell_missions.cpp
   src/ui/ide_shell_power_tools.cpp
   src/ui/ide_shell_pulse_palette.cpp
+  src/ui/ide_shell_six_pack.cpp
   src/ui/quality_intel_panel.cpp
   src/ui/skull_icons.cpp
   src/ui/theme.cpp
@@ -502,6 +509,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_power_tools_tests tests/power_tools_tests.cpp)
   target_link_libraries(zerodeaths_power_tools_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_power_tools_tests COMMAND zerodeaths_power_tools_tests)
+
+  add_executable(zerodeaths_six_pack_tests tests/six_pack_tests.cpp)
+  target_link_libraries(zerodeaths_six_pack_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_six_pack_tests COMMAND zerodeaths_six_pack_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

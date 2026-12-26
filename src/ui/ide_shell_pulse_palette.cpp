@@ -452,6 +452,12 @@ bool IdeShell::closeTopModal() {
     if (showFaultTimelineModal_) { showFaultTimelineModal_ = false; return true; }
     if (showBuildOptModal_) { showBuildOptModal_ = false; return true; }
     if (showPipelinesModal_) { showPipelinesModal_ = false; return true; }
+    if (showSqliteModal_) { showSqliteModal_ = false; return true; }
+    if (showSocketModal_) { showSocketModal_ = false; return true; }
+    if (showDiffHistoryModal_) { showDiffHistoryModal_ = false; return true; }
+    if (showShaderModal_) { showShaderModal_ = false; return true; }
+    if (showStructLayoutModal_) { showStructLayoutModal_ = false; return true; }
+    if (showFlameModal_) { showFlameModal_ = false; return true; }
     if (showLivePreview_) { closeLiveDocPreview(); return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
@@ -536,6 +542,12 @@ std::string IdeShell::pulseRedirectLabel(const zd::events::PulseEvent& ev) const
     if (src == "ext.fault_timeline") return "Open Fault Timeline & Self-Heal";
     if (src == "ext.build_opt") return "Open Header Optimizer & PCH Studio";
     if (src == "ext.pipelines") return "Open Automation Pipelines";
+    if (src == "ext.sqlite_browser") return "Open SQLite & DB Browser";
+    if (src == "ext.socket_monitor") return "Open Network & Socket Monitor";
+    if (src == "ext.diff_history") return "Open File History & Commit Diff";
+    if (src == "ext.shader_preview") return "Open Shader Lab";
+    if (src == "ext.struct_layout") return "Open Struct Padding Visualizer";
+    if (src == "ext.profiler_flame") return "Open Trace & Flamegraph Viewer";
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) return "Open Problems Tab";
     if (src == "ide.workspace") return "Open Explorer";
     if (src == "resolve" || src.rfind("ext.", 0) == 0) return "Open Foundry / Resolve";
@@ -600,6 +612,12 @@ void IdeShell::redirectPulseEvent(const zd::events::PulseEvent& ev) {
     if (src == "ext.fault_timeline") { showFaultTimelineModal_ = true; return; }
     if (src == "ext.build_opt") { showBuildOptModal_ = true; return; }
     if (src == "ext.pipelines") { showPipelinesModal_ = true; return; }
+    if (src == "ext.sqlite_browser") { showSqliteModal_ = true; return; }
+    if (src == "ext.socket_monitor") { showSocketModal_ = true; return; }
+    if (src == "ext.diff_history") { showDiffHistoryModal_ = true; return; }
+    if (src == "ext.shader_preview") { showShaderModal_ = true; return; }
+    if (src == "ext.struct_layout") { showStructLayoutModal_ = true; return; }
+    if (src == "ext.profiler_flame") { showFlameModal_ = true; return; }
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) {
         openBottomTab(BottomTab::Problems);
         return;
@@ -1140,6 +1158,21 @@ void IdeShell::renderCommandPaletteModal() {
     add("Quality", "Open Fault Timeline & Self-Heal Fixer", "", [&]() { showFaultTimelineModal_ = true; });
     add("C++", "Open Header Optimizer & PCH/Unity Studio", "", [&]() { showBuildOptModal_ = true; });
     add("Tasks", "Open Multi-Step Automation Pipelines", "", [&]() { showPipelinesModal_ = true; });
+    add("Data", "Open SQLite & Local Database Browser", "", [&]() { showSqliteModal_ = true; });
+    add("Net", "Open Local Network, Port & Socket Monitor", "", [&]() {
+        showSocketModal_ = true;
+        if (socketEntries_.empty()) socketEntries_ = socketMonitor_.scanActiveSockets(opCoordinator_, &pulse_);
+    });
+    add("VCS", "Open Git/JJ File History & Commit Diff", "", [&]() { showDiffHistoryModal_ = true; });
+    add("UI", "Open Shader Lab (GLSL/HLSL Preview & Validator)", "", [&]() {
+        showShaderModal_ = true;
+        if (shaderAnalysis_.uniforms.empty()) shaderAnalysis_ = zd::extensions::ShaderPreview::analyzeSource(shaderSourceBuf_);
+    });
+    add("C++", "Open Struct Padding & Memory Layout Visualizer", "", [&]() {
+        showStructLayoutModal_ = true;
+        if (structReports_.empty()) structReports_ = zd::extensions::StructLayoutAnalyzer::analyzeCode(structCodeBuf_);
+    });
+    add("Perf", "Open Trace & Flamegraph Viewer", "", [&]() { showFlameModal_ = true; });
     add("Languages", "Open Polyglot Language Pack (26 Languages)", "", [&]() {
         languagePack_.probeInstalled(opCoordinator_, &pulse_);
         showLanguagesModal_ = true;

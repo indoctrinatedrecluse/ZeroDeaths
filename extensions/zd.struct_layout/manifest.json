@@ -1,0 +1,16 @@
+{
+  "id": "zd.ui.struct_layout",
+  "displayName": "C/C++ Struct Padding & Memory Layout Visualizer",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["ui.canvas", "cpp.analyze", "workspace.read"],
+  "requiresExtensions": [
+    { "id": "zd.cpp.includes", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.struct_layout", "cpp.padding_analyzer"],
+  "ownsTargets": ["struct_layout_panel"],
+  "priority": 56
+}

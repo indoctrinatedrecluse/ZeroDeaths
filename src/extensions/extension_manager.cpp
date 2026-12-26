@@ -279,6 +279,38 @@ void ExtensionManager::registerBuiltinManifests() {
         {{"zd.tasks.runner", "", true, true}},
         {}, {}, {}, {"tasks.pipelines"}, {"pipelines_panel"}, {}, 55, LifecycleState::Enabled
     });
+    upsertManifest({
+        "zd.db.sqlite_browser", "SQLite & Local Database Browser", "1.0.0", ExtensionKind::ToolIntegration,
+        {"workspace.read", "db.inspect", "workspace.write"},
+        {}, {}, {}, {}, {"db.sqlite", "db.query_runner"}, {"sqlite_browser_panel"}, {}, 54, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.net.socket_monitor", "Local Network, Port & Socket Monitor", "1.0.0", ExtensionKind::ToolIntegration,
+        {"net.inspect", "process.read", "workspace.write"},
+        {}, {}, {}, {}, {"net.socket_monitor", "net.port_scanner"}, {"socket_monitor_panel"}, {}, 53, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.vcs.diff_history", "Git/JJ File History & Commit Diff", "1.0.0", ExtensionKind::IdeFeature,
+        {"vcs.read", "diff.review", "workspace.write"},
+        {{"zd.vcs.jj", "", true, true}},
+        {}, {}, {}, {"vcs.file_history", "vcs.commit_compare"}, {"diff_history_panel"}, {}, 61, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.shader_preview", "Shader Lab (GLSL/HLSL Preview & Validator)", "1.0.0", ExtensionKind::IdeFeature,
+        {"ui.canvas", "workspace.read", "shader.validate", "workspace.write"},
+        {}, {}, {}, {}, {"ui.shader_lab", "shader.validator"}, {"shader_preview_panel"}, {}, 58, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.struct_layout", "C/C++ Struct Padding & Memory Layout Visualizer", "1.0.0", ExtensionKind::Analyzer,
+        {"ui.canvas", "cpp.analyze", "workspace.read"},
+        {{"zd.cpp.includes", "", true, true}},
+        {}, {}, {}, {"ui.struct_layout", "cpp.padding_analyzer"}, {"struct_layout_panel"}, {}, 56, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.profiler_flame", "Trace & Flamegraph Viewer", "1.0.0", ExtensionKind::Analyzer,
+        {"ui.canvas", "perf.trace", "workspace.read", "workspace.write"},
+        {}, {}, {}, {}, {"ui.flamegraph", "perf.trace_viewer"}, {"profiler_flame_panel"}, {}, 60, LifecycleState::Enabled
+    });
 }
 
 void ExtensionManager::upsertManifest(ExtensionManifest manifest) {

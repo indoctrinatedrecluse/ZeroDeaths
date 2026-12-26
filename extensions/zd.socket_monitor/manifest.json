@@ -1,0 +1,14 @@
+{
+  "id": "zd.net.socket_monitor",
+  "displayName": "Local Network, Port & Socket Monitor",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["net.inspect", "process.read", "workspace.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["net.socket_monitor", "net.port_scanner"],
+  "ownsTargets": ["socket_monitor_panel"],
+  "priority": 53
+}

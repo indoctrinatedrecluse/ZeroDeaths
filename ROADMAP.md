@@ -236,6 +236,11 @@ This file tracks milestone progress, pinned component versions, verification det
     - **C++ Header Optimizer & PCH/Unity Studio (`zd.cpp.build_opt`):** `extensions/zd.build_opt/manifest.json`, `src/extensions/build_optimizer.{hpp,cpp}` — workspace include fan-in analyzer under `SharedRead` lease, heavy public header warnings, Unity build target advisor (`>= 3` TUs/dir), clipboard snippet, and atomic WAL write to `cmake/zd_pch.cmake`.
     - **Multi-Step Automation Pipelines (`zd.tasks.pipelines`):** `extensions/zd.pipelines/manifest.json`, `src/extensions/pipeline_runner.{hpp,cpp}` — sequential task runner with built-in release/sanitizer/lint presets, step add/reorder/delete, `stopOnError`, cooperative cancel, per-step exit code/duration/output tail, and WAL persistence (`.zerodeaths/pipelines.json`).
     - Unified UI modals in `src/ui/ide_shell_power_tools.cpp` (DPI-clamped via `shell_internal::clampModalSize`), registered in Foundry (`ExtensionManager`), Resolve (`zd-resolve`), `OperationCoordinator`, Pulse (`EventHub` + click-to-redirect), `View` menu, `closeTopModal`, and Unified Command Palette (`Ctrl+Shift+P`), verified via `tests/power_tools_tests.cpp`.
+  - **Six-Pack Extension Batch (`v0.4.0`):**
+    - **Functional:** `zd.db.sqlite_browser` (SQLite3 header + `sqlite3 -json` query + CSV WAL), `zd.net.socket_monitor` (live TCP/UDP sockets + PIDs + dev ports + JSON WAL), `zd.vcs.diff_history` (file/repo git log + A/B Diff Canvas + `.patch` WAL).
+    - **UI:** `zd.ui.shader_preview` (GLSL/HLSL analyzer + procedural preview + preset WAL), `zd.ui.struct_layout` (exact byte offsets + 64B cache-line grid + optimal reorder), `zd.ui.profiler_flame` (Chrome Trace/`-ftime-trace`/CSV flamegraph + hotspots + CSV WAL).
+    - Unified modals in `src/ui/ide_shell_six_pack.cpp`, verified via `tests/six_pack_tests.cpp`.
+  - **`v0.4.0` Release Totals:** **55** registered extensions verified via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles) and **`28/28`** CTest suites passing.
 - Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
   - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and turn `linux-build-check` strict once Ubuntu CI passes.

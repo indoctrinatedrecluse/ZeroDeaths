@@ -32,6 +32,7 @@
 #include "extensions/compiler_explorer.hpp"
 #include "extensions/crashdump_analyzer.hpp"
 #include "extensions/dep_matrix.hpp"
+#include "extensions/diff_history.hpp"
 #include "extensions/doc_generator.hpp"
 #include "extensions/docs_browser.hpp"
 #include "extensions/env_profiles.hpp"
@@ -53,11 +54,16 @@
 #include "extensions/package_bridge.hpp"
 #include "extensions/pipeline_runner.hpp"
 #include "extensions/pr_studio.hpp"
+#include "extensions/profiler_flame.hpp"
 #include "extensions/project_health.hpp"
 #include "extensions/regex_lab.hpp"
 #include "extensions/rest_client.hpp"
 #include "extensions/scratchpad.hpp"
+#include "extensions/shader_preview.hpp"
 #include "extensions/snippet_manager.hpp"
+#include "extensions/socket_monitor.hpp"
+#include "extensions/sqlite_browser.hpp"
+#include "extensions/struct_layout.hpp"
 #include "extensions/symbol_inspector.hpp"
 #include "extensions/task_runner.hpp"
 #include "extensions/telemetry_strip.hpp"
@@ -325,6 +331,12 @@ class IdeShell {
     void renderBuildOptModal();
     void tickPipelines();
     void renderPipelinesModal();
+    void renderSqliteBrowserModal();
+    void renderSocketMonitorModal();
+    void renderDiffHistoryModal();
+    void renderShaderPreviewModal();
+    void renderStructLayoutModal();
+    void renderProfilerFlameModal();
     void openArchMapCanvas(zd::extensions::MapLens lens = zd::extensions::MapLens::Architecture);
     void rebuildArchMapGraph();
     void fitArchMapView();
@@ -699,6 +711,52 @@ class IdeShell {
     char pipelineNewStepLabel_[96]{};
     char pipelineNewStepExe_[128]{};
     char pipelineNewStepArgs_[256]{};
+
+    // SQLite & Local Database Browser (zd.db.sqlite_browser)
+    zd::extensions::SqliteBrowser sqliteBrowser_;
+    bool showSqliteModal_ = false;
+    char sqliteDbPathBuf_[320]{};
+    char sqliteQueryBuf_[1024] = "SELECT type, name, sql FROM sqlite_master LIMIT 50;";
+    zd::extensions::SqliteFileHeader sqliteHeader_;
+    zd::extensions::SqliteQueryResult sqliteResult_;
+
+    // Local Network, Port & Socket Monitor (zd.net.socket_monitor)
+    zd::extensions::SocketMonitor socketMonitor_;
+    bool showSocketModal_ = false;
+    bool socketListenOnly_ = false;
+    bool socketDevOnly_ = false;
+    char socketFilterBuf_[128]{};
+    std::vector<zd::extensions::SocketEntry> socketEntries_;
+
+    // Git/JJ File History & Commit Diff (zd.vcs.diff_history)
+    zd::extensions::DiffHistory diffHistory_;
+    bool showDiffHistoryModal_ = false;
+    char diffHistFileBuf_[320]{};
+    std::vector<zd::extensions::CommitHistoryEntry> diffHistEntries_;
+    int diffHistSelA_ = -1;
+    int diffHistSelB_ = -1;
+    std::string diffHistPatch_;
+
+    // Shader Lab (zd.ui.shader_preview)
+    zd::extensions::ShaderPreview shaderPreview_;
+    bool showShaderModal_ = false;
+    char shaderSourceBuf_[8192] =
+        "#version 330 core\nuniform vec4 uColor;\nuniform float uIntensity;\nout vec4 FragColor;\nvoid main() {\n    FragColor = uColor * uIntensity;\n}\n";
+    zd::extensions::ShaderAnalysis shaderAnalysis_;
+
+    // Struct Padding & Memory Layout Visualizer (zd.ui.struct_layout)
+    zd::extensions::StructLayoutAnalyzer structLayoutAnalyzer_;
+    bool showStructLayoutModal_ = false;
+    int structPackValue_ = 0;
+    char structCodeBuf_[4096] =
+        "struct Packet {\n    char tag;\n    double timestamp;\n    int id;\n    bool active;\n    void* payload;\n};\n";
+    std::vector<zd::extensions::StructLayoutReport> structReports_;
+
+    // Trace & Flamegraph Viewer (zd.ui.profiler_flame)
+    zd::extensions::ProfilerFlameViewer flameViewer_;
+    bool showFlameModal_ = false;
+    char flamePathBuf_[320]{};
+    zd::extensions::FlameReport flameReport_;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

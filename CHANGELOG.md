@@ -3,6 +3,30 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- **Flagship Autonomous & Spatial Extensions**:
+  - **Autonomous Agent Worktree Mission Runner (`zd.ai.missions`)**: isolated `jj`/Git worktree → AI edit (`<<<FILE:...>>>` / JSON fallback) → `cmake --build` → `ctest` → self-heal rounds with cooperative cancel, safe path enforcement, multi-file Diff Canvas review, atomic WAL apply, worktree discard, and persistent `.zerodeaths/missions.json` audit log.
+  - **Interactive Architecture & Runtime Map (`zd.ui.arch_map`)**: full `ImDrawList` spatial canvas inside the main editor cavity with 4 lenses (`Architecture`, `Call & Symbol`, `Blast-Radius / Churn`, `Live Debug / Trace`), zoom/pan, draggable nodes, crimson cycle edges, BFS neighborhood highlight, heat halos, overview minimap, SVG/Mermaid WAL export, and right-click cross-links into Mission Runner, Diff Canvas, and `file:line`.
+- **Power Tools Extension Batch (4 Extensions)**:
+  - **Interactive Memory & Register Inspector (`zd.debug.mem_regs`)**: live DAP `memory read`/`register read` evaluation + offline dump paste, byte-diff & register-delta highlighting, little-endian scalar decoder (`u8/u16/u32/i32/u64/f32/f64`), and WAL-saved pinned watches.
+  - **Fault Timeline & Self-Heal Fixer (`zd.quality.fault_timeline`)**: ASan/UBSan/TSan/MSan/SEH/LLDB crash log classifier, signature deduplication, click-to-jump `file:line`, and one-click **`Launch Fix Mission`** straight into `zd.ai.missions`.
+  - **C++ Header Optimizer & PCH/Unity Studio (`zd.cpp.build_opt`)**: workspace include fan-in scanner under `SharedRead` lease, heavy public header warnings, Unity build group advisor (`>= 3` TUs/dir), clipboard snippet, and atomic WAL write to `cmake/zd_pch.cmake`.
+  - **Multi-Step Automation Pipelines (`zd.tasks.pipelines`)**: sequential task runner with 3 built-in presets, add/reorder/delete step builder, `stopOnError`, cooperative cancel, per-step exit code/duration/output tail, and WAL persistence.
+- **Six-Pack Extension Batch (3 Functional + 3 UI Extensions)**:
+  - **SQLite & Local Database Browser (`zd.db.sqlite_browser`)**: pure C++ 100-byte SQLite3 header parser, schema & SQL query execution via `sqlite3 -readonly -json`, tabular grid, and atomic WAL CSV export.
+  - **Local Network, Port & Socket Monitor (`zd.net.socket_monitor`)**: live TCP/UDP socket enumeration with PID-to-process resolution, dev-server port highlighting, listening/dev-port filters, and atomic WAL JSON snapshot export.
+  - **Git/JJ File History & Commit Diff (`zd.vcs.diff_history`)**: file/repo commit log browser, A/B commit selector, unified patch preview, direct open in inline **Diff Canvas**, and atomic WAL `.patch` export.
+  - **Shader Lab (`zd.ui.shader_preview`)**: GLSL/HLSL uniform, input/output, and entry-point extractor, syntax & optional `glslangValidator`/`dxc` validation, animated procedural uniform preview, and atomic WAL preset export.
+  - **C/C++ Struct Padding & Memory Layout Visualizer (`zd.ui.struct_layout`)**: natural & `#pragma pack(N)` offset calculator, interactive 64B cache-line byte grid with padding tooltips, and optimal field reordering snippet.
+  - **Trace & Flamegraph Viewer (`zd.ui.profiler_flame`)**: Chrome Trace JSON, Clang `-ftime-trace`, and CSV span parser with interactive `ImDrawList` flamegraph, hover self/total time tooltips, hotspot table, and atomic WAL CSV export.
+
+### Changed
+- Bumped all version strings cleanly to **`0.4.0`** (`CMakeLists.txt`, `src/core/version.hpp`, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
+- Total registered extensions grew from **43 → 55**, all verified live via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles).
+- Expanded CTest suite to **28/28** passing suites (added `zerodeaths_mission_runner_tests`, `zerodeaths_arch_map_tests`, `zerodeaths_power_tools_tests`, and `zerodeaths_six_pack_tests`).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

@@ -1,0 +1,14 @@
+{
+  "id": "zd.db.sqlite_browser",
+  "displayName": "SQLite & Local Database Browser",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["workspace.read", "db.inspect", "workspace.write"],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["db.sqlite", "db.query_runner"],
+  "ownsTargets": ["sqlite_browser_panel"],
+  "priority": 54
+}

@@ -1,0 +1,16 @@
+{
+  "id": "zd.vcs.diff_history",
+  "displayName": "Git/JJ File History & Commit Diff",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["vcs.read", "diff.review", "workspace.write"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.jj", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["vcs.file_history", "vcs.commit_compare"],
+  "ownsTargets": ["diff_history_panel"],
+  "priority": 61
+}

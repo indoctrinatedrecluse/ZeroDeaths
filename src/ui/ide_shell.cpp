@@ -198,6 +198,12 @@ IdeShell::IdeShell(Workbench& workbench,
     faultTimeline_.registerWithIde(extManager_, &pulse_);
     buildOptimizer_.registerWithIde(extManager_, &pulse_);
     pipelineRunner_.registerWithIde(extManager_, &pulse_);
+    sqliteBrowser_.registerWithIde(extManager_, &pulse_);
+    socketMonitor_.registerWithIde(extManager_, &pulse_);
+    diffHistory_.registerWithIde(extManager_, &pulse_);
+    shaderPreview_.registerWithIde(extManager_, &pulse_);
+    structLayoutAnalyzer_.registerWithIde(extManager_, &pulse_);
+    flameViewer_.registerWithIde(extManager_, &pulse_);
     mcp_.registerIntelligenceTools(
         [this]() {
             std::vector<zd::ai::McpDiagnosticItem> out;
@@ -2484,6 +2490,12 @@ void IdeShell::render() {
     renderFaultTimelineModal();
     renderBuildOptModal();
     renderPipelinesModal();
+    renderSqliteBrowserModal();
+    renderSocketMonitorModal();
+    renderDiffHistoryModal();
+    renderShaderPreviewModal();
+    renderStructLayoutModal();
+    renderProfilerFlameModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(shell_internal::clampModalSize(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -2759,6 +2771,28 @@ void IdeShell::renderTitleBar() {
             }
             if (ImGui::MenuItem("Automation Pipelines...")) {
                 showPipelinesModal_ = true;
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("SQLite & Local DB Browser...")) {
+                showSqliteModal_ = true;
+            }
+            if (ImGui::MenuItem("Network & Socket Monitor...")) {
+                showSocketModal_ = true;
+                if (socketEntries_.empty()) socketEntries_ = socketMonitor_.scanActiveSockets(opCoordinator_, &pulse_);
+            }
+            if (ImGui::MenuItem("File History & Commit Diff...")) {
+                showDiffHistoryModal_ = true;
+            }
+            if (ImGui::MenuItem("Shader Lab (GLSL/HLSL)...")) {
+                showShaderModal_ = true;
+                if (shaderAnalysis_.uniforms.empty()) shaderAnalysis_ = zd::extensions::ShaderPreview::analyzeSource(shaderSourceBuf_);
+            }
+            if (ImGui::MenuItem("Struct Padding Visualizer...")) {
+                showStructLayoutModal_ = true;
+                if (structReports_.empty()) structReports_ = zd::extensions::StructLayoutAnalyzer::analyzeCode(structCodeBuf_);
+            }
+            if (ImGui::MenuItem("Trace & Flamegraph Viewer...")) {
+                showFlameModal_ = true;
             }
             ImGui::EndPopup();
         }
