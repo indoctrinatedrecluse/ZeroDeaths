@@ -161,7 +161,11 @@ IdeShell::IdeShell(Workbench& workbench,
     clipboardRing_.registerWithIde(extManager_, &pulse_);
     healthAudit_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.registerWithIde(extManager_, &pulse_);
+    actionsStudio_.registerWithIde(extManager_, &pulse_);
     toolchainInv_.scan();
+    if (const auto* gh = toolchainInv_.findTool("gh"); gh && gh->found) {
+        cachedGhExe_ = gh->path.string();
+    }
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     dap_.setEventCallback([this](const std::string& eventName, const nlohmann::json& body) {
         std::string line = "[DAP] " + eventName;
@@ -367,6 +371,7 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     healthAudit_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.registerWithIde(extManager_, &pulse_);
     docsBrowser_.indexWorkspaceDocs(root, opCoordinator_, &pulse_);
+    actionsStudio_.registerWithIde(extManager_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(root / "plugins");
     {
         auto extraWasm = zd::extensions::WasmExtensionHost::discoverPlugins(root / ".zerodeaths" / "plugins");
@@ -378,6 +383,11 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
         discoveredLuaPlugins_.insert(discoveredLuaPlugins_.end(), extraLua.begin(), extraLua.end());
     }
     toolchainInv_.scan();
+    if (const auto* gh = toolchainInv_.findTool("gh"); gh && gh->found) {
+        cachedGhExe_ = gh->path.string();
+    } else {
+        cachedGhExe_.clear();
+    }
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     {
         zd::events::PulseEvent ev;
@@ -678,6 +688,82 @@ void IdeShell::pollBackgroundState() {
         discoveredTests_ = pendingTestDiscovery_->get();
         pendingTestDiscovery_.reset();
         pushToast("Discovered " + std::to_string(discoveredTests_.size()) + " test case(s)", ToastKind::Success);
+    }
+
+    if (pendingActionRuns_.has_value() &&
+        pendingActionRuns_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingActionRuns_->get();
+        pendingActionRuns_.reset();
+        actionRunsLoaded_ = true;
+        if (res.ok) {
+            actionRunsError_.clear();
+            // Preserve loaded jobs for runs that still exist with same status
+            std::unordered_map<std::int64_t, zd::extensions::WorkflowRun> prev;
+            for (auto& oldRun : actionRuns_) {
+                if (oldRun.jobsLoaded) prev[oldRun.databaseId] = std::move(oldRun);
+            }
+            actionRuns_ = std::move(res.runs);
+            for (auto& r : actionRuns_) {
+                auto it = prev.find(r.databaseId);
+                if (it != prev.end() && it->second.status == r.status && it->second.conclusion == r.conclusion) {
+                    r.jobs = std::move(it->second.jobs);
+                    r.jobsLoaded = true;
+                }
+            }
+            if (selectedActionRunId_ == 0 && !actionRuns_.empty()) {
+                selectedActionRunId_ = actionRuns_.front().databaseId;
+                startAsyncActionsJobs(selectedActionRunId_);
+            } else if (selectedActionRunId_ != 0) {
+                for (const auto& r : actionRuns_) {
+                    if (r.databaseId == selectedActionRunId_ && !r.jobsLoaded) {
+                        startAsyncActionsJobs(selectedActionRunId_);
+                        break;
+                    }
+                }
+            }
+        } else {
+            actionRunsError_ = res.error;
+        }
+    }
+
+    if (pendingActionJobs_.has_value() &&
+        pendingActionJobs_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingActionJobs_->get();
+        pendingActionJobs_.reset();
+        if (res.ok) {
+            for (auto& r : actionRuns_) {
+                if (r.databaseId == res.runId) {
+                    r.jobs = std::move(res.jobs);
+                    r.jobsLoaded = true;
+                    if (!res.status.empty()) r.status = res.status;
+                    if (!res.conclusion.empty()) r.conclusion = res.conclusion;
+                    if (!res.url.empty()) r.url = res.url;
+                    break;
+                }
+            }
+        } else {
+            pushToast("Failed to load run jobs: " + res.error, ToastKind::Warning);
+        }
+    }
+
+    if (pendingActionOp_.has_value() &&
+        pendingActionOp_->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        auto res = pendingActionOp_->get();
+        pendingActionOp_.reset();
+        pushToast(res.message, res.ok ? ToastKind::Success : ToastKind::Error);
+        if (res.action == "install_gh") {
+            toolchainInv_.scan();
+            if (const auto* gh = toolchainInv_.findTool("gh"); gh && gh->found) {
+                cachedGhExe_ = gh->path.string();
+                actionRunsError_.clear();
+                startAsyncActionsRefresh();
+            } else {
+                cachedGhExe_.clear();
+            }
+        } else if (res.ok) {
+            startAsyncActionsRefresh();
+            if (res.runId != 0) startAsyncActionsJobs(res.runId);
+        }
     }
     // Process thread-safe jump and status updates from DAP stopped/exited events
     PendingJump jump;
@@ -1780,6 +1866,7 @@ void IdeShell::render() {
     renderThemesModal();
     renderKeybindsModal();
     renderDocsBrowserModal();
+    renderGhInstallPromptModal();
     renderIncludesModal();
     renderEnvProfilesModal();
     renderLicenseModal();
@@ -1947,6 +2034,12 @@ void IdeShell::renderTitleBar() {
         }
         if (ImGui::BeginPopup("##m_vcs")) {
             if (ImGui::MenuItem("Workspace Studio (jj + Git)")) selectSidebar(SidebarView::Vcs);
+            if (ImGui::MenuItem("GitHub Actions Runs")) {
+                activeSidebar_ = SidebarView::Vcs;
+                sidebarOpen_ = true;
+                vcsActiveTab_ = 5;
+                if (!cachedGhExe_.empty() && !actionRunsLoaded_) startAsyncActionsRefresh();
+            }
             if (ImGui::MenuItem("Refresh Status & Log")) refreshVcs();
             if (vcs_.repoKind() == zd::vcs::RepoKind::GitOnly && vcs_.isJjAvailable()) {
                 if (ImGui::MenuItem("Init Colocated jj")) { vcs_.initColocatedJj(); refreshVcs(); }
@@ -2529,10 +2622,21 @@ void IdeShell::renderSidebarVcs() {
     const std::string changesLbl = "Changes (" + std::to_string(vcsStatus_.size()) + ")";
     const std::string branchesLbl = "Branches (" + std::to_string(vcsBranches_.size()) + ")";
     const std::string spacesLbl = "Spaces (" + std::to_string(workspaces_.size()) + ")";
-    const char* vcsTabs[5] = {changesLbl.c_str(), "Graph", branchesLbl.c_str(), spacesLbl.c_str(), "Undo"};
+    const std::string actionsLbl = actionRuns_.empty()
+        ? std::string("Actions")
+        : ("Actions (" + std::to_string(actionRuns_.size()) + ")");
+    const char* vcsTabs[6] = {
+        changesLbl.c_str(), "Graph", branchesLbl.c_str(),
+        spacesLbl.c_str(), "Undo", actionsLbl.c_str()
+    };
+    bool anyActionActive = false, anyActionFailed = false;
+    for (const auto& ar : actionRuns_) {
+        if (ar.isActive()) anyActionActive = true;
+        if (ar.isFailed()) anyActionFailed = true;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 5.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f);
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         if (i > 0) wrapBeforeButton(vcsTabs[i]);
         const bool active = (vcsActiveTab_ == i);
         if (active) {
@@ -2540,6 +2644,16 @@ void IdeShell::renderSidebarVcs() {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.28f, 0.34f, 0.95f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.66f, 0.16f, 0.22f, 1.00f));
             ImGui::PushStyleColor(ImGuiCol_Text, palette::ivoryVec());
+        } else if (i == 5 && anyActionActive) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.32f, 0.24f, 0.08f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.42f, 0.32f, 0.11f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.28f, 0.20f, 0.06f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::goldVec());
+        } else if (i == 5 && anyActionFailed) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.30f, 0.10f, 0.13f, 0.95f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.40f, 0.14f, 0.17f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.26f, 0.08f, 0.10f, 1.00f));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette::crimsonVec());
         } else {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.11f, 0.13f, 0.18f, 0.95f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.21f, 0.28f, 1.00f));
@@ -2549,6 +2663,9 @@ void IdeShell::renderSidebarVcs() {
         const std::string btnId = std::string(vcsTabs[i]) + "##vcs_tab_" + std::to_string(i);
         if (ImGui::Button(btnId.c_str())) {
             vcsActiveTab_ = i;
+            if (i == 5 && !actionRunsLoaded_ && !cachedGhExe_.empty() && !pendingActionRuns_.has_value()) {
+                startAsyncActionsRefresh();
+            }
         }
         ImGui::PopStyleColor(4);
     }
@@ -2751,6 +2868,264 @@ void IdeShell::renderSidebarVcs() {
             ImGui::TextDisabled("%s", op.opId.c_str());
             ImGui::SameLine();
             ImGui::TextWrapped("%s", op.description.c_str());
+        }
+    } else if (vcsActiveTab_ == 5) {
+        auto statusColor = [](const std::string& st, const std::string& conc) -> ImU32 {
+            if (conc == "success") return palette::kEmerald;
+            if (conc == "failure" || conc == "timed_out" || conc == "action_required" ||
+                conc == "startup_failure") return palette::kCrimsonHot;
+            if (st == "in_progress" || st == "queued" || st == "waiting" ||
+                st == "requested" || st == "pending") return palette::kGold;
+            return palette::kAsh;
+        };
+        auto statusBadgeText = [](const std::string& st, const std::string& conc) -> const char* {
+            if (!conc.empty()) return conc.c_str();
+            if (!st.empty()) return st.c_str();
+            return "unknown";
+        };
+
+        if (cachedGhExe_.empty()) {
+            const auto* ghTool = toolchainInv_.findTool("gh");
+            const bool canAutoInstall = (ghTool && !ghTool->installManager.empty());
+            ImGui::TextColored(palette::goldVec(), "GitHub CLI (gh) not detected");
+            ImGui::TextWrapped("Toolchain Inventory did not find GitHub CLI (gh). It is required to visualize workflow runs, view job steps, cancel runs, and rerun failed jobs.");
+            ImGui::Spacing();
+            if (pendingActionOp_.has_value()) {
+                ImGui::TextColored(palette::cyanVec(), "Installing GitHub CLI silently...");
+            } else if (canAutoInstall) {
+                if (ImGui::Button("Install GitHub CLI...")) {
+                    showGhInstallPrompt_ = true;
+                }
+            }
+            wrapBeforeButton("Rescan Toolchain");
+            if (ImGui::Button("Rescan Toolchain")) {
+                toolchainInv_.scan();
+                if (const auto* g = toolchainInv_.findTool("gh"); g && g->found) {
+                    cachedGhExe_ = g->path.string();
+                    startAsyncActionsRefresh();
+                } else {
+                    pushToast("GitHub CLI (gh) still not found", ToastKind::Warning);
+                }
+            }
+            wrapBeforeButton("Download Page");
+            if (ImGui::Button("Download Page")) {
+                openUrlInBrowser("https://cli.github.com/");
+            }
+        } else {
+            const bool busyRuns = pendingActionRuns_.has_value();
+            const bool busyOp = pendingActionOp_.has_value();
+            if (ImGui::SmallButton(busyRuns ? "Loading..." : "Refresh Runs") && !busyRuns) {
+                startAsyncActionsRefresh();
+            }
+            static const char* kActFilters[] = {"All", "Active", "Failed"};
+            for (int fi = 0; fi < 3; ++fi) {
+                wrapBeforeButton(kActFilters[fi]);
+                const bool active = (actionFilterIdx_ == fi);
+                if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.45f, 0.72f, 0.90f));
+                const std::string bid = std::string(kActFilters[fi]) + "##actf_" + std::to_string(fi);
+                if (ImGui::SmallButton(bid.c_str())) actionFilterIdx_ = fi;
+                if (active) ImGui::PopStyleColor();
+            }
+
+            if (!actionRunsError_.empty()) {
+                ImGui::Spacing();
+                ImGui::TextColored(palette::crimsonVec(), "Error: %s", actionRunsError_.c_str());
+                if (ImGui::SmallButton("Retry##act_retry")) startAsyncActionsRefresh();
+            }
+
+            ImGui::Separator();
+            if (busyOp) {
+                ImGui::TextColored(palette::goldVec(), "Executing workflow action...");
+            }
+
+            zd::extensions::WorkflowRun* selectedRun = nullptr;
+            const float listH = std::max(140.0f, ImGui::GetContentRegionAvail().y * 0.44f);
+            if (beginHiddenScroll("##zd_actions_runs", ImVec2(0, listH), true)) {
+                int shown = 0;
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                for (auto& run : actionRuns_) {
+                    if (actionFilterIdx_ == 1 && !run.isActive()) continue;
+                    if (actionFilterIdx_ == 2 && !run.isFailed()) continue;
+                    ++shown;
+                    const bool isSel = (run.databaseId == selectedActionRunId_);
+                    if (isSel) selectedRun = &run;
+
+                    const ImU32 dotCol = statusColor(run.status, run.conclusion);
+                    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+                    const float rowH = ImGui::GetTextLineHeight() * 2.15f + 8.0f;
+                    const float rowW = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+                    if (ImGui::InvisibleButton(("##ar_" + std::to_string(run.databaseId)).c_str(),
+                                               ImVec2(rowW, rowH))) {
+                        selectedActionRunId_ = run.databaseId;
+                        selectedRun = &run;
+                        if (!run.jobsLoaded && !pendingActionJobs_.has_value()) {
+                            startAsyncActionsJobs(run.databaseId);
+                        }
+                    }
+                    const bool hov = ImGui::IsItemHovered();
+                    if (isSel || hov) {
+                        dl->AddRectFilled(p0, ImVec2(p0.x + rowW, p0.y + rowH),
+                                          isSel ? IM_COL32(55, 68, 92, 145) : IM_COL32(36, 44, 60, 110),
+                                          4.0f);
+                    }
+                    if (isSel) {
+                        dl->AddRect(p0, ImVec2(p0.x + rowW, p0.y + rowH), dotCol, 4.0f, 0, 1.0f);
+                    }
+                    drawStatusDot(dl, ImVec2(p0.x + 11.0f, p0.y + rowH * 0.5f), 4.5f,
+                                  dotCol, run.isActive());
+
+                    const std::string title = run.workflowName + " #" + std::to_string(run.databaseId);
+                    dl->AddText(ImVec2(p0.x + 22.0f, p0.y + 4.0f), palette::kIvory, title.c_str());
+
+                    const std::string meta = (run.headBranch.empty() ? "" : (run.headBranch + " | ")) +
+                                             std::string(statusBadgeText(run.status, run.conclusion)) +
+                                             (run.headSha.size() >= 7 ? (" | " + run.headSha.substr(0, 7)) : "");
+                    dl->AddText(ImVec2(p0.x + 22.0f, p0.y + 4.0f + ImGui::GetTextLineHeight() + 2.0f),
+                                palette::kAsh, meta.c_str());
+                    if (hov && !run.displayTitle.empty()) {
+                        ImGui::SetTooltip("%s\nEvent: %s\nStatus: %s",
+                                          run.displayTitle.c_str(),
+                                          run.event.c_str(),
+                                          statusBadgeText(run.status, run.conclusion));
+                    }
+                    ImGui::Spacing();
+                }
+                if (shown == 0) {
+                    ImGui::TextDisabled(busyRuns ? "Fetching workflow runs..." : "No workflow runs match this filter.");
+                }
+            }
+            endHiddenScroll();
+
+            if (selectedRun) {
+                ImGui::Separator();
+                ImGui::TextColored(palette::ivoryVec(), "%s", selectedRun->workflowName.c_str());
+                ImGui::SameLine();
+                ImGui::TextDisabled("#%lld", static_cast<long long>(selectedRun->databaseId));
+                if (!selectedRun->displayTitle.empty()) {
+                    ImGui::TextWrapped("%s", selectedRun->displayTitle.c_str());
+                }
+
+                // Visual workflow controls
+                if (selectedRun->isActive()) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.68f, 0.16f, 0.22f, 0.92f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.84f, 0.24f, 0.30f, 1.0f));
+                    if (ImGui::SmallButton("Stop / Cancel") && !busyOp) {
+                        startAsyncActionsCancel(selectedRun->databaseId);
+                    }
+                    ImGui::PopStyleColor(2);
+                    wrapBeforeButton("Rerun Failed");
+                }
+                if (selectedRun->isFailed()) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.62f, 0.44f, 0.10f, 0.92f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.78f, 0.56f, 0.14f, 1.0f));
+                    if (ImGui::SmallButton("Rerun Failed") && !busyOp) {
+                        startAsyncActionsRerun(selectedRun->databaseId, true);
+                    }
+                    ImGui::PopStyleColor(2);
+                    wrapBeforeButton("Rerun All");
+                }
+                if (ImGui::SmallButton("Rerun All") && !busyOp) {
+                    startAsyncActionsRerun(selectedRun->databaseId, false);
+                }
+                wrapBeforeButton("Jobs");
+                if (ImGui::SmallButton(pendingActionJobs_.has_value() ? "Loading..." : "Jobs") &&
+                    !pendingActionJobs_.has_value()) {
+                    startAsyncActionsJobs(selectedRun->databaseId);
+                }
+                wrapBeforeButton("Logs");
+                if (ImGui::SmallButton("Logs")) {
+                    launchCommandInTerminal("gh run log #" + std::to_string(selectedRun->databaseId),
+                                            cachedGhExe_,
+                                            {"run", "view", std::to_string(selectedRun->databaseId), "--log"},
+                                            false);
+                }
+                if (!selectedRun->url.empty()) {
+                    wrapBeforeButton("Web");
+                    if (ImGui::SmallButton("Web")) openUrlInBrowser(selectedRun->url);
+                }
+
+                ImGui::Spacing();
+                if (beginHiddenScroll("##zd_actions_jobs", ImVec2(0, 0), false,
+                                      ImGuiWindowFlags_HorizontalScrollbar)) {
+                    if (!selectedRun->jobsLoaded) {
+                        ImGui::TextDisabled(pendingActionJobs_.has_value()
+                                                ? "Loading jobs and steps..."
+                                                : "Select 'Jobs' to inspect steps.");
+                    } else if (selectedRun->jobs.empty()) {
+                        ImGui::TextDisabled("No jobs reported for this run.");
+                    }
+                    ImDrawList* jdl = ImGui::GetWindowDrawList();
+                    for (const auto& job : selectedRun->jobs) {
+                        const ImU32 jCol = statusColor(job.status, job.conclusion);
+                        int doneSteps = 0, failedSteps = 0;
+                        for (const auto& s : job.steps) {
+                            if (s.status == "completed") ++doneSteps;
+                            if (s.conclusion == "failure" || s.conclusion == "timed_out") ++failedSteps;
+                        }
+                        const int totalSteps = static_cast<int>(job.steps.size());
+                        const float frac = totalSteps > 0
+                            ? static_cast<float>(doneSteps) / static_cast<float>(totalSteps)
+                            : (job.status == "completed" ? 1.0f : 0.0f);
+                        const std::string jDur = zd::extensions::ActionsStudio::formatDuration(
+                            job.startedAt, job.completedAt);
+
+                        ImGui::PushID(static_cast<int>(job.databaseId & 0x7FFFFFFF));
+                        const bool autoOpen = (job.conclusion == "failure" ||
+                                               job.status == "in_progress" ||
+                                               selectedRun->jobs.size() == 1);
+                        const std::string jHdr = job.name +
+                            (jDur.empty() ? "" : ("  (" + jDur + ")")) +
+                            "  [" + statusBadgeText(job.status, job.conclusion) + "]";
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(jCol));
+                        const bool open = ImGui::TreeNodeEx(
+                            jHdr.c_str(),
+                            autoOpen ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None);
+                        ImGui::PopStyleColor();
+
+                        // Compact step progress bar
+                        const ImVec2 bp = ImGui::GetCursorScreenPos();
+                        const float barW = std::max(80.0f, ImGui::GetContentRegionAvail().x - 8.0f);
+                        jdl->AddRectFilled(bp, ImVec2(bp.x + barW, bp.y + 4.0f),
+                                           IM_COL32(30, 36, 48, 255), 2.0f);
+                        const ImU32 fillCol = (failedSteps > 0) ? palette::kCrimsonHot : jCol;
+                        jdl->AddRectFilled(bp, ImVec2(bp.x + barW * frac, bp.y + 4.0f), fillCol, 2.0f);
+                        ImGui::Dummy(ImVec2(barW, 6.0f));
+
+                        if (open) {
+                            if (ImGui::SmallButton("Job Logs")) {
+                                launchCommandInTerminal(
+                                    "gh job " + job.name, cachedGhExe_,
+                                    {"run", "view", std::to_string(selectedRun->databaseId),
+                                     "--job", std::to_string(job.databaseId), "--log"},
+                                    false);
+                            }
+                            if (!job.url.empty()) {
+                                wrapBeforeButton("Open Job");
+                                if (ImGui::SmallButton("Open Job")) openUrlInBrowser(job.url);
+                            }
+                            for (const auto& step : job.steps) {
+                                const ImU32 sCol = statusColor(step.status, step.conclusion);
+                                const std::string sDur = zd::extensions::ActionsStudio::formatDuration(
+                                    step.startedAt, step.completedAt);
+                                const ImVec2 sp = ImGui::GetCursorScreenPos();
+                                drawStatusDot(jdl, ImVec2(sp.x + 6.0f, sp.y + ImGui::GetTextLineHeight() * 0.5f),
+                                              3.2f, sCol, step.status == "in_progress");
+                                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16.0f);
+                                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(sCol),
+                                                   "%d. %s", step.number, step.name.c_str());
+                                if (!sDur.empty()) {
+                                    ImGui::SameLine();
+                                    ImGui::TextDisabled("(%s)", sDur.c_str());
+                                }
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                        ImGui::Spacing();
+                    }
+                }
+                endHiddenScroll();
+            }
         }
     }
 }
@@ -4510,7 +4885,7 @@ void IdeShell::renderSplitters() {
                             showCrashDumpModal_ || showDocGenModal_ || showTelemetryModal_ ||
                             showBloatModal_ || showFormatStudioModal_ || showCMakeGraphModal_ ||
                             showClipboardRingModal_ || showHealthAuditModal_ || showCppPreviewModal_ ||
-                            showDocsBrowserModal_;
+                            showDocsBrowserModal_ || showGhInstallPrompt_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);
@@ -4995,6 +5370,14 @@ void IdeShell::renderSidebarExtensions() {
             } else if (m.id == zd::extensions::DocsBrowser::kExtensionId && en) {
                 wrapBeforeButton("Open##ext_open_db");
                 if (ImGui::SmallButton("Open##ext_open_db")) showDocsBrowserModal_ = true;
+            } else if (m.id == zd::extensions::ActionsStudio::kExtensionId && en) {
+                wrapBeforeButton("Open##ext_open_ac");
+                if (ImGui::SmallButton("Open##ext_open_ac")) {
+                    activeSidebar_ = SidebarView::Vcs;
+                    sidebarOpen_ = true;
+                    vcsActiveTab_ = 5;
+                    if (!cachedGhExe_.empty() && !actionRunsLoaded_) startAsyncActionsRefresh();
+                }
             }
         }
         }
@@ -5532,6 +5915,19 @@ void IdeShell::renderCommandPaletteModal() {
     }
     add("Keybinds", "Open Keybind & Shortcut Remapper", "Ctrl+Shift+K", [&]() { showKeybindsModal_ = true; });
     add("Docs", "Open Searchable Documentation Browser", "F1", [&]() { showDocsBrowserModal_ = true; });
+    add("VCS", "Open GitHub Actions Workflow Runs", "", [&]() {
+        activeSidebar_ = SidebarView::Vcs;
+        sidebarOpen_ = true;
+        vcsActiveTab_ = 5;
+        if (!cachedGhExe_.empty() && !actionRunsLoaded_) startAsyncActionsRefresh();
+    });
+    add("VCS", "Refresh GitHub Actions Workflow Runs", "", [&]() {
+        activeSidebar_ = SidebarView::Vcs;
+        sidebarOpen_ = true;
+        vcsActiveTab_ = 5;
+        if (cachedGhExe_.empty()) showGhInstallPrompt_ = true;
+        else startAsyncActionsRefresh();
+    });
     add("Includes", "Open Header / Include Guard Manager", "", [&]() {
         showIncludesModal_ = true;
         if (includeReport_.headersScanned == 0 && !pendingIncludeScan_.has_value()) startAsyncIncludeScan();
@@ -6466,6 +6862,105 @@ void IdeShell::renderDocsBrowserModal() {
         endHiddenScroll();
 
         ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void IdeShell::openUrlInBrowser(const std::string& url) {
+    if (url.empty()) return;
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    (void)url;
+#endif
+}
+
+void IdeShell::startAsyncActionsRefresh() {
+    if (pendingActionRuns_.has_value() || cachedGhExe_.empty() || workspaceRoot_.empty()) return;
+    const auto root = workspaceRoot_;
+    const std::string gh = cachedGhExe_;
+    pendingActionRuns_ = std::async(std::launch::async, [this, root, gh]() {
+        return actionsStudio_.fetchRuns(root, gh, opCoordinator_, &pulse_, 25);
+    });
+}
+
+void IdeShell::startAsyncActionsJobs(std::int64_t runId) {
+    if (pendingActionJobs_.has_value() || cachedGhExe_.empty() || workspaceRoot_.empty() || runId <= 0) return;
+    const auto root = workspaceRoot_;
+    const std::string gh = cachedGhExe_;
+    pendingActionJobs_ = std::async(std::launch::async, [this, root, gh, runId]() {
+        return actionsStudio_.fetchRunJobs(root, gh, runId, opCoordinator_, &pulse_);
+    });
+}
+
+void IdeShell::startAsyncActionsCancel(std::int64_t runId) {
+    if (pendingActionOp_.has_value() || cachedGhExe_.empty() || workspaceRoot_.empty() || runId <= 0) return;
+    const auto root = workspaceRoot_;
+    const std::string gh = cachedGhExe_;
+    pendingActionOp_ = std::async(std::launch::async, [this, root, gh, runId]() {
+        return actionsStudio_.cancelRun(root, gh, runId, opCoordinator_, &pulse_);
+    });
+}
+
+void IdeShell::startAsyncActionsRerun(std::int64_t runId, bool failedOnly) {
+    if (pendingActionOp_.has_value() || cachedGhExe_.empty() || workspaceRoot_.empty() || runId <= 0) return;
+    const auto root = workspaceRoot_;
+    const std::string gh = cachedGhExe_;
+    pendingActionOp_ = std::async(std::launch::async, [this, root, gh, runId, failedOnly]() {
+        return actionsStudio_.rerunRun(root, gh, runId, failedOnly, opCoordinator_, &pulse_);
+    });
+}
+
+void IdeShell::startAsyncGhInstall() {
+    if (pendingActionOp_.has_value()) return;
+    const zd::toolchains::ToolchainInventory invCopy = toolchainInv_;
+    pendingActionOp_ = std::async(std::launch::async, [this, invCopy]() {
+        return actionsStudio_.installGhSilent(invCopy, opCoordinator_, &pulse_);
+    });
+    pushToast("Installing GitHub CLI (gh) silently in background...", ToastKind::Info);
+}
+
+void IdeShell::renderGhInstallPromptModal() {
+    if (!showGhInstallPrompt_) return;
+    drawModalBackdrop(0.55f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 winSz(std::min(480.0f, vp->Size.x - 48.0f), 215.0f);
+    ImGui::SetNextWindowSize(winSz, ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + (vp->Size.x - winSz.x) * 0.5f,
+                                   vp->Pos.y + (vp->Size.y - winSz.y) * 0.5f),
+                            ImGuiCond_Appearing);
+    if (!ImGui::Begin("Install GitHub CLI (gh)", &showGhInstallPrompt_,
+                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
+        ImGui::End();
+        return;
+    }
+    const auto* ghTool = toolchainInv_.findTool("gh");
+    const std::string mgr = (ghTool && !ghTool->installManager.empty()) ? ghTool->installManager : "system package manager";
+    ImGui::TextColored(palette::ivoryVec(), "GitHub CLI is required for Actions visualization.");
+    ImGui::Spacing();
+    ImGui::TextWrapped("Zero Deaths' compiler/SDK detection engine found '%s'. Install GitHub CLI (GitHub.cli) silently in the background now?",
+                       mgr.c_str());
+    if (ghTool && !ghTool->installArgs.empty()) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s %s", mgr.c_str(), ghTool->installArgs.c_str());
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.52f, 0.30f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.22f, 0.64f, 0.38f, 1.0f));
+    if (ImGui::Button("Install Silently")) {
+        showGhInstallPrompt_ = false;
+        startAsyncGhInstall();
+    }
+    ImGui::PopStyleColor(2);
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel")) {
+        showGhInstallPrompt_ = false;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Open cli.github.com")) {
+        openUrlInBrowser("https://cli.github.com/");
     }
     ImGui::End();
 }

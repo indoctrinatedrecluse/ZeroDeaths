@@ -32,6 +32,14 @@ struct PackageManagerStatus {
     std::filesystem::path path;
 };
 
+struct ExternalToolStatus {
+    std::string name;           // e.g. "gh", "winget"
+    bool found = false;
+    std::filesystem::path path;
+    std::string installManager; // e.g. "winget", "brew", "apt"
+    std::string installArgs;    // silent non-interactive install args
+};
+
 /// Capability-based compiler, SDK, and C++ package-manager inventory for Foundry.
 class ToolchainInventory {
   public:
@@ -39,6 +47,10 @@ class ToolchainInventory {
 
     const std::vector<ToolchainRecord>& toolchains() const { return toolchains_; }
     const std::vector<PackageManagerStatus>& packageManagers() const { return pkgManagers_; }
+    const std::vector<ExternalToolStatus>& externalTools() const { return externalTools_; }
+    const ExternalToolStatus* findTool(const std::string& name) const;
+    static std::vector<std::string> silentInstallArgs(const std::string& toolName,
+                                                      const std::string& managerName);
 
     /// Evaluates simple version constraints like ">= 19.40", ">= 18", "= 10.0.26100".
     static bool satisfiesVersionConstraint(const std::string& actualVersion,
@@ -50,6 +62,7 @@ class ToolchainInventory {
   private:
     std::vector<ToolchainRecord> toolchains_;
     std::vector<PackageManagerStatus> pkgManagers_;
+    std::vector<ExternalToolStatus> externalTools_;
 };
 
 } // namespace zd::toolchains

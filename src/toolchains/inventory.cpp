@@ -137,6 +137,7 @@ bool ToolchainInventory::satisfiesVersionConstraint(const std::string& actualVer
 void ToolchainInventory::scan() {
     toolchains_.clear();
     pkgManagers_.clear();
+    externalTools_.clear();
 
     const std::string winSdk = detectNewestWindowsSdk();
 
@@ -257,6 +258,69 @@ void ToolchainInventory::scan() {
         conan.path = *p;
     }
     pkgManagers_.push_back(std::move(conan));
+
+    // 5. Auxiliary developer CLI tools & system package installer (used by extensions like zd.vcs.actions)
+    std::string sysMgr;
+    std::filesystem::path sysMgrPath;
+#ifdef _WIN32
+    if (auto p = zd::lsp::findExecutable("winget")) {
+        sysMgr = "winget";
+        sysMgrPath = *p;
+    }
+    externalTools_.push_back({"winget", !sysMgr.empty(), sysMgrPath, "", ""});
+
+    ExternalToolStatus gh;
+    gh.name = "gh";
+    gh.installManager = sysMgr;
+    gh.installArgs = "install --id GitHub.cli -e --silent --accept-package-agreements --accept-source-agreements";
+    if (auto p = zd::lsp::findExecutable("gh", {
+            "C:\\Program Files\\GitHub CLI",
+            "C:\\Program Files (x86)\\GitHub CLI",
+        })) {
+        gh.found = true;
+        gh.path = *p;
+    }
+    externalTools_.push_back(std::move(gh));
+#else
+    if (auto p = zd::lsp::findExecutable("brew")) {
+        sysMgr = "brew";
+        sysMgrPath = *p;
+    } else if (auto p = zd::lsp::findExecutable("apt-get")) {
+        sysMgr = "apt-get";
+        sysMgrPath = *p;
+    }
+    externalTools_.push_back({sysMgr.empty() ? "brew" : sysMgr, !sysMgr.empty(), sysMgrPath, "", ""});
+
+    ExternalToolStatus gh;
+    gh.name = "gh";
+    gh.installManager = sysMgr;
+    gh.installArgs = (sysMgr == "brew") ? "install gh" : "install -y gh";
+    if (auto p = zd::lsp::findExecutable("gh")) {
+        gh.found = true;
+        gh.path = *p;
+    }
+    externalTools_.push_back(std::move(gh));
+#endif
+}
+
+const ExternalToolStatus* ToolchainInventory::findTool(const std::string& name) const {
+    for (const auto& t : externalTools_) {
+        if (t.name == name) return &t;
+    }
+    return nullptr;
+}
+
+std::vector<std::string> ToolchainInventory::silentInstallArgs(const std::string& toolName,
+                                                               const std::string& managerName) {
+    if (toolName == "gh") {
+        if (managerName == "winget") {
+            return {"install", "--id", "GitHub.cli", "-e", "--silent",
+                    "--accept-package-agreements", "--accept-source-agreements"};
+        }
+        if (managerName == "brew") return {"install", "gh"};
+        if (managerName == "apt-get") return {"install", "-y", "gh"};
+    }
+    return {};
 }
 
 std::string ToolchainInventory::toJson() const {

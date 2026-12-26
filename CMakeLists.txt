@@ -151,6 +151,7 @@ add_library(zerodeaths_core STATIC
   src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
+  src/extensions/actions_studio.cpp
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
   src/extensions/breadcrumbs.cpp

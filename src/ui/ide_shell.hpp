@@ -14,6 +14,7 @@
 #include "events/event_hub.hpp"
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
+#include "extensions/actions_studio.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
@@ -243,6 +244,13 @@ class IdeShell {
     void renderSidebarExplorer();
     void renderSidebarBuild();
     void renderSidebarVcs();
+    void startAsyncActionsRefresh();
+    void startAsyncActionsJobs(std::int64_t runId);
+    void startAsyncActionsCancel(std::int64_t runId);
+    void startAsyncActionsRerun(std::int64_t runId, bool failedOnly);
+    void startAsyncGhInstall();
+    void renderGhInstallPromptModal();
+    void openUrlInBrowser(const std::string& url);
     void renderSidebarIntel();
     void renderSidebarDebug();
     void renderSidebarAi();
@@ -357,6 +365,7 @@ class IdeShell {
     zd::extensions::CompilerExplorerBridge compilerExplorer_;
     zd::extensions::CrashDumpAnalyzer crashDumpAnalyzer_;
     zd::extensions::DocGenerator docGenerator_;
+    zd::extensions::ActionsStudio actionsStudio_;
     zd::extensions::DocsBrowser docsBrowser_;
     zd::extensions::TelemetryStrip telemetryStrip_;
     zd::extensions::BinarySizeAnalyzer binarySizeAnalyzer_;
@@ -401,7 +410,17 @@ class IdeShell {
     std::string selectedDocId_;
     char keybindFilterBuf_[128]{};
     int keybindCatIdx_ = 0;
-    int vcsActiveTab_ = 0; // 0=Changes, 1=Graph, 2=Branches, 3=Spaces, 4=Undo
+    int vcsActiveTab_ = 0; // 0=Changes, 1=Graph, 2=Branches, 3=Spaces, 4=Undo, 5=Actions
+    bool showGhInstallPrompt_ = false;
+    std::string cachedGhExe_;
+    std::vector<zd::extensions::WorkflowRun> actionRuns_;
+    std::string actionRunsError_;
+    bool actionRunsLoaded_ = false;
+    std::int64_t selectedActionRunId_ = 0;
+    int actionFilterIdx_ = 0; // 0=All, 1=Active, 2=Failed
+    std::optional<std::future<zd::extensions::ActionsFetchResult>> pendingActionRuns_;
+    std::optional<std::future<zd::extensions::ActionsJobsResult>> pendingActionJobs_;
+    std::optional<std::future<zd::extensions::ActionsOpResult>> pendingActionOp_;
     char bloatInputBuf_[4096]{};
     zd::extensions::BloatReport bloatReport_;
     zd::extensions::ClangFormatConfig formatConfig_;

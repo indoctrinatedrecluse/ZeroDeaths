@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "events/event_hub.hpp"
+#include "extensions/actions_studio.hpp"
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/clipboard_ring.hpp"
 #include "extensions/cmake_graph.hpp"
@@ -111,9 +112,35 @@ int main() {
     auto hBad = ProjectHealthAudit::evaluate(badIn, &pulse);
     check(hBad.score < 60 && hBad.grade == 'F', "broken project drops below Grade D");
 
+    // 6. GitHub Actions Studio (`zd.vcs.actions`) + ToolchainInventory gh detection
+    ActionsStudio actions;
+    actions.registerWithIde(foundry, &pulse);
+    check(hasEnabledManifest(foundry, ActionsStudio::kExtensionId), "actions studio manifest registered");
+
+    const std::string runsJson =
+        R"([{"databaseId":42,"workflowName":"CI","displayTitle":"fix build","status":"completed","conclusion":"failure","headBranch":"master","headSha":"abcdef1234","event":"push","createdAt":"2026-12-26T04:14:18Z","updatedAt":"2026-12-26T04:27:22Z","url":"https://github.com/a/b/actions/runs/42"}])";
+    std::vector<WorkflowRun> runs;
+    check(ActionsStudio::parseRunsJson(runsJson, runs, &err) && runs.size() == 1, "parses gh run list JSON");
+    check(runs[0].databaseId == 42 && runs[0].isFailed() && !runs[0].isActive(), "detects failed run state");
+
+    const std::string jobsJson =
+        R"({"status":"completed","conclusion":"failure","url":"https://github.com/a/b/actions/runs/42","jobs":[{"databaseId":99,"name":"build","status":"completed","conclusion":"failure","startedAt":"2026-12-26T04:14:20Z","completedAt":"2026-12-26T04:27:21Z","url":"https://github.com/a/b/job/99","steps":[{"number":1,"name":"Checkout","status":"completed","conclusion":"success","startedAt":"2026-12-26T04:14:21Z","completedAt":"2026-12-26T04:14:25Z"},{"number":2,"name":"Test","status":"completed","conclusion":"failure","startedAt":"2026-12-26T04:27:00Z","completedAt":"2026-12-26T04:27:20Z"}]}]})";
+    std::vector<WorkflowJob> jobs;
+    std::string jStatus, jConc, jUrl;
+    check(ActionsStudio::parseRunJobsJson(jobsJson, jobs, &jStatus, &jConc, &jUrl, &err) &&
+              jobs.size() == 1 && jobs[0].steps.size() == 2 && jobs[0].steps[1].conclusion == "failure",
+          "parses gh run view jobs & steps JSON");
+    check(ActionsStudio::formatDuration("2026-12-26T04:14:20Z", "2026-12-26T04:27:21Z") == "13m 1s",
+          "formats ISO-8601 job duration");
+
+    auto winArgs = zd::toolchains::ToolchainInventory::silentInstallArgs("gh", "winget");
+    check(!winArgs.empty() && winArgs[0] == "install", "silent winget install args generated for gh");
+    inv.scan();
+    check(inv.findTool("gh") != nullptr, "ToolchainInventory reports gh tool entry");
+
     // Full Resolve graph check
     auto plan = foundry.analyzeConflicts(inv);
-    check(plan.valid, "Resolve produces conflict-free plan with all Batch 5 extensions");
+    check(plan.valid, "Resolve produces conflict-free plan with all Batch 5 + Actions extensions");
     check(pulse.totalCount() >= 8, "Pulse received events from Batch 5 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);
