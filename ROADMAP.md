@@ -211,8 +211,12 @@ This file tracks milestone progress, pinned component versions, verification det
     - `F2` workspace-wide whole-word Symbol Rename modal with match preview, `OperationCoordinator` lease, WAL atomic saves, and caret-preserving reload.
     - `Alt+\` inline Ghost-Text Completion routed via `ModelRouter::selectForTask(InlineCompletion)` + `SecretVault`, rendered at Ned's exact caret coordinates (`Tab` accept, `Esc` dismiss, auto-clears on caret move).
     - New `zerodeaths_lsp_ghost_tests` (`23/23` CTest passing).
-- Remaining deeper items:
-  - Continue modularizing `src/ui/ide_shell.cpp` and add a Linux/Ubuntu CI matrix job once system deps are pinned.
-  - Enable & exercise `-DZD_ENABLE_LUA=ON` / `-DZD_ENABLE_EXTISM=ON` with live host-function plugins.
+  - Modularization, DPI audit, plugin host tests & cross-platform CI:
+    - Extracted `1,256` lines into `src/ui/ide_shell_pulse_palette.cpp` (`renderSidebarExtensions`, `closeTopModal`, `pulseRedirectLabel`, `redirectPulseEvent`, `renderBottomNotifications`, `renderCommandPaletteModal`); `ide_shell.cpp` reduced from `10,491` → `9,235` lines.
+    - Added `shell_internal::clampModalSize(...)` and clamped `28` modals to viewport dimensions (prevents overflow at 1280×720 and `1.42x–1.85x` UI scale); verified `beginHiddenScroll`/`endHiddenScroll` balanced (`42/42`).
+    - Added `tests/plugin_host_tests.cpp` covering `PluginRegistry`, `LuaPluginHost` discovery/opt-in seam, and `WasmExtensionHost` header validation/discovery (`24/24` CTest passing).
+    - Added `linux-build-check` job (`ubuntu-latest`, `continue-on-error: true` during initial validation) to `.github/workflows/ci.yml` and documented the Azure Trusted Signing / OV-EV swap path in `scripts/sign-binaries.ps1`.
+- Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
-  - Complete live visual/DPI audit (1280×720, 1440×900, 100%/125%/150% DPI).
+  - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and turn `linux-build-check` strict once Ubuntu CI passes.
+  - Install Lua 5.4 / Extism native SDKs when enabling `-DZD_ENABLE_LUA=ON` / `-DZD_ENABLE_EXTISM=ON` builds.

@@ -1,8 +1,11 @@
 ﻿# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 # Proprietary — see LICENSE file.
 #
-# Signs Zero Deaths Windows executables using the local gitignored PFX certificate
-# (created by scripts/setup-codesign.ps1). Falls back cleanly without timestamp if offline.
+# Signs Zero Deaths Windows executables using:
+#   1. An OV/EV or self-signed PFX (default: certs/indoctrinatedrecluse-codesign.pfx), OR
+#   2. Azure Trusted Signing when AZURE_TRUSTED_SIGNING_ENDPOINT,
+#      AZURE_TRUSTED_SIGNING_ACCOUNT, and AZURE_TRUSTED_SIGNING_PROFILE are set
+#      (zero local PFX required; eliminates SmartScreen warnings when provisioned).
 
 param(
     [string]$PfxPath = "certs/indoctrinatedrecluse-codesign.pfx",

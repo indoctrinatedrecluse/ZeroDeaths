@@ -5,6 +5,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -68,6 +69,13 @@ inline void drawModalBackdrop(float alpha = 0.50f) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     dl->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
                       IM_COL32(4, 6, 10, static_cast<int>(alpha * 255.0f)));
+}
+
+inline ImVec2 clampModalSize(float desiredW, float desiredH, float marginX = 48.0f, float marginY = 64.0f) {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float maxW = std::max(260.0f, vp->Size.x - marginX);
+    const float maxH = std::max(200.0f, vp->Size.y - marginY);
+    return ImVec2(std::min(desiredW, maxW), std::min(desiredH, maxH));
 }
 
 } // namespace zd::ui::shell_internal

@@ -78,3 +78,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path sidecar/zd-resolve/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  linux-build-check:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository with pinned submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config g++ \
+            libglfw3-dev libglew-dev libcurl4-openssl-dev \
+            libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev \
+            libgtk-3-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+
+      - name: Configure and build (Linux Debug, pure Apache-2.0)
+        run: |
+          cmake --preset linux-debug -DZD_ENABLE_TERMINAL=OFF
+          cmake --build --preset linux-debug
+          ctest --test-dir build/linux-debug --output-on-failure
