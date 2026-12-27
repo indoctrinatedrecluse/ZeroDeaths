@@ -10,7 +10,8 @@
 param(
     [string]$DistDir = "dist",
     [switch]$SkipSmokeLaunch,
-    [switch]$RequireSignature
+    [switch]$RequireSignature,
+    [string]$ExpectedSignerThumbprint = $env:EXPECTED_SIGNER_THUMBPRINT
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,13 +42,33 @@ Get-ChildItem $absDist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | F
 
 Write-Output "[verify-dist] Checking Authenticode signature ..."
 $setupSig = Get-AuthenticodeSignature $setupExe
+$expectedTp = if ($ExpectedSignerThumbprint) { $ExpectedSignerThumbprint -replace '\s', '' } else { '' }
+$expectedTp = $expectedTp.ToUpperInvariant()
+$actualTp = if ($setupSig.SignerCertificate) { $setupSig.SignerCertificate.Thumbprint.ToUpperInvariant() } else { '' }
 if ($setupSig.Status -eq 'NotSigned') {
     if ($RequireSignature) { throw "Setup EXE is not Authenticode-signed but -RequireSignature was set." }
     Write-Output "  WARN: Setup EXE is not signed (local unsigned build)."
-} elseif ($setupSig.Status -ne 'Valid') {
-    throw "Setup EXE Authenticode signature invalid: $($setupSig.Status) ($($setupSig.StatusMessage))"
-} else {
+} elseif ($setupSig.Status -eq 'Valid') {
+    if ($expectedTp -and $actualTp -ne $expectedTp) {
+        throw "Setup EXE signer thumbprint mismatch: expected $expectedTp, got $actualTp"
+    }
     Write-Output "  OK: signed by $($setupSig.SignerCertificate.Subject)"
+} elseif ($setupSig.Status -eq 'UnknownError' -and $actualTp) {
+    # Self-signed development certificate: the signature digest is intact, but the chain terminates in an untrusted root.
+    if (-not $expectedTp) {
+        throw "Setup EXE signer chain is untrusted and no -ExpectedSignerThumbprint was provided."
+    }
+    if ($actualTp -ne $expectedTp) {
+        throw "Setup EXE signer thumbprint mismatch: expected $expectedTp, got $actualTp"
+    }
+    $cert = $setupSig.SignerCertificate
+    $now = Get-Date
+    if ($cert.NotBefore -gt $now -or $cert.NotAfter -lt $now) {
+        throw "Setup EXE signer certificate is outside its validity period."
+    }
+    Write-Output "  OK: self-signed signature verified by pinned signer thumbprint ($actualTp) by $($cert.Subject)"
+} else {
+    throw "Setup EXE Authenticode signature invalid: $($setupSig.Status) ($($setupSig.StatusMessage))"
 }
 
 Write-Output "[verify-dist] Probing ZDSETUP1 footer (Authenticode-aware) ..."

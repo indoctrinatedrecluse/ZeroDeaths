@@ -123,6 +123,9 @@ jobs:
             $cleanB64 = ($env:SIGN_PFX_B64 -replace '[^A-Za-z0-9+/=]', '')
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($cleanB64))
             $cleanPass = $env:SIGN_PFX_PASS.Trim()
+            $signerCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($pfxPath, $cleanPass)
+            "EXPECTED_SIGNER_THUMBPRINT=$($signerCert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            $signerCert.Dispose()
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
                         Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
             if (-not $signtool) { throw "signtool.exe not found" }

@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
 - Fixed C/C++ struct layout analyzer field offset accumulation so `totalSize`, padding totals, and optimal reorder savings are accurate.
 - Implemented POSIX process capture and terminal session backend, fixed mission-runner absolute path validation, and made CI tests environment-aware for Ubuntu CI.
 - Fixed the release publishing job to checkout the repository so `CHANGELOG.md` is available for the GitHub Release body.
+- Fixed release artifact verification to accept the project's self-signed code-signing certificate only when its signature is intact, valid, and matches the pinned thumbprint derived from the workflow PFX.
 
 ### Changed
 - Unified all product-owned source, script, plugin, sidecar, and documentation license headers/banners to **Proprietary — All Rights Reserved** (`Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)`); third-party open-source/copyleft acknowledgements remain under their own licenses.
