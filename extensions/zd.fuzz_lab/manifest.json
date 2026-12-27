@@ -1,0 +1,16 @@
+{
+  "id": "zd.cpp.fuzz_lab",
+  "displayName": "LibFuzzer/AFL Harness & Corpus Manager",
+  "version": "1.0.0",
+  "kind": "tool",
+  "capabilities": ["workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.test.adapters", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.fuzz_lab", "cpp.fuzz_harness"],
+  "ownsTargets": ["fuzz_lab_panel"],
+  "priority": 58
+}

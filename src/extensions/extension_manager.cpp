@@ -379,6 +379,54 @@ void ExtensionManager::registerBuiltinManifests() {
         {"ui.canvas", "perf.trace", "workspace.read", "workspace.write"},
         {}, {}, {}, {}, {"ui.flamegraph", "perf.trace_viewer"}, {"profiler_flame_panel"}, {}, 60, LifecycleState::Enabled
     });
+    upsertManifest({
+        "zd.cpp.static_analysis", "Clang-Tidy / cppcheck / Clang Static Analyzer Studio", "1.0.0", ExtensionKind::Analyzer,
+        {"cpp.analyze", "workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.build.cmake", "", true, true}, {"zd.lsp.clangd", "", true, true}},
+        {}, {}, {}, {"cpp.static_analysis", "cpp.fix_preview"}, {"static_analysis_panel"}, {}, 63, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.test.coverage", "Coverage Runner & Diff Coverage", "1.0.0", ExtensionKind::Analyzer,
+        {"test.coverage", "workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.test.adapters", "", true, true}, {"zd.build.cmake", "", true, true}},
+        {}, {}, {}, {"test.coverage", "test.diff_coverage"}, {"coverage_panel"}, {}, 61, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.cpp.abi_guard", "ABI & Public API Compatibility Checker", "1.0.0", ExtensionKind::Analyzer,
+        {"cpp.analyze", "workspace.read", "workspace.write", "diagnostics.publish", "ui.canvas"},
+        {{"zd.ui.struct_layout", "", true, true}, {"zd.debug.symbols", "", true, true}},
+        {}, {}, {}, {"cpp.abi_guard", "cpp.abi_baseline"}, {"abi_guard_panel"}, {}, 62, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.cpp.preprocessor", "Preprocessor & Macro Expansion Explorer", "1.0.0", ExtensionKind::Analyzer,
+        {"cpp.analyze", "workspace.read", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.lsp.clangd", "", true, true}, {"zd.build.cmake", "", true, true}},
+        {}, {}, {}, {"cpp.preprocessor", "cpp.macro_expansion"}, {"preprocessor_panel"}, {}, 59, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.cpp.fuzz_lab", "LibFuzzer/AFL Harness & Corpus Manager", "1.0.0", ExtensionKind::ToolIntegration,
+        {"workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.test.adapters", "", true, true}},
+        {}, {}, {}, {"cpp.fuzz_lab", "cpp.fuzz_harness"}, {"fuzz_lab_panel"}, {}, 58, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.merge_resolver", "Three-Way Merge Conflict Center", "1.0.0", ExtensionKind::IdeFeature,
+        {"workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.vcs.diff_history", "", true, true}},
+        {}, {}, {}, {"ui.merge_resolver", "ui.merge_conflict_resolution"}, {"merge_resolver_panel"}, {}, 57, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.ui.build_matrix", "Build & Toolchain Matrix Dashboard", "1.0.0", ExtensionKind::IdeFeature,
+        {"workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.tasks.runner", "", true, true}, {"zd.build.cmake", "", true, true}},
+        {}, {}, {}, {"ui.build_matrix", "build.matrix_dashboard"}, {"build_matrix_panel"}, {}, 56, LifecycleState::Enabled
+    });
+    upsertManifest({
+        "zd.quality.triage", "Diagnostic Bundle & Triage", "1.0.0", ExtensionKind::IdeFeature,
+        {"workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"},
+        {{"zd.debug.crashdump", "", true, true}},
+        {}, {}, {}, {"quality.triage", "quality.diagnostic_bundle"}, {"triage_panel"}, {}, 55, LifecycleState::Enabled
+    });
 }
 
 void ExtensionManager::upsertManifest(ExtensionManifest manifest) {

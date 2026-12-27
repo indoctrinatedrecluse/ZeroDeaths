@@ -18,6 +18,7 @@
 #include "events/event_hub.hpp"
 #include "ext/lua_plugin_host.hpp"
 #include "ext/plugin_registry.hpp"
+#include "extensions/abi_guard.hpp"
 #include "extensions/actions_studio.hpp"
 #include "extensions/ai_chat_suite.hpp"
 #include "extensions/architecture_map.hpp"
@@ -25,11 +26,13 @@
 #include "extensions/binary_size_analyzer.hpp"
 #include "extensions/bookmark_manager.hpp"
 #include "extensions/breadcrumbs.hpp"
+#include "extensions/build_matrix.hpp"
 #include "extensions/build_optimizer.hpp"
 #include "extensions/clipboard_ring.hpp"
 #include "extensions/cmake_graph.hpp"
 #include "extensions/code_minimap.hpp"
 #include "extensions/compiler_explorer.hpp"
+#include "extensions/coverage.hpp"
 #include "extensions/crashdump_analyzer.hpp"
 #include "extensions/dep_matrix.hpp"
 #include "extensions/diff_history.hpp"
@@ -40,6 +43,7 @@
 #include "extensions/fault_timeline.hpp"
 #include "extensions/file_timeline.hpp"
 #include "extensions/format_studio.hpp"
+#include "extensions/fuzz_lab.hpp"
 #include "extensions/git_heatmap.hpp"
 #include "extensions/hex_viewer.hpp"
 #include "extensions/include_manager.hpp"
@@ -50,9 +54,11 @@
 #include "extensions/license_checker.hpp"
 #include "extensions/log_viewer.hpp"
 #include "extensions/mem_regs_inspector.hpp"
+#include "extensions/merge_resolver.hpp"
 #include "extensions/mission_runner.hpp"
 #include "extensions/package_bridge.hpp"
 #include "extensions/pipeline_runner.hpp"
+#include "extensions/preprocessor.hpp"
 #include "extensions/pr_studio.hpp"
 #include "extensions/profiler_flame.hpp"
 #include "extensions/project_health.hpp"
@@ -63,6 +69,7 @@
 #include "extensions/snippet_manager.hpp"
 #include "extensions/socket_monitor.hpp"
 #include "extensions/sqlite_browser.hpp"
+#include "extensions/static_analysis.hpp"
 #include "extensions/struct_layout.hpp"
 #include "extensions/symbol_inspector.hpp"
 #include "extensions/task_runner.hpp"
@@ -70,6 +77,7 @@
 #include "extensions/test_adapters.hpp"
 #include "extensions/theme_studio.hpp"
 #include "extensions/todo_scanner.hpp"
+#include "extensions/triage.hpp"
 #include "extensions/wasm_extension_host.hpp"
 #include "extensions/workspace_hud.hpp"
 #include "extras/extras_toolkit.hpp"
@@ -346,6 +354,14 @@ class IdeShell {
     void renderShaderPreviewModal();
     void renderStructLayoutModal();
     void renderProfilerFlameModal();
+    void renderStaticAnalysisModal();
+    void renderCoverageModal();
+    void renderAbiGuardModal();
+    void renderPreprocessorModal();
+    void renderFuzzLabModal();
+    void renderMergeResolverModal();
+    void renderBuildMatrixModal();
+    void renderTriageModal();
     void openArchMapCanvas(zd::extensions::MapLens lens = zd::extensions::MapLens::Architecture);
     void rebuildArchMapGraph();
     void fitArchMapView();
@@ -778,6 +794,117 @@ class IdeShell {
     bool showFlameModal_ = false;
     char flamePathBuf_[320]{};
     zd::extensions::FlameReport flameReport_;
+
+    // -----------------------------------------------------------------------
+    // Batch 7: static analysis, coverage, ABI guard, preprocessor, fuzz lab,
+    // merge resolver, build matrix, and diagnostic triage.
+    // -----------------------------------------------------------------------
+    zd::extensions::StaticAnalysisStudio staticAnalysis_;
+    bool showStaticAnalysisModal_ = false;
+    int staticAnalysisToolIdx_ = 0; // 0=clang-tidy, 1=cppcheck
+    char staticAnalysisFileBuf_[320]{};
+    char staticAnalysisBuildDirBuf_[320]{};
+    char staticAnalysisChecksBuf_[256] = "bugprone-*,modernize-*";
+    char staticAnalysisFixesPathBuf_[320]{};
+    zd::extensions::StaticAnalysisReport staticAnalysisReport_;
+    std::vector<zd::extensions::StaticTextReplacement> staticAnalysisFixReplacements_;
+    zd::extensions::StaticFixPreview staticAnalysisFixPreview_;
+    std::string staticAnalysisStatus_;
+
+    zd::extensions::CoverageStudio coverageStudio_;
+    bool showCoverageModal_ = false;
+    char coverageReportPathBuf_[320]{};
+    char coverageRunExeBuf_[320]{};
+    char coverageRunArgsBuf_[512]{};
+    char coverageDiffPathBuf_[320]{};
+    char coverageExportPathBuf_[320]{};
+    int coverageThreshold_ = 0;
+    zd::extensions::CoverageReport coverageReport_;
+    zd::extensions::DiffCoverageResult coverageDiffResult_;
+    std::string coverageStatus_;
+
+    zd::extensions::AbiGuard abiGuard_;
+    bool showAbiGuardModal_ = false;
+    char abiHeaderPathBuf_[320]{};
+    char abiSymbolDumpPathBuf_[320]{};
+    char abiBaselinePathBuf_[320]{};
+    zd::extensions::AbiSnapshot abiCurrent_;
+    zd::extensions::AbiSnapshot abiBaseline_;
+    zd::extensions::AbiComparison abiComparison_;
+    std::string abiStatus_;
+
+    zd::extensions::PreprocessorExplorer preprocessor_;
+    bool showPreprocessorModal_ = false;
+    int preprocessorTab_ = 0;
+    char preprocessorFileBuf_[320]{};
+    char preprocessorCompilerBuf_[160] = "clang++";
+    char preprocessorDefinesBuf_[512]{};
+    char preprocessorExtraArgsBuf_[256]{};
+    zd::extensions::PreprocessorAnalysis preprocessorAnalysis_;
+    std::string preprocessorExpanded_;
+    std::vector<std::string> preprocessorTrace_;
+    zd::extensions::PreprocessorRunResult preprocessorRun_;
+    std::string preprocessorStatus_;
+
+    zd::extensions::FuzzLab fuzzLab_;
+    bool showFuzzModal_ = false;
+    int fuzzEngineIdx_ = 0; // 0=libfuzzer, 1=afl, 2=standalone
+    int fuzzMaxTime_ = 30;
+    char fuzzTargetExeBuf_[320]{};
+    char fuzzTargetBinaryBuf_[320]{};
+    char fuzzCorpusDirBuf_[320]{};
+    char fuzzArtifactDirBuf_[320]{};
+    char fuzzExtraArgsBuf_[256]{};
+    char fuzzImportSourceBuf_[320]{};
+    char fuzzScaffoldNameBuf_[128]{};
+    char fuzzScaffoldSigBuf_[256]{};
+    zd::extensions::FuzzRunResult fuzzRunResult_;
+    std::vector<zd::extensions::FuzzTarget> fuzzTargets_;
+    zd::extensions::CorpusStats fuzzCorpusStats_;
+    std::vector<zd::extensions::FuzzCrash> fuzzCrashes_;
+    std::string fuzzStatus_;
+
+    zd::extensions::MergeResolver mergeResolver_;
+    bool showMergeModal_ = false;
+    char mergeFileBuf_[320]{};
+    std::string mergeOriginal_;
+    std::vector<zd::extensions::MergeConflictHunkInfo> mergeConflicts_;
+    std::vector<zd::extensions::MergeChoice> mergeChoices_;
+    std::string mergePreview_;
+    zd::extensions::MergeVcsInfo mergeVcs_;
+    bool mergeConfirmMark_ = false;
+    std::string mergeStatus_;
+
+    struct Batch7BuildPresetUi {
+        bool enabled = true;
+        char name[96] = {};
+        char compiler[96] = {};
+        int buildTypeIdx = 0; // 0=Debug, 1=Release, 2=RelWithDebInfo, 3=MinSizeRel
+        int sanitizerIdx = 0; // 0=none, 1=asan, 2=ubsan, 3=tsan, 4=asan+ubsan
+    };
+    zd::extensions::BuildMatrixDashboard buildMatrix_;
+    bool showBuildMatrixModal_ = false;
+    std::vector<Batch7BuildPresetUi> buildMatrixPresets_;
+    bool buildMatrixPresetsInitialized_ = false;
+    char buildMatrixBuildRootBuf_[320]{};
+    char buildMatrixExportPathBuf_[320]{};
+    int buildMatrixSelectedCell_ = -1;
+    int buildMatrixJobs_ = 2;
+    bool buildMatrixDryRun_ = false;
+    zd::extensions::BuildMatrixReport buildMatrixReport_;
+    std::string buildMatrixStatus_;
+
+    zd::extensions::DiagnosticTriage diagnosticTriage_;
+    bool showTriageModal_ = false;
+    char triageOutDirBuf_[320]{};
+    int triageTailLines_ = 200;
+    bool triageIncludeTools_ = true;
+    bool triageIncludeSessionTail_ = true;
+    bool triageIncludePulse_ = true;
+    bool triageIncludeCrashes_ = true;
+    zd::extensions::TriageBundleResult triageResult_;
+    std::vector<zd::extensions::TriageToolVersion> triageTools_;
+    std::string triageStatus_;
 
     // PR Studio state
     int prStateIdx_ = 0; // 0=open, 1=closed, 2=merged, 3=all

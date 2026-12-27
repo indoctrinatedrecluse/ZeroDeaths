@@ -1,0 +1,17 @@
+{
+  "id": "zd.cpp.abi_guard",
+  "displayName": "ABI & Public API Compatibility Checker",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["cpp.analyze", "workspace.read", "workspace.write", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.ui.struct_layout", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.debug.symbols", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.abi_guard", "cpp.abi_baseline"],
+  "ownsTargets": ["abi_guard_panel"],
+  "priority": 62
+}

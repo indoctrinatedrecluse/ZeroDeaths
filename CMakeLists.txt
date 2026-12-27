@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(ZeroDeaths
-  VERSION 0.4.2
+  VERSION 0.5.0
   DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
   LANGUAGES C CXX
 )
@@ -158,6 +158,7 @@ add_library(zerodeaths_core STATIC
   src/events/event_hub.cpp
   src/ext/lua_plugin_host.cpp
   src/ext/plugin_registry.cpp
+  src/extensions/abi_guard.cpp
   src/extensions/actions_studio.cpp
   src/extensions/ai_chat_suite.cpp
   src/extensions/architecture_map.cpp
@@ -165,11 +166,13 @@ add_library(zerodeaths_core STATIC
   src/extensions/binary_size_analyzer.cpp
   src/extensions/bookmark_manager.cpp
   src/extensions/breadcrumbs.cpp
+  src/extensions/build_matrix.cpp
   src/extensions/build_optimizer.cpp
   src/extensions/clipboard_ring.cpp
   src/extensions/cmake_graph.cpp
   src/extensions/code_minimap.cpp
   src/extensions/compiler_explorer.cpp
+  src/extensions/coverage.cpp
   src/extensions/crashdump_analyzer.cpp
   src/extensions/dep_matrix.cpp
   src/extensions/diff_history.cpp
@@ -180,6 +183,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/fault_timeline.cpp
   src/extensions/file_timeline.cpp
   src/extensions/format_studio.cpp
+  src/extensions/fuzz_lab.cpp
   src/extensions/git_heatmap.cpp
   src/extensions/hex_viewer.cpp
   src/extensions/include_manager.cpp
@@ -190,9 +194,11 @@ add_library(zerodeaths_core STATIC
   src/extensions/license_checker.cpp
   src/extensions/log_viewer.cpp
   src/extensions/mem_regs_inspector.cpp
+  src/extensions/merge_resolver.cpp
   src/extensions/mission_runner.cpp
   src/extensions/package_bridge.cpp
   src/extensions/pipeline_runner.cpp
+  src/extensions/preprocessor.cpp
   src/extensions/pr_studio.cpp
   src/extensions/profiler_flame.cpp
   src/extensions/project_health.cpp
@@ -203,6 +209,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/snippet_manager.cpp
   src/extensions/socket_monitor.cpp
   src/extensions/sqlite_browser.cpp
+  src/extensions/static_analysis.cpp
   src/extensions/struct_layout.cpp
   src/extensions/symbol_inspector.cpp
   src/extensions/task_runner.cpp
@@ -210,6 +217,7 @@ add_library(zerodeaths_core STATIC
   src/extensions/test_adapters.cpp
   src/extensions/theme_studio.cpp
   src/extensions/todo_scanner.cpp
+  src/extensions/triage.cpp
   src/extensions/wasm_extension_host.cpp
   src/extensions/workspace_hud.cpp
   src/extras/extras_toolkit.cpp
@@ -282,6 +290,7 @@ add_executable(ZeroDeaths
   src/ui/ide_panels.cpp
   src/ui/ide_shell.cpp
   src/ui/ide_shell_arch_map.cpp
+  src/ui/ide_shell_batch7.cpp
   src/ui/ide_shell_diff_canvas.cpp
   src/ui/ide_shell_licensing_updater.cpp
   src/ui/ide_shell_live_preview.cpp
@@ -528,6 +537,10 @@ if(ZD_BUILD_TESTS)
   add_executable(zerodeaths_six_pack_tests tests/six_pack_tests.cpp)
   target_link_libraries(zerodeaths_six_pack_tests PRIVATE zerodeaths_core)
   add_test(NAME zerodeaths_six_pack_tests COMMAND zerodeaths_six_pack_tests)
+
+  add_executable(zerodeaths_batch7_extensions_tests tests/batch7_extensions_tests.cpp)
+  target_link_libraries(zerodeaths_batch7_extensions_tests PRIVATE zerodeaths_core)
+  add_test(NAME zerodeaths_batch7_extensions_tests COMMAND zerodeaths_batch7_extensions_tests)
 endif()
 
 target_compile_definitions(ZeroDeaths PRIVATE

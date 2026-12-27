@@ -1,0 +1,17 @@
+{
+  "id": "zd.ui.build_matrix",
+  "displayName": "Build & Toolchain Matrix Dashboard",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.tasks.runner", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.build_matrix", "build.matrix_dashboard"],
+  "ownsTargets": ["build_matrix_panel"],
+  "priority": 56
+}

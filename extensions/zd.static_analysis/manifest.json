@@ -1,0 +1,17 @@
+{
+  "id": "zd.cpp.static_analysis",
+  "displayName": "Clang-Tidy / cppcheck / Clang Static Analyzer Studio",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["cpp.analyze", "workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.lsp.clangd", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.static_analysis", "cpp.fix_preview"],
+  "ownsTargets": ["static_analysis_panel"],
+  "priority": 63
+}

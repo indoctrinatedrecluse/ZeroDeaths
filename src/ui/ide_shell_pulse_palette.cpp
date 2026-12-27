@@ -457,6 +457,14 @@ bool IdeShell::closeTopModal() {
     if (showShaderModal_) { showShaderModal_ = false; return true; }
     if (showStructLayoutModal_) { showStructLayoutModal_ = false; return true; }
     if (showFlameModal_) { showFlameModal_ = false; return true; }
+    if (showStaticAnalysisModal_) { showStaticAnalysisModal_ = false; return true; }
+    if (showCoverageModal_) { showCoverageModal_ = false; return true; }
+    if (showAbiGuardModal_) { showAbiGuardModal_ = false; return true; }
+    if (showPreprocessorModal_) { showPreprocessorModal_ = false; return true; }
+    if (showFuzzModal_) { showFuzzModal_ = false; return true; }
+    if (showMergeModal_) { showMergeModal_ = false; return true; }
+    if (showBuildMatrixModal_) { showBuildMatrixModal_ = false; return true; }
+    if (showTriageModal_) { showTriageModal_ = false; return true; }
     if (showLivePreview_) { closeLiveDocPreview(); return true; }
     if (showApiKeyVaultModal_) { showApiKeyVaultModal_ = false; return true; }
     if (showAiHistoryModal_) { showAiHistoryModal_ = false; return true; }
@@ -548,6 +556,14 @@ std::string IdeShell::pulseRedirectLabel(const zd::events::PulseEvent& ev) const
     if (src == "ext.shader_preview") return "Open Shader Lab";
     if (src == "ext.struct_layout") return "Open Struct Padding Visualizer";
     if (src == "ext.profiler_flame") return "Open Trace & Flamegraph Viewer";
+    if (src == "ext.static_analysis") return "Open Static Analysis Studio";
+    if (src == "ext.coverage") return "Open Coverage Runner";
+    if (src == "ext.abi_guard") return "Open ABI Compatibility Checker";
+    if (src == "ext.preprocessor") return "Open Preprocessor & Macro Explorer";
+    if (src == "ext.fuzz_lab") return "Open Fuzz Lab";
+    if (src == "ext.merge_resolver") return "Open Merge Conflict Center";
+    if (src == "ext.build_matrix") return "Open Build Matrix Dashboard";
+    if (src == "ext.triage") return "Open Diagnostic Triage";
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) return "Open Problems Tab";
     if (src == "ide.workspace") return "Open Explorer";
     if (src == "resolve" || src.rfind("ext.", 0) == 0) return "Open Foundry / Resolve";
@@ -619,6 +635,14 @@ void IdeShell::redirectPulseEvent(const zd::events::PulseEvent& ev) {
     if (src == "ext.shader_preview") { showShaderModal_ = true; return; }
     if (src == "ext.struct_layout") { showStructLayoutModal_ = true; return; }
     if (src == "ext.profiler_flame") { showFlameModal_ = true; return; }
+    if (src == "ext.static_analysis") { showStaticAnalysisModal_ = true; return; }
+    if (src == "ext.coverage") { showCoverageModal_ = true; return; }
+    if (src == "ext.abi_guard") { showAbiGuardModal_ = true; return; }
+    if (src == "ext.preprocessor") { showPreprocessorModal_ = true; return; }
+    if (src == "ext.fuzz_lab") { showFuzzModal_ = true; return; }
+    if (src == "ext.merge_resolver") { showMergeModal_ = true; return; }
+    if (src == "ext.build_matrix") { showBuildMatrixModal_ = true; return; }
+    if (src == "ext.triage") { showTriageModal_ = true; return; }
     if (src.rfind("build.", 0) == 0 || src == "compiler" || src.rfind("lsp.", 0) == 0) {
         openBottomTab(BottomTab::Problems);
         return;
@@ -1239,6 +1263,14 @@ void IdeShell::renderCommandPaletteModal() {
     });
     add("Clipboard", "Open Clipboard Ring & Paste History", "", [&]() { showClipboardRingModal_ = true; });
     add("Health", "Open Project Health & Audit Dashboard", "", [&]() { showHealthAuditModal_ = true; });
+    add("C++", "Open Clang-Tidy / Cppcheck / Static Analyzer Studio", "", [&]() { showStaticAnalysisModal_ = true; });
+    add("Tests", "Open Coverage Runner & Diff Coverage", "", [&]() { showCoverageModal_ = true; });
+    add("C++", "Open ABI & Public API Compatibility Checker", "", [&]() { showAbiGuardModal_ = true; });
+    add("C++", "Open Preprocessor & Macro Expansion Explorer", "", [&]() { showPreprocessorModal_ = true; });
+    add("Tests", "Open LibFuzzer / AFL Harness & Corpus Manager", "", [&]() { showFuzzModal_ = true; });
+    add("VCS", "Open Three-Way Merge Conflict Center", "", [&]() { showMergeModal_ = true; });
+    add("Build", "Open Build & Toolchain Matrix Dashboard", "", [&]() { showBuildMatrixModal_ = true; });
+    add("Quality", "Open Diagnostic Bundle & Triage", "", [&]() { showTriageModal_ = true; });
 
     // Terminal & ir TUI Apps
     add("Terminal", "New Shell Session", "", [&]() { launchNewShell(); });

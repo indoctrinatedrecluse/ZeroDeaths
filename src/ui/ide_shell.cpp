@@ -233,6 +233,14 @@ IdeShell::IdeShell(Workbench& workbench,
     shaderPreview_.registerWithIde(extManager_, &pulse_);
     structLayoutAnalyzer_.registerWithIde(extManager_, &pulse_);
     flameViewer_.registerWithIde(extManager_, &pulse_);
+    staticAnalysis_.registerWithIde(extManager_, &pulse_);
+    coverageStudio_.registerWithIde(extManager_, &pulse_);
+    abiGuard_.registerWithIde(extManager_, &pulse_);
+    preprocessor_.registerWithIde(extManager_, &pulse_);
+    fuzzLab_.registerWithIde(extManager_, &pulse_);
+    mergeResolver_.registerWithIde(extManager_, &pulse_);
+    buildMatrix_.registerWithIde(extManager_, &pulse_);
+    diagnosticTriage_.registerWithIde(extManager_, &pulse_);
     mcp_.registerIntelligenceTools(
         [this]() {
             std::vector<zd::ai::McpDiagnosticItem> out;
@@ -759,6 +767,14 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     depMatrix_.registerWithIde(extManager_, &pulse_);
     logViewer_.registerWithIde(extManager_, &pulse_);
     workspaceHud_.registerWithIde(extManager_, &pulse_);
+    staticAnalysis_.registerWithIde(extManager_, &pulse_);
+    coverageStudio_.registerWithIde(extManager_, &pulse_);
+    abiGuard_.registerWithIde(extManager_, &pulse_);
+    preprocessor_.registerWithIde(extManager_, &pulse_);
+    fuzzLab_.registerWithIde(extManager_, &pulse_);
+    mergeResolver_.registerWithIde(extManager_, &pulse_);
+    buildMatrix_.registerWithIde(extManager_, &pulse_);
+    diagnosticTriage_.registerWithIde(extManager_, &pulse_);
     discoveredWasmPlugins_ = zd::extensions::WasmExtensionHost::discoverPlugins(currentExeDir() / "plugins");
     {
         std::vector<zd::extensions::WasmPluginInfo> wsWasm;
@@ -2921,6 +2937,14 @@ void IdeShell::render() {
     renderShaderPreviewModal();
     renderStructLayoutModal();
     renderProfilerFlameModal();
+    renderStaticAnalysisModal();
+    renderCoverageModal();
+    renderAbiGuardModal();
+    renderPreprocessorModal();
+    renderFuzzLabModal();
+    renderMergeResolverModal();
+    renderBuildMatrixModal();
+    renderTriageModal();
     renderAboutModal();
     if (showCppPreviewModal_) {
         ImGui::SetNextWindowSize(shell_internal::clampModalSize(760.0f, 520.0f), ImGuiCond_FirstUseEver);
@@ -3215,6 +3239,30 @@ void IdeShell::renderTitleBar() {
             }
             if (ImGui::MenuItem("Trace & Flamegraph Viewer...")) {
                 showFlameModal_ = true;
+            }
+            if (ImGui::MenuItem("Clang-Tidy / Cppcheck / Static Analyzer...")) {
+                showStaticAnalysisModal_ = true;
+            }
+            if (ImGui::MenuItem("Coverage Runner & Diff Coverage...")) {
+                showCoverageModal_ = true;
+            }
+            if (ImGui::MenuItem("ABI & Public API Compatibility...")) {
+                showAbiGuardModal_ = true;
+            }
+            if (ImGui::MenuItem("Preprocessor & Macro Explorer...")) {
+                showPreprocessorModal_ = true;
+            }
+            if (ImGui::MenuItem("LibFuzzer / AFL Harness & Corpus...")) {
+                showFuzzModal_ = true;
+            }
+            if (ImGui::MenuItem("Three-Way Merge Conflict Center...")) {
+                showMergeModal_ = true;
+            }
+            if (ImGui::MenuItem("Build & Toolchain Matrix...")) {
+                showBuildMatrixModal_ = true;
+            }
+            if (ImGui::MenuItem("Diagnostic Bundle & Triage...")) {
+                showTriageModal_ = true;
             }
             ImGui::EndPopup();
         }
@@ -6409,7 +6457,10 @@ void IdeShell::handleShortcuts() {
         showGitHeatmapModal_ || showDepMatrixModal_ || showLogViewerModal_ ||
         showWorkspaceHudModal_ || showApiKeyVaultModal_ || showAiHistoryModal_ ||
         showLicenseModalMgr_ || showUpdaterModal_ || showLanguagesModal_ ||
-        showWorkspaceTrustModal_;
+        showWorkspaceTrustModal_ ||
+        showStaticAnalysisModal_ || showCoverageModal_ || showAbiGuardModal_ ||
+        showPreprocessorModal_ || showFuzzModal_ || showMergeModal_ ||
+        showBuildMatrixModal_ || showTriageModal_;
     if (anyModalOpen) {
         if (showCmdPalette_ && ctrl && !alt && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (!shift && paletteScopeIdx_ == 0) {
@@ -6564,7 +6615,10 @@ void IdeShell::renderSplitters() {
                             showGitHeatmapModal_ || showDepMatrixModal_ || showLogViewerModal_ ||
                             showWorkspaceHudModal_ || showApiKeyVaultModal_ || showAiHistoryModal_ ||
                             showLicenseModalMgr_ || showUpdaterModal_ || showLanguagesModal_ ||
-                            showWorkspaceTrustModal_;
+                            showWorkspaceTrustModal_ ||
+                            showStaticAnalysisModal_ || showCoverageModal_ || showAbiGuardModal_ ||
+                            showPreprocessorModal_ || showFuzzModal_ || showMergeModal_ ||
+                            showBuildMatrixModal_ || showTriageModal_;
     const ImVec2 mouse = io.MousePos;
 
     ImDrawList* fg = ImGui::GetForegroundDrawList(vp);

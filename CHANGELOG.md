@@ -3,6 +3,24 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- Added the **Batch 7** extension suite, registered through Foundry, Resolve, `OperationCoordinator` leases, Pulse notifications/deep links, the `View` menu, and the Unified Command Palette:
+  - `zd.cpp.static_analysis` — Clang-Tidy/cppcheck Studio with `file:line` redirects, export-fixes YAML diff preview, and atomic fix application.
+  - `zd.test.coverage` — Coverage Runner & Diff Coverage for lcov/gcov/llvm-cov with line/branch heatmaps, uncovered functions, and JSON export.
+  - `zd.cpp.abi_guard` — ABI & Public API Compatibility Checker with symbol diff, struct layout checks, baseline JSON, and markdown reports.
+  - `zd.cpp.preprocessor` — Preprocessor & Macro Expansion Explorer with expression evaluation, traces, config matrix, and compiler `-E` output.
+  - `zd.cpp.fuzz_lab` — LibFuzzer/AFL harness scaffolding, corpus manager, run control, and crash dedupe routed to Pulse/Fault Timeline.
+  - `zd.ui.merge_resolver` — Three-Way Merge Conflict Center with per-hunk choices, preview, WAL saves, VCS conflict scan, and confirmed resolve marking.
+  - `zd.ui.build_matrix` — Build & Toolchain Matrix Dashboard with dry-run previews, per-cell status/durations/output tails, and JSON export.
+  - `zd.quality.triage` — One-click redacted Diagnostic Bundle & Triage covering environment, toolchains, session log tail, Pulse issues, and crash reports.
+- Added `tests/batch7_extensions_tests.cpp` (`71/71` checks) covering lifecycle registration, parsers/backends, lease release, WAL round-trips, Pulse routing, and Resolve conflict-free planning.
+
+### Changed
+- Registered all 8 Batch 7 extensions in Foundry manifests/builtin registration, the Resolve conflict plan, `OperationCoordinator` lease coordination, Pulse notifications/deep-link redirects, the `View` menu, and the Unified Command Palette; total registered extensions grew from **55 → 63** and CTest expanded to **29/29** suites.
+- Bumped all version strings cleanly to **`0.5.0`** (`CMakeLists.txt`, `src/core/version.hpp` including the `v0.5` short-version fallback, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
+
 ## [0.4.2] - 2026-12-27
 
 ### Added

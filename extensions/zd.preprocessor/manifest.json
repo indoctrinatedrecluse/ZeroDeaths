@@ -1,0 +1,17 @@
+{
+  "id": "zd.cpp.preprocessor",
+  "displayName": "Preprocessor & Macro Expansion Explorer",
+  "version": "1.0.0",
+  "kind": "analyzer",
+  "capabilities": ["cpp.analyze", "workspace.read", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.lsp.clangd", "constraint": "", "optional": true, "deferred": true },
+    { "id": "zd.build.cmake", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["cpp.preprocessor", "cpp.macro_expansion"],
+  "ownsTargets": ["preprocessor_panel"],
+  "priority": 59
+}

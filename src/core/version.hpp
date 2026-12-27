@@ -4,9 +4,9 @@
 #pragma once
 
 #ifndef ZD_APP_VERSION
-#define ZD_APP_VERSION "0.4.2"
+#define ZD_APP_VERSION "0.5.0"
 #endif
 
 #ifndef ZD_APP_VERSION_SHORT
-#define ZD_APP_VERSION_SHORT "v0.4"
+#define ZD_APP_VERSION_SHORT "v0.5"
 #endif

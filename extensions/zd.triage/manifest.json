@@ -1,0 +1,16 @@
+{
+  "id": "zd.quality.triage",
+  "displayName": "Diagnostic Bundle & Triage",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.debug.crashdump", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["quality.triage", "quality.diagnostic_bundle"],
+  "ownsTargets": ["triage_panel"],
+  "priority": 55
+}

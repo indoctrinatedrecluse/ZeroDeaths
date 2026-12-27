@@ -1,0 +1,16 @@
+{
+  "id": "zd.ui.merge_resolver",
+  "displayName": "Three-Way Merge Conflict Center",
+  "version": "1.0.0",
+  "kind": "ide",
+  "capabilities": ["workspace.read", "workspace.write", "process.spawn", "diagnostics.publish", "ui.canvas"],
+  "requiresExtensions": [
+    { "id": "zd.vcs.diff_history", "constraint": "", "optional": true, "deferred": true }
+  ],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": [],
+  "provides": ["ui.merge_resolver", "ui.merge_conflict_resolution"],
+  "ownsTargets": ["merge_resolver_panel"],
+  "priority": 57
+}
