@@ -23,6 +23,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - **Trace & Flamegraph Viewer (`zd.ui.profiler_flame`)**: Chrome Trace JSON, Clang `-ftime-trace`, and CSV span parser with interactive `ImDrawList` flamegraph, hover self/total time tooltips, hotspot table, and atomic WAL CSV export.
 
 ### Changed
+- Unified all product-owned source, script, plugin, sidecar, and documentation license headers/banners to **Proprietary — All Rights Reserved** (`Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)`); third-party open-source/copyleft acknowledgements remain under their own licenses.
 - Bumped all version strings cleanly to **`0.4.0`** (`CMakeLists.txt`, `src/core/version.hpp`, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
 - Total registered extensions grew from **43 → 55**, all verified live via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles).
 - Expanded CTest suite to **28/28** passing suites (added `zerodeaths_mission_runner_tests`, `zerodeaths_arch_map_tests`, `zerodeaths_power_tools_tests`, and `zerodeaths_six_pack_tests`).

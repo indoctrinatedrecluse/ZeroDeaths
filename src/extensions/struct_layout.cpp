@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 // Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "extensions/struct_layout.hpp"
 
 #include <algorithm>
@@ -57,7 +58,10 @@ void computeOffsets(std::vector<StructFieldLayout>& fields,
         f.paddingBefore = aligned - offset;
         f.offsetBytes = aligned;
         totalPad += f.paddingBefore;
-        offset = aligned + f.sizeBytes * std::max<std::size_t>(1, f.arrayCount);
+        const std::size_t count = std::clamp<std::size_t>(std::max<std::size_t>(1, f.arrayCount), 1, 1000000);
+        const std::size_t elemBytes = std::min<std::size_t>(f.sizeBytes, 1u << 20);
+        offset = (aligned > (1u << 24)) ? aligned
+                                        : std::min<std::size_t>(aligned + elemBytes * count, 1u << 24);
         maxA = std::max(maxA, effAlign);
     }
     const std::size_t finalSize = alignUp(offset, maxA);
@@ -166,11 +170,8 @@ std::vector<StructLayoutReport> StructLayoutAnalyzer::analyzeCode(const std::str
                 fl.type = trimCopy(fm[1].str());
                 fl.name = fm[2].str();
                 if (fm[3].matched) {
-                    try {
-                        fl.arrayCount = std::max<std::size_t>(1, std::stoull(fm[3].str()));
-                    } catch (...) {
-                        fl.arrayCount = 1;
-                    }
+                    const std::size_t parsed = zd::util::parseSizeOr(fm[3].str(), 1);
+                    fl.arrayCount = std::clamp<std::size_t>(parsed == 0 ? 1 : parsed, 1, 1000000);
                 }
                 const auto [sz, al] = typeMetrics(fl.type, pointerSize);
                 fl.sizeBytes = sz;

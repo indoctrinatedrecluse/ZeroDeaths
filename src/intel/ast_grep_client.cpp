@@ -1,9 +1,10 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "intel/ast_grep_client.hpp"
 
 #include "json.hpp"
+#include "util/win_proc.hpp"
 
 #include <fstream>
 #include <sstream>
@@ -25,21 +26,30 @@ void appendMatchFromJson(const json& item, std::vector<AstMatch>& out) {
     if (!item.is_object()) {
         return;
     }
+    auto strField = [&](const char* key) -> std::string {
+        return (item.contains(key) && item[key].is_string()) ? item[key].get<std::string>() : std::string{};
+    };
+    auto intField = [&](const json& j, const char* key) -> int {
+        if (!j.contains(key) || !j[key].is_number_integer()) return 0;
+        const auto v = j[key].get<std::int64_t>();
+        if (v < -1 || v > 100000000) return 0;
+        return static_cast<int>(v);
+    };
     AstMatch m;
-    m.file = item.value("file", std::string{});
-    m.text = item.value("text", std::string{});
-    m.replacement = item.value("replacement", std::string{});
-    m.ruleId = item.value("ruleId", std::string{});
+    m.file = strField("file");
+    m.text = strField("text");
+    m.replacement = strField("replacement");
+    m.ruleId = strField("ruleId");
     if (item.contains("range") && item["range"].is_object()) {
         const auto& r = item["range"];
         if (r.contains("start") && r["start"].is_object()) {
             // ast-grep ranges are 0-based; normalize to 1-based for IDE navigation
-            m.line = r["start"].value("line", 0) + 1;
-            m.column = r["start"].value("column", 0) + 1;
+            m.line = intField(r["start"], "line") + 1;
+            m.column = intField(r["start"], "column") + 1;
         }
         if (r.contains("end") && r["end"].is_object()) {
-            m.endLine = r["end"].value("line", 0) + 1;
-            m.endColumn = r["end"].value("column", 0) + 1;
+            m.endLine = intField(r["end"], "line") + 1;
+            m.endColumn = intField(r["end"], "column") + 1;
         }
     }
     if (!m.file.empty()) {
@@ -52,55 +62,12 @@ std::string runAstGrepProcess(const std::filesystem::path& exe,
                               const std::vector<std::string>& args,
                               const std::filesystem::path& cwd,
                               std::string* errorOut) {
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE outRead = nullptr, outWrite = nullptr;
-    if (!CreatePipe(&outRead, &outWrite, &sa, 0)) {
-        if (errorOut) *errorOut = "Failed to create pipe for ast-grep";
-        return {};
-    }
-    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outWrite;
-    si.hStdError = outWrite;
-
-    auto quote = [](const std::wstring& s) {
-        if (!s.empty() && s.find_first_of(L" \t\"") == std::wstring::npos) return s;
-        return L"\"" + s + L"\"";
-    };
-    std::wstring cmd = quote(exe.wstring());
-    for (const auto& a : args) {
-        std::wstring wa(a.begin(), a.end());
-        cmd += L" " + quote(wa);
-    }
-    std::wstring wcwd = cwd.empty() ? std::wstring{} : cwd.wstring();
-
-    PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                   nullptr, wcwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
-    CloseHandle(outWrite);
-    if (!ok) {
-        CloseHandle(outRead);
+    const auto out = zd::util::runProcessCapture(exe.string(), args, cwd, 15000);
+    if (!out.started) {
         if (errorOut) *errorOut = "Failed to launch ast-grep: " + exe.string();
         return {};
     }
-
-    std::string out;
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(outRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        out.append(buf, n);
-    }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    CloseHandle(outRead);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return out;
+    return out.stdoutText;
 }
 #endif
 
@@ -174,16 +141,39 @@ std::vector<AstMatch> AstGrepClient::parseJsonOutput(const std::string& raw) {
 zd::preservation::SaveResult AstGrepClient::applyReplacementAtomic(
     const AstMatch& match,
     const std::string& replacementText,
-    zd::preservation::PreservationService& preservation) {
+    zd::preservation::PreservationService& preservation,
+    const std::filesystem::path& root) {
     zd::preservation::SaveResult res;
     if (match.file.empty() || match.text.empty()) {
         res.error = "Invalid ast-grep match";
         return res;
     }
+    if (match.line < 0 || match.column < 0) {
+        res.error = "Invalid ast-grep match location";
+        return res;
+    }
+    std::filesystem::path targetPath(match.file);
+    if (!root.empty()) {
+        std::error_code ec;
+        const auto canonRoot = std::filesystem::weakly_canonical(root, ec);
+        const auto canonTarget = std::filesystem::weakly_canonical(targetPath, ec);
+        if (ec || canonRoot.empty() || canonTarget.empty()) {
+            res.error = "Could not resolve match path";
+            return res;
+        }
+        const std::string rootStr = canonRoot.generic_string();
+        const std::string targetStr = canonTarget.generic_string();
+        if (targetStr.size() <= rootStr.size() || targetStr.compare(0, rootStr.size(), rootStr) != 0 ||
+            (rootStr.back() != '/' && targetStr[rootStr.size()] != '/')) {
+            res.error = "Match path escapes workspace root: " + match.file;
+            return res;
+        }
+        targetPath = canonTarget;
+    }
 
     std::string content;
     {
-        std::ifstream in(match.file, std::ios::binary);
+        std::ifstream in(targetPath, std::ios::binary);
         if (!in) {
             res.error = "Failed to open match file: " + match.file;
             return res;
@@ -199,7 +189,7 @@ zd::preservation::SaveResult AstGrepClient::applyReplacementAtomic(
         return res;
     }
     content.replace(pos, match.text.size(), replacementText);
-    return preservation.atomicSave(match.file, content, "ast-grep-rewrite");
+    return preservation.atomicSave(targetPath, content, "ast-grep-rewrite");
 }
 
 } // namespace zd::intel

@@ -84,6 +84,19 @@ MissionStatus strToStatus(const std::string& s) {
 
 } // namespace
 
+struct MissionLeaseGuard {
+    zd::resolver::OperationCoordinator& coord;
+    zd::resolver::LeaseToken token;
+    MissionLeaseGuard(zd::resolver::OperationCoordinator& c, zd::resolver::LeaseToken t)
+        : coord(c), token(t) {}
+    ~MissionLeaseGuard() {
+        if (token.valid()) coord.release(token);
+    }
+    MissionLeaseGuard(const MissionLeaseGuard&) = delete;
+    MissionLeaseGuard& operator=(const MissionLeaseGuard&) = delete;
+    bool valid() const { return token.valid(); }
+};
+
 const char* MissionRunner::statusLabel(MissionStatus status) {
     switch (status) {
     case MissionStatus::Queued: return "Queued";
@@ -136,18 +149,27 @@ bool MissionRunner::resolveSafeWorktreePath(const std::filesystem::path& worktre
                                             const std::string& relPath,
                                             std::filesystem::path& outFull) {
     if (worktreeRoot.empty() || relPath.empty()) return false;
+    if (relPath.find(':') != std::string::npos || relPath.find('\0') != std::string::npos) return false;
     std::string norm = relPath;
     std::replace(norm.begin(), norm.end(), '\\', '/');
     const std::filesystem::path rel(norm);
-    if (rel.is_absolute()) return false;
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return false;
     for (const auto& part : rel) {
         if (part == "..") return false;
     }
-    outFull = (worktreeRoot / rel).lexically_normal();
-    const std::string rootStr = worktreeRoot.lexically_normal().generic_string();
-    const std::string fullStr = outFull.generic_string();
-    if (fullStr.size() < rootStr.size()) return false;
-    return fullStr.compare(0, rootStr.size(), rootStr) == 0;
+    std::error_code ec;
+    std::filesystem::path rootCanon = std::filesystem::weakly_canonical(worktreeRoot, ec);
+    if (ec || rootCanon.empty()) rootCanon = worktreeRoot.lexically_normal();
+    const auto candidate = (worktreeRoot / rel).lexically_normal();
+    std::filesystem::path candCanon = std::filesystem::weakly_canonical(candidate, ec);
+    if (ec || candCanon.empty()) candCanon = candidate;
+    const std::string rootStr = rootCanon.generic_string();
+    const std::string fullStr = candCanon.generic_string();
+    if (rootStr.empty() || fullStr.size() <= rootStr.size()) return false;
+    if (fullStr.compare(0, rootStr.size(), rootStr) != 0) return false;
+    if (rootStr.back() != '/' && fullStr[rootStr.size()] != '/') return false;
+    outFull = candidate;
+    return true;
 }
 
 std::vector<MissionEdit> MissionRunner::parseModelEdits(const std::string& modelOutput) {
@@ -271,9 +293,13 @@ std::string MissionRunner::enqueueMission(const std::string& title,
 void MissionRunner::requestCancel(const std::string& missionId) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = cancelFlags_.find(missionId);
-    if (it != cancelFlags_.end() && it->second) {
-        it->second->store(true);
+    if (it == cancelFlags_.end()) {
+        const bool exists = std::any_of(missions_.begin(), missions_.end(),
+                                        [&](const auto& m) { return m.id == missionId; });
+        if (!exists) return;
+        it = cancelFlags_.emplace(missionId, std::make_shared<std::atomic<bool>>(false)).first;
     }
+    if (it->second) it->second->store(true);
 }
 
 void MissionRunner::setStatus(const std::string& id, MissionStatus st) {
@@ -312,6 +338,10 @@ bool MissionRunner::executeMission(const std::string& missionId,
         if (it == missions_.end()) return false;
         snap = *it;
         cancel = cancelFlags_[missionId];
+        if (!cancel) {
+            cancel = std::make_shared<std::atomic<bool>>(false);
+            cancelFlags_[missionId] = cancel;
+        }
     }
     auto isCancelled = [&]() { return cancel && cancel->load(); };
 
@@ -320,10 +350,15 @@ bool MissionRunner::executeMission(const std::string& missionId,
     const std::string wsName = "zd-" + missionId;
     const auto wtPath = cfg.primaryRoot.parent_path() /
                         (cfg.primaryRoot.filename().string() + "-" + wsName);
-    auto wtLease = coordinator.tryAcquire("worktree:" + missionId, kExtensionId,
-                                          zd::resolver::LeaseMode::ExclusiveLifecycle);
+    MissionLeaseGuard wtLease(coordinator,
+                              coordinator.tryAcquire("worktree:" + missionId, kExtensionId,
+                                                     zd::resolver::LeaseMode::ExclusiveLifecycle));
+    if (!wtLease.valid()) {
+        setStatus(missionId, MissionStatus::Failed);
+        appendLog(missionId, {"worktree", "Worktree lease unavailable (mission already running)", "", false});
+        return false;
+    }
     const auto wtRes = vcs.createWorkspace(wsName, wtPath, zd::vcs::WorkspaceRole::Agent);
-    if (wtLease.valid()) coordinator.release(wtLease);
     if (!wtRes.ok) {
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto& m : missions_) {
@@ -592,7 +627,7 @@ bool MissionRunner::applyMissionToPrimary(const std::string& missionId,
             continue;
         }
         if (!std::filesystem::is_regular_file(wtFile)) continue;
-        const std::string content = readFileUtf8(wtFile, 4 * 1024 * 1024);
+        const std::string content = readFileUtf8(wtFile, 64 * 1024 * 1024);
         const auto sr = preservation.atomicSave(prFile, content, "mission-apply:" + missionId);
         if (!sr.ok) {
             coordinator.release(lease);
@@ -622,6 +657,10 @@ bool MissionRunner::discardMission(const std::string& missionId,
     }
     auto lease = coordinator.tryAcquire("worktree:" + missionId, kExtensionId,
                                         zd::resolver::LeaseMode::ExclusiveLifecycle);
+    if (!lease.valid()) {
+        if (errorOut) *errorOut = "Mission worktree is busy (mission may still be running).";
+        return false;
+    }
     if (!rec.worktreePath.empty()) {
         zd::vcs::WorkspaceInfo info;
         info.name = rec.branchOrWorkspaceName;

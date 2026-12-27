@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
@@ -45,7 +45,8 @@ class AstGrepClient {
     static zd::preservation::SaveResult applyReplacementAtomic(
         const AstMatch& match,
         const std::string& replacementText,
-        zd::preservation::PreservationService& preservation);
+        zd::preservation::PreservationService& preservation,
+        const std::filesystem::path& root = {});
 
   private:
     std::filesystem::path exe_;

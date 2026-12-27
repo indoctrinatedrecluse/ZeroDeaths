@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 //
 // Read-only workspace inspection tools exposed via the official `rmcp` (Apache-2.0)
 // MCP server (`zd-ai --mcp-stdio [root]`) and usable inside ACP slash commands.
@@ -40,26 +40,51 @@ pub fn resolve_safe_path(root: &Path, relative: &str) -> Result<PathBuf, String>
     Ok(canon_target)
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
-    if out.len() >= limit {
+const MAX_SCAN_DEPTH: usize = 32;
+const MAX_SCAN_ENTRIES: usize = 50_000;
+
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+    limit: usize,
+    depth: usize,
+    visited: &mut usize,
+    visited_dirs: &mut std::collections::HashSet<PathBuf>,
+) {
+    if out.len() >= limit || depth > MAX_SCAN_DEPTH || *visited >= MAX_SCAN_ENTRIES {
         return;
     }
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(canon_dir) = dir.canonicalize() else {
+        return;
+    };
+    if !canon_dir.starts_with(root) || !visited_dirs.insert(canon_dir.clone()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&canon_dir) else {
         return;
     };
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
     paths.sort();
     for path in paths {
-        if out.len() >= limit {
+        if out.len() >= limit || *visited >= MAX_SCAN_ENTRIES {
             break;
         }
+        *visited += 1;
+        // Do not follow symlinks or junctions out of the workspace.
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_dir() {
+        if meta.is_dir() {
             if SKIP_DIRS.contains(&name) {
                 continue;
             }
-            collect_files(root, &path, out, limit);
-        } else if path.is_file() {
+            collect_files(root, &path, out, limit, depth + 1, visited, visited_dirs);
+        } else if meta.is_file() {
             if let Ok(rel) = path.strip_prefix(root) {
                 out.push(rel.to_string_lossy().replace('\\', "/"));
             }
@@ -69,12 +94,17 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
 
 pub fn list_files_impl(root: &Path, subdir: Option<&str>, limit: usize) -> Result<String, String> {
     let cap = limit.clamp(1, 500);
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {e}"))?;
     let start = match subdir {
         Some(s) if !s.trim().is_empty() && s.trim() != "." => resolve_safe_path(root, s.trim())?,
-        _ => root.to_path_buf(),
+        _ => canon_root.clone(),
     };
     let mut files = Vec::new();
-    collect_files(root, &start, &mut files, cap);
+    let mut visited = 0usize;
+    let mut visited_dirs = std::collections::HashSet::new();
+    collect_files(&canon_root, &start, &mut files, cap, 0, &mut visited, &mut visited_dirs);
     if files.is_empty() {
         return Ok("(no files found)".into());
     }
@@ -101,15 +131,28 @@ pub fn search_text_impl(root: &Path, query: &str, max_results: usize) -> Result<
     }
     let q_lower = q.to_lowercase();
     let cap = max_results.clamp(1, 100);
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace root: {e}"))?;
     let mut files = Vec::new();
-    collect_files(root, root, &mut files, 500);
+    let mut visited = 0usize;
+    let mut visited_dirs = std::collections::HashSet::new();
+    collect_files(&canon_root, &canon_root, &mut files, 500, 0, &mut visited, &mut visited_dirs);
 
     let mut hits = Vec::new();
     for rel in files {
         if hits.len() >= cap {
             break;
         }
-        let full = root.join(&rel);
+        let Ok(full) = resolve_safe_path(root, &rel) else {
+            continue;
+        };
+        let Ok(meta) = fs::metadata(&full) else {
+            continue;
+        };
+        if meta.len() > 2 * 1024 * 1024 {
+            continue;
+        }
         let Ok(content) = fs::read_to_string(&full) else {
             continue;
         };
@@ -154,12 +197,17 @@ pub fn vcs_status_impl(root: &Path) -> Result<String, String> {
 
 pub fn write_file_atomic_impl(root: &Path, rel_path: &str, content: &str) -> Result<String, String> {
     let rel = Path::new(rel_path);
-    if rel.is_absolute() {
+    if rel_path.contains('\0') {
+        return Err("NUL bytes are not allowed in paths.".into());
+    }
+    if rel.is_absolute() || rel.has_root() {
         return Err("Absolute paths are not allowed; pass a workspace-relative path.".into());
     }
     for comp in rel.components() {
-        if matches!(comp, Component::ParentDir) {
-            return Err("Path traversal ('..') is not allowed.".into());
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir => return Err("Path traversal ('..') is not allowed.".into()),
+            _ => return Err("Unsupported path prefix.".into()),
         }
     }
     let file_name = rel
@@ -172,9 +220,22 @@ pub fn write_file_atomic_impl(root: &Path, rel_path: &str, content: &str) -> Res
     let parent_abs = if parent_rel.as_os_str().is_empty() {
         canon_root.clone()
     } else {
-        let joined = root.join(parent_rel);
-        fs::create_dir_all(&joined).map_err(|e| format!("Failed creating directories: {e}"))?;
-        joined
+        // Walk one directory component at a time, refusing to traverse existing symlinks.
+        let mut cursor = canon_root.clone();
+        for comp in parent_rel.components() {
+            if let Component::Normal(seg) = comp {
+                cursor.push(seg);
+                if let Ok(meta) = fs::symlink_metadata(&cursor) {
+                    if meta.file_type().is_symlink() {
+                        return Err("Refusing to write through a symlinked directory.".into());
+                    }
+                } else {
+                    fs::create_dir_all(&cursor)
+                        .map_err(|e| format!("Failed creating directories: {e}"))?;
+                }
+            }
+        }
+        cursor
             .canonicalize()
             .map_err(|e| format!("Invalid parent directory: {e}"))?
     };
@@ -182,8 +243,55 @@ pub fn write_file_atomic_impl(root: &Path, rel_path: &str, content: &str) -> Res
         return Err("Resolved path escapes workspace root.".into());
     }
     let target = parent_abs.join(file_name);
-    let tmp = parent_abs.join(format!("{}.zd-tmp", file_name.to_string_lossy()));
-    fs::write(&tmp, content.as_bytes()).map_err(|e| format!("Failed writing temp file: {e}"))?;
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite a symlink.".into());
+        }
+        if !meta.is_file() {
+            return Err("Target exists and is not a regular file.".into());
+        }
+    }
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut tmp_path = None;
+    let mut tmp_file = None;
+    for attempt in 0..8u32 {
+        let candidate = parent_abs.join(format!(
+            ".{}.zd-tmp.{}.{}.{}",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            nanos,
+            attempt
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                tmp_path = Some(candidate);
+                tmp_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed creating temp file: {e}")),
+        }
+    }
+    let (Some(tmp), Some(mut file)) = (tmp_path, tmp_file) else {
+        return Err("Could not allocate a unique temp file.".into());
+    };
+    let write_res = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed writing temp file: {e}"));
+    }
     if let Err(e) = fs::rename(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed renaming temp file: {e}"));

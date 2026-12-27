@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ai/mcp_router.hpp"
 #include "core/version.hpp"
@@ -178,13 +178,18 @@ std::vector<McpToolSpec> McpRouter::listTools() const {
 }
 
 json McpRouter::handleJsonRpc(const json& request) const {
-    const json id = request.contains("id") ? request["id"] : json(nullptr);
-    if (!request.is_object() || request.value("jsonrpc", std::string{}) != "2.0") {
+    const json id = (request.is_object() && request.contains("id")) ? request["id"] : json(nullptr);
+    const bool validEnvelope = request.is_object() &&
+                               request.contains("jsonrpc") && request["jsonrpc"].is_string() &&
+                               request["jsonrpc"].get<std::string>() == "2.0" &&
+                               request.contains("method") && request["method"].is_string();
+    if (!validEnvelope) {
         return makeError(id, -32600, "Invalid JSON-RPC 2.0 request");
     }
 
-    const std::string method = request.value("method", std::string{});
-    const json params = request.value("params", json::object());
+    const std::string method = request["method"].get<std::string>();
+    const json params = (request.contains("params") && request["params"].is_object())
+                            ? request["params"] : json::object();
 
     if (method == "initialize") {
         return {
@@ -211,8 +216,12 @@ json McpRouter::handleJsonRpc(const json& request) const {
     }
 
     if (method == "tools/call") {
-        const std::string toolName = params.value("name", std::string{});
-        const json toolArgs = params.value("arguments", json::object());
+        if (!params.contains("name") || !params["name"].is_string()) {
+            return makeError(id, -32602, "tools/call requires string 'name'");
+        }
+        const std::string toolName = params["name"].get<std::string>();
+        const json toolArgs = (params.contains("arguments") && params["arguments"].is_object())
+                                  ? params["arguments"] : json::object();
         auto it = tools_.find(toolName);
         if (it == tools_.end()) {
             return makeError(id, -32601, "Unknown MCP tool: " + toolName);

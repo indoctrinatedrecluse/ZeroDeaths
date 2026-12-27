@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 //
 // CDCL SAT compatibility solver powered by `resolvo` (BSD-3-Clause, prefix-dev/resolvo).
 // Models enabled extensions plus available compiler/SDK installations as solvables

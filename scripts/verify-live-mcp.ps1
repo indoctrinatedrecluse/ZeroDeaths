@@ -1,5 +1,5 @@
-﻿# Copyright 2026 ZeroDeaths Contributors
-# SPDX-License-Identifier: Apache-2.0
+﻿# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
 # Verifies real rmcp MCP stdio server handshake & tool discovery on zd-ai.exe --mcp-stdio.
 
 $ErrorActionPreference = "Stop"

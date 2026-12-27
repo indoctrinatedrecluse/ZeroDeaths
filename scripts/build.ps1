@@ -1,5 +1,5 @@
-# Copyright 2026 ZeroDeaths Contributors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
 <#
 .SYNOPSIS
   Configures, builds, optionally tests, and runs the Zero Deaths C/C++ IDE on Windows.

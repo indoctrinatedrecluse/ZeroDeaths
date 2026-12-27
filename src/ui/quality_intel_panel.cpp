@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ui/quality_intel_panel.hpp"
 
@@ -79,7 +79,7 @@ void QualityIntelPanel::renderAstGrepTab() {
             ImGui::SameLine();
             if (ImGui::SmallButton(("Apply##ag" + std::to_string(i)).c_str())) {
                 auto r = zd::intel::AstGrepClient::applyReplacementAtomic(
-                    m, replaceBuf_, preservation_);
+                    m, replaceBuf_, preservation_, workspaceRoot_);
                 statusMsg_ = r.ok ? "Applied rewrite atomically (WAL backup saved)" : r.error;
             }
         }

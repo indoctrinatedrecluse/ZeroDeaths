@@ -14,5 +14,9 @@
   ],
   "ownsTargets": [
     "snippet_provider"
-  ]
+  ],
+  "requiresExtensions": [],
+  "requiresCompilers": [],
+  "requiresSdks": [],
+  "conflictsWith": []
 }

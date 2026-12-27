@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
 // Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "docs/doc_preview.hpp"
 
 #include <algorithm>
@@ -400,7 +401,7 @@ std::vector<PreviewBlock> parseMarkdown(const std::string& src) {
             PreviewBlock blk;
             blk.kind = BlockKind::NumberedItem;
             blk.level = static_cast<int>(indent / 2);
-            blk.number = std::stoi(afterIndent.substr(0, d));
+            blk.number = zd::util::parseIntOr(afterIndent.substr(0, d), 0);
             blk.inlines = parseMarkdownInlines(trim(afterIndent.substr(d + 2)));
             blocks.push_back(std::move(blk));
             ++i;

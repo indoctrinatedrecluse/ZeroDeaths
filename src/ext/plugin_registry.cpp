@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ext/plugin_registry.hpp"
 
@@ -27,6 +27,14 @@ void PluginRegistry::registerCommand(CommandEntry entry) {
     commands_[key] = std::move(entry);
 }
 
+bool PluginRegistry::unregisterCommand(const std::string& id) {
+    return commands_.erase(id) > 0;
+}
+
+bool PluginRegistry::hasCommand(const std::string& id) const {
+    return commands_.find(id) != commands_.end();
+}
+
 bool PluginRegistry::executeCommand(const std::string& id) const {
     auto it = commands_.find(id);
     if (it == commands_.end() || !it->second.handler) {
@@ -52,11 +60,33 @@ std::vector<CommandEntry> PluginRegistry::searchCommands(const std::string& quer
     return out;
 }
 
-void PluginRegistry::subscribeHook(const std::string& hookName, HookHandler handler) {
+HookHandle PluginRegistry::subscribeHook(const std::string& hookName, HookHandler handler) {
     if (hookName.empty() || !handler) {
-        return;
+        return 0;
     }
-    hooks_[hookName].push_back(std::move(handler));
+    const HookHandle handle = nextHookHandle_++;
+    hooks_[hookName].push_back({handle, std::move(handler)});
+    return handle;
+}
+
+bool PluginRegistry::unsubscribeHook(const std::string& hookName, HookHandle handle) {
+    if (handle == 0) {
+        return false;
+    }
+    auto it = hooks_.find(hookName);
+    if (it == hooks_.end()) {
+        return false;
+    }
+    auto& list = it->second;
+    const auto oldSize = list.size();
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [handle](const HookEntry& e) { return e.handle == handle; }),
+               list.end());
+    const bool removed = list.size() != oldSize;
+    if (list.empty()) {
+        hooks_.erase(it);
+    }
+    return removed;
 }
 
 std::size_t PluginRegistry::emitHook(const HookEvent& event) const {
@@ -64,10 +94,16 @@ std::size_t PluginRegistry::emitHook(const HookEvent& event) const {
     if (it == hooks_.end()) {
         return 0;
     }
-    for (const auto& cb : it->second) {
-        cb(event);
+    // Copy so a handler may safely subscribe/unsubscribe while the hook is firing.
+    const auto handlers = it->second;
+    std::size_t delivered = 0;
+    for (const auto& entry : handlers) {
+        if (entry.handler) {
+            entry.handler(event);
+            ++delivered;
+        }
     }
-    return it->second.size();
+    return delivered;
 }
 
 } // namespace zd::ext

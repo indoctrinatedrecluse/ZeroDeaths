@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
@@ -46,6 +46,7 @@ struct SessionLaunchSpec {
     SessionKind kind = SessionKind::Tool;
     std::string executable;
     std::vector<std::string> args;
+    std::wstring rawCommandLine; // When non-empty, passed verbatim to CreateProcessW (e.g. cmd.exe /c scripts)
     std::filesystem::path workingDirectory;
     bool usePseudoConsole = false; // ConPTY on Windows for interactive shells
     std::uint16_t cols = 120;
@@ -125,6 +126,10 @@ class SessionManager {
         void* stdinWrite = nullptr;
         void* stdoutRead = nullptr;
         void* pseudoConsole = nullptr;
+#else
+        int posixPid = -1;
+        int stdinFd = -1;
+        int stdoutFd = -1;
 #endif
         std::thread readerThread;
 

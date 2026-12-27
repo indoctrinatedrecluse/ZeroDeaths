@@ -292,13 +292,24 @@ bool MemRegsInspector::loadPins(const std::filesystem::path& path) {
     if (doc.is_discarded() || !doc.is_array()) return false;
 
     pins_.clear();
-    for (const auto& item : doc) {
-        if (!item.is_object()) continue;
-        MemoryWatchPin p;
-        p.label = item.value("label", std::string{});
-        p.exprOrAddress = item.value("exprOrAddress", std::string{});
-        p.byteCount = item.value("byteCount", std::size_t{64});
-        if (!p.exprOrAddress.empty()) pins_.push_back(std::move(p));
+    try {
+        for (const auto& item : doc) {
+            if (!item.is_object()) continue;
+            MemoryWatchPin p;
+            p.label = (item.contains("label") && item["label"].is_string())
+                          ? item["label"].get<std::string>() : std::string{};
+            p.exprOrAddress = (item.contains("exprOrAddress") && item["exprOrAddress"].is_string())
+                                  ? item["exprOrAddress"].get<std::string>() : std::string{};
+            p.byteCount = (item.contains("byteCount") && item["byteCount"].is_number_unsigned())
+                              ? item["byteCount"].get<std::size_t>()
+                              : ((item.contains("byteCount") && item["byteCount"].is_number_integer() &&
+                                  item["byteCount"].get<std::int64_t>() > 0)
+                                     ? static_cast<std::size_t>(item["byteCount"].get<std::int64_t>())
+                                     : std::size_t{64});
+            if (!p.exprOrAddress.empty()) pins_.push_back(std::move(p));
+        }
+    } catch (...) {
+        return false;
     }
     return true;
 }

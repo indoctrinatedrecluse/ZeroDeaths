@@ -47,11 +47,17 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
 
+#ifndef ZD_APP_VERSION
+#define ZD_APP_VERSION "0.4.0"
+#endif
+#define ZD_WIDEN_IMPL(x) L##x
+#define ZD_WIDEN(x) ZD_WIDEN_IMPL(x)
+
 namespace fs = std::filesystem;
 
 namespace {
 
-constexpr const wchar_t* kAppVersion = L"0.4.0";
+constexpr const wchar_t* kAppVersion = ZD_WIDEN(ZD_APP_VERSION);
 constexpr const wchar_t* kInstallRegKey = L"Software\\ZeroDeaths";
 constexpr const wchar_t* kUninstallRegKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ZeroDeaths";
 constexpr const char kSfxMagic[8] = {'Z', 'D', 'S', 'E', 'T', 'U', 'P', '1'};
@@ -210,9 +216,20 @@ bool extractZipHidden(const fs::path& zipPath, const fs::path& destDir) {
     }
 
     // Fallback: PowerShell Expand-Archive (also completely hidden)
+    auto psSingleQuote = [](const std::wstring& s) {
+        std::wstring out;
+        out.reserve(s.size() + 8);
+        for (wchar_t c : s) {
+            out.push_back(c);
+            if (c == L'\'') out.push_back(L'\'');
+        }
+        return out;
+    };
+    const std::wstring zipPs = psSingleQuote(zipPath.wstring());
+    const std::wstring destPs = psSingleQuote(destDir.wstring());
     std::wstring psCmd = L"powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "
-                         L"\"Expand-Archive -LiteralPath '" + zipPath.wstring() +
-                         L"' -DestinationPath '" + destDir.wstring() + L"' -Force\"";
+                         L"\"Expand-Archive -LiteralPath '" + zipPs +
+                         L"' -DestinationPath '" + destPs + L"' -Force\"";
     return runHiddenAndWait(std::move(psCmd), code) && code == 0;
 }
 
@@ -627,7 +644,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 DEFAULT_CHARSET, OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS,
                                 CLEARTYPE_QUALITY, VARIABLE_PITCH, L"Segoe UI");
 
-        HWND hTitle = CreateWindowW(L"STATIC", L"ZERO DEATHS  —  SETUP v0.4.0",
+        const std::wstring title = std::wstring(L"ZERO DEATHS  —  SETUP v") + kAppVersion;
+        HWND hTitle = CreateWindowW(L"STATIC", title.c_str(),
                                     WS_VISIBLE | WS_CHILD, 24, 18, 490, 34, hwnd, nullptr, nullptr, nullptr);
         SendMessageW(hTitle, WM_SETFONT, reinterpret_cast<WPARAM>(gTitleFont), TRUE);
 
@@ -793,7 +811,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     const int w = 552, h = 420;
     const int sx = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
     const int sy = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"Zero Deaths Setup v0.4.0",
+    const std::wstring windowTitle = std::wstring(L"Zero Deaths Setup v") + kAppVersion;
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, windowTitle.c_str(),
                                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                                 sx, sy, w, h, nullptr, nullptr, hInst, nullptr);
     ShowWindow(hwnd, nCmdShow);

@@ -1,7 +1,9 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/actions_studio.hpp"
+
+#include "util/win_proc.hpp"
 
 #include "json.hpp"
 
@@ -29,17 +31,6 @@ struct ProcOutput {
     std::string stderrText;
 };
 
-std::string quoteArg(const std::string& arg) {
-    if (arg.find_first_of(" \t\"") == std::string::npos) return arg;
-    std::string out = "\"";
-    for (char c : arg) {
-        if (c == '"') out += "\\\"";
-        else out.push_back(c);
-    }
-    out.push_back('"');
-    return out;
-}
-
 ProcOutput runGhCommand(const std::filesystem::path& cwd,
                         const std::string& ghExe,
                         const std::vector<std::string>& args,
@@ -50,87 +41,11 @@ ProcOutput runGhCommand(const std::filesystem::path& cwd,
         return res;
     }
 #ifdef _WIN32
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE outR = nullptr, outW = nullptr;
-    HANDLE errR = nullptr, errW = nullptr;
-    if (!CreatePipe(&outR, &outW, &sa, 0)) {
-        res.stderrText = "Failed to create stdout pipe.";
-        return res;
-    }
-    if (!CreatePipe(&errR, &errW, &sa, 0)) {
-        CloseHandle(outR);
-        CloseHandle(outW);
-        res.stderrText = "Failed to create stderr pipe.";
-        return res;
-    }
-    SetHandleInformation(outR, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(errR, HANDLE_FLAG_INHERIT, 0);
-
-    std::string cmd = quoteArg(ghExe);
-    for (const auto& a : args) {
-        cmd.push_back(' ');
-        cmd += quoteArg(a);
-    }
-
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outW;
-    si.hStdError = errW;
-    si.hStdInput = nullptr;
-
-    PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW, nullptr,
-                                   cwd.empty() ? nullptr : cwd.string().c_str(),
-                                   &si, &pi);
-    CloseHandle(outW);
-    CloseHandle(errW);
-    if (!ok) {
-        CloseHandle(outR);
-        CloseHandle(errR);
-        res.stderrText = "Failed to launch gh CLI.";
-        return res;
-    }
-    res.started = true;
-
-    auto drainPipe = [](HANDLE h, std::string& dst) {
-        DWORD avail = 0;
-        char buf[4096];
-        while (PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-            DWORD n = 0;
-            const DWORD want = std::min<DWORD>(avail, sizeof(buf));
-            if (!ReadFile(h, buf, want, &n, nullptr) || n == 0) break;
-            dst.append(buf, n);
-        }
-    };
-
-    const DWORD startTick = GetTickCount();
-    while (true) {
-        drainPipe(outR, res.stdoutText);
-        drainPipe(errR, res.stderrText);
-        const DWORD waitRes = WaitForSingleObject(pi.hProcess, 40);
-        if (waitRes == WAIT_OBJECT_0) break;
-        if (GetTickCount() - startTick > timeoutMs) {
-            TerminateProcess(pi.hProcess, 1);
-            res.stderrText = "gh command timed out.";
-            break;
-        }
-    }
-    drainPipe(outR, res.stdoutText);
-    drainPipe(errR, res.stderrText);
-
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    res.exitCode = static_cast<int>(code);
-
-    CloseHandle(outR);
-    CloseHandle(errR);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    const auto out = zd::util::runProcessCapture(ghExe, args, cwd, timeoutMs);
+    res.started = out.started;
+    res.exitCode = out.exitCode;
+    res.stdoutText = out.stdoutText;
+    res.stderrText = out.stderrText;
 #else
     (void)cwd; (void)args; (void)timeoutMs;
     res.stderrText = "gh subprocess helper is currently Windows-only.";

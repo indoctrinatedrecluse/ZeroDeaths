@@ -31,19 +31,92 @@ namespace {
 
 using json = nlohmann::json;
 
-std::vector<int> parseSemver(const std::string& raw) {
-    std::vector<int> parts;
-    std::string cur;
-    for (unsigned char c : raw) {
-        if (std::isdigit(c)) cur.push_back(static_cast<char>(c));
-        else if (!cur.empty()) {
-            parts.push_back(std::atoi(cur.c_str()));
-            cur.clear();
-        }
+struct SemverParts {
+    long long major = 0;
+    long long minor = 0;
+    long long patch = 0;
+    std::string prerelease;
+};
+
+std::string trimCopy(std::string s) {
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    return s;
+}
+
+long long parseVersionNumber(const std::string& s) {
+    long long v = 0;
+    for (unsigned char c : s) {
+        if (!std::isdigit(c)) return -1;
+        v = v * 10 + (c - '0');
+        if (v > 1000000000LL) return -1;
     }
-    if (!cur.empty()) parts.push_back(std::atoi(cur.c_str()));
-    while (parts.size() < 3) parts.push_back(0);
-    return parts;
+    return s.empty() ? -1 : v;
+}
+
+bool parseSemver(const std::string& raw, SemverParts& out) {
+    std::string s = trimCopy(raw);
+    if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(s.begin());
+    const std::size_t plus = s.find('+');
+    if (plus != std::string::npos) s.resize(plus);
+    const std::size_t dash = s.find('-');
+    if (dash != std::string::npos) {
+        out.prerelease = s.substr(dash + 1);
+        s.resize(dash);
+    }
+    std::vector<std::string> parts;
+    std::size_t start = 0;
+    while (start <= s.size()) {
+        const std::size_t dot = s.find('.', start);
+        if (dot == std::string::npos) {
+            parts.push_back(s.substr(start));
+            break;
+        }
+        parts.push_back(s.substr(start, dot - start));
+        start = dot + 1;
+    }
+    if (parts.empty() || parts.size() > 3) return false;
+    const long long nums[3] = {
+        parseVersionNumber(parts[0]),
+        parts.size() > 1 ? parseVersionNumber(parts[1]) : 0,
+        parts.size() > 2 ? parseVersionNumber(parts[2]) : 0,
+    };
+    if (nums[0] < 0 || nums[1] < 0 || nums[2] < 0) return false;
+    out.major = nums[0];
+    out.minor = nums[1];
+    out.patch = nums[2];
+    return true;
+}
+
+int comparePrerelease(const std::string& a, const std::string& b) {
+    if (a.empty() && b.empty()) return 0;
+    if (a.empty()) return 1;  // release > prerelease
+    if (b.empty()) return -1;
+    std::size_t ia = 0, ib = 0;
+    while (ia <= a.size() || ib <= b.size()) {
+        std::size_t da = a.find('.', ia);
+        if (da == std::string::npos) da = a.size();
+        std::size_t db = b.find('.', ib);
+        if (db == std::string::npos) db = b.size();
+        const std::string pa = (ia < a.size()) ? a.substr(ia, da - ia) : std::string{};
+        const std::string pb = (ib < b.size()) ? b.substr(ib, db - ib) : std::string{};
+        if (pa.empty() && pb.empty()) return 0;
+        if (pa.empty()) return -1;
+        if (pb.empty()) return 1;
+        const bool na = parseVersionNumber(pa) >= 0;
+        const bool nb = parseVersionNumber(pb) >= 0;
+        if (na && nb) {
+            const long long va = parseVersionNumber(pa), vb = parseVersionNumber(pb);
+            if (va != vb) return va < vb ? -1 : 1;
+        } else if (na != nb) {
+            return na ? -1 : 1;
+        } else if (pa != pb) {
+            return pa < pb ? -1 : 1;
+        }
+        ia = da + 1;
+        ib = db + 1;
+    }
+    return 0;
 }
 
 std::size_t writeStringCb(char* ptr, std::size_t size, std::size_t nmemb, void* ud) {
@@ -71,16 +144,13 @@ std::filesystem::path tempUpdateDir() {
 } // namespace
 
 bool AutoUpdater::isNewerVersion(const std::string& currentVer, const std::string& latestVer) {
-    const auto a = parseSemver(currentVer);
-    const auto b = parseSemver(latestVer);
-    const std::size_t n = std::max(a.size(), b.size());
-    for (std::size_t i = 0; i < n; ++i) {
-        const int av = (i < a.size()) ? a[i] : 0;
-        const int bv = (i < b.size()) ? b[i] : 0;
-        if (bv > av) return true;
-        if (bv < av) return false;
-    }
-    return false;
+    SemverParts a, b;
+    if (!parseSemver(latestVer, b)) return false;
+    if (!parseSemver(currentVer, a)) return false;
+    if (b.major != a.major) return b.major > a.major;
+    if (b.minor != a.minor) return b.minor > a.minor;
+    if (b.patch != a.patch) return b.patch > a.patch;
+    return comparePrerelease(a.prerelease, b.prerelease) < 0;
 }
 
 UpdateInfo AutoUpdater::parseReleaseJson(const std::string& jsonText, const std::string& currentVer) {
@@ -92,35 +162,42 @@ UpdateInfo AutoUpdater::parseReleaseJson(const std::string& jsonText, const std:
         info.error = "Invalid release JSON response.";
         return info;
     }
+    auto strField = [](const json& obj, const char* key, const std::string& fallback = {}) {
+        if (!obj.contains(key) || !obj[key].is_string()) return fallback;
+        return obj[key].get<std::string>();
+    };
     if (j.contains("message") && !j.contains("tag_name")) {
-        info.error = j.value("message", std::string{"No release published yet."});
+        info.error = strField(j, "message", "No release published yet.");
         return info;
     }
-    std::string tag = j.value("tag_name", std::string{});
+    std::string tag = strField(j, "tag_name");
     if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag = tag.substr(1);
     info.latestVersion = tag;
-    info.releaseTitle = j.value("name", tag);
-    info.releaseNotesMarkdown = j.value("body", std::string{"No release notes provided."});
-    info.htmlUrl = j.value("html_url", std::string{});
+    info.releaseTitle = strField(j, "name", tag);
+    info.releaseNotesMarkdown = strField(j, "body", "No release notes provided.");
+    info.htmlUrl = strField(j, "html_url");
     info.updateAvailable = !tag.empty() && isNewerVersion(currentVer, tag);
 
     if (j.contains("assets") && j["assets"].is_array()) {
         for (const auto& a : j["assets"]) {
             if (!a.is_object()) continue;
-            const std::string name = a.value("name", std::string{});
+            const std::string name = strField(a, "name");
             if (name == "SHA256SUMS.txt") {
-                info.sha256SumsUrl = a.value("browser_download_url", std::string{});
+                info.sha256SumsUrl = strField(a, "browser_download_url");
                 continue;
             }
             // Prefer Setup installer exe over portable zip
-            if (name.find("Setup") != std::string::npos && name.find(".exe") != std::string::npos) {
+            const bool isExe = name.find("Setup") != std::string::npos && name.find(".exe") != std::string::npos;
+            if (isExe) {
                 info.assetName = name;
-                info.downloadUrl = a.value("browser_download_url", std::string{});
-                info.assetSizeBytes = a.value("size", static_cast<std::uint64_t>(0));
+                info.downloadUrl = strField(a, "browser_download_url");
+                info.assetSizeBytes = (a.contains("size") && a["size"].is_number_unsigned())
+                    ? a["size"].get<std::uint64_t>() : 0;
             } else if (info.downloadUrl.empty() && name.find(".zip") != std::string::npos) {
                 info.assetName = name;
-                info.downloadUrl = a.value("browser_download_url", std::string{});
-                info.assetSizeBytes = a.value("size", static_cast<std::uint64_t>(0));
+                info.downloadUrl = strField(a, "browser_download_url");
+                info.assetSizeBytes = (a.contains("size") && a["size"].is_number_unsigned())
+                    ? a["size"].get<std::uint64_t>() : 0;
             }
         }
     }
@@ -316,6 +393,9 @@ UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 12L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
     long code = 0;
     const CURLcode rc = curl_easy_perform(curl);
@@ -341,6 +421,9 @@ UpdateInfo AutoUpdater::checkForUpdates(const std::string& currentVer) const {
             curl_easy_setopt(c2, CURLOPT_WRITEDATA, &sumsBody);
             curl_easy_setopt(c2, CURLOPT_TIMEOUT, 10L);
             curl_easy_setopt(c2, CURLOPT_FOLLOWLOCATION, 1L);
+            curl_easy_setopt(c2, CURLOPT_MAXREDIRS, 5L);
+            curl_easy_setopt(c2, CURLOPT_PROTOCOLS_STR, "https");
+            curl_easy_setopt(c2, CURLOPT_REDIR_PROTOCOLS_STR, "https");
             curl_easy_setopt(c2, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
             if (curl_easy_perform(c2) == CURLE_OK) {
                 info.expectedSha256 = lookupSha256InSums(sumsBody, info.assetName);
@@ -388,6 +471,9 @@ bool AutoUpdater::downloadUpdate(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progressCb);
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 300L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-Updater/" ZD_APP_VERSION);
     const CURLcode rc = curl_easy_perform(curl);
@@ -401,32 +487,38 @@ bool AutoUpdater::downloadUpdate(const std::string& url,
         progress.error = (rc != CURLE_OK) ? curl_easy_strerror(rc) : ("HTTP " + std::to_string(code));
         std::filesystem::remove(destPath, ec);
     } else {
-        bool verified = true;
-        if (!expectedSha256.empty()) {
+        bool verified = false;
+        std::string expectedLower = expectedSha256;
+        std::transform(expectedLower.begin(), expectedLower.end(), expectedLower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const bool shaFormatOk = expectedLower.size() == 64 &&
+            std::all_of(expectedLower.begin(), expectedLower.end(),
+                        [](unsigned char c) { return std::isxdigit(c) != 0; });
+        if (!shaFormatOk) {
+            ok = false;
+            progress.error = "Update rejected: missing or malformed SHA-256 checksum from release metadata.";
+            std::filesystem::remove(destPath, ec);
+        } else {
             const std::string actual = computeFileSha256(destPath);
-            if (!actual.empty() && actual != expectedSha256) {
+            if (actual.empty() || actual != expectedLower) {
                 ok = false;
-                verified = false;
-                progress.error = "SHA-256 verification failed! Expected " + expectedSha256.substr(0, 12) +
-                                 "..., got " + actual.substr(0, 12) + "...";
+                progress.error = "SHA-256 verification failed! Expected " + expectedLower.substr(0, 12) +
+                                 "..., got " + (actual.empty() ? std::string("<unreadable>") : actual.substr(0, 12)) + "...";
                 std::filesystem::remove(destPath, ec);
+            } else {
+                verified = true;
             }
         }
         if (ok && destPath.extension() == ".exe") {
             const auto sig = verifyInstallerSignature(destPath);
-            if (sig.hashMismatch) {
+            if (!sig.ok) {
                 ok = false;
                 verified = false;
                 progress.error = sig.message;
                 std::filesystem::remove(destPath, ec);
-            } else {
-                verified = verified && sig.ok;
-                if (!sig.ok) {
-                    progress.error = sig.message;
-                }
             }
         }
-        progress.verified.store(verified);
+        progress.verified.store(verified && ok);
     }
     progress.ok.store(ok);
     progress.active.store(false);
@@ -436,8 +528,8 @@ bool AutoUpdater::downloadUpdate(const std::string& url,
 
 bool AutoUpdater::launchInstallerAndCleanup(const std::filesystem::path& installerPath) {
 #ifdef _WIN32
-    const std::string params = "/UPDATE /CLEANUP \"" + installerPath.string() + "\"";
-    HINSTANCE h = ShellExecuteA(nullptr, "open", installerPath.string().c_str(),
+    const std::wstring params = L"/UPDATE /CLEANUP \"" + installerPath.wstring() + L"\"";
+    HINSTANCE h = ShellExecuteW(nullptr, L"open", installerPath.wstring().c_str(),
                                 params.c_str(), nullptr, SW_SHOWNORMAL);
     return reinterpret_cast<std::intptr_t>(h) > 32;
 #else

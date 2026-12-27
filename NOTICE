@@ -1,6 +1,6 @@
 Zero Deaths C/C++ IDE
-Copyright 2026 ZeroDeaths Contributors
-Licensed under the Apache License, Version 2.0 (see LICENSE).
+Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+Proprietary — see LICENSE file.
 
 This product includes or interoperates with third-party open-source software.
 Full license matrix: THIRD_PARTY_NOTICES.md
@@ -16,14 +16,14 @@ Embedded / linked upstream components (ZD_ENABLE_TERMINAL=OFF):
 - nlohmann/json (https://github.com/nlohmann/json) — MIT License
 - stb_image.h (https://github.com/nothings/stb) — Public Domain / MIT License
 
-Companion AI sidecar (`sidecar/zd-ai/`, Apache-2.0):
+Companion AI sidecar (`sidecar/zd-ai/`, Proprietary):
 - agent-client-protocol (https://github.com/agentclientprotocol/rust-sdk) — Apache-2.0
 - rmcp (https://github.com/modelcontextprotocol/rust-sdk) — Apache-2.0
 - genai (https://github.com/jeremychone/rust-genai) — MIT OR Apache-2.0
 - tracing / tracing-subscriber (https://github.com/tokio-rs/tracing) — MIT
 - opentelemetry / opentelemetry_sdk / tracing-opentelemetry (https://github.com/open-telemetry/opentelemetry-rust) — Apache-2.0
 
-Conflict resolution sidecar (`sidecar/zd-resolve/`, Apache-2.0):
+Conflict resolution sidecar (`sidecar/zd-resolve/`, Proprietary):
 - petgraph (https://github.com/petgraph/petgraph) — MIT OR Apache-2.0
 - resolvo (https://github.com/prefix-dev/resolvo) — BSD-3-Clause
 - tracing / tracing-subscriber (https://github.com/tokio-rs/tracing) — MIT

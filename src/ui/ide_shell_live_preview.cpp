@@ -137,6 +137,7 @@ void IdeShell::openLiveDocPreview(const std::filesystem::path& filePath) {
     livePreviewKind_ = kind;
     livePreviewCachedVersion_ = -1;
     livePreviewCachedMtime_ = 0;
+    livePreviewTotalLines_ = 1;
     livePreviewBlocks_.clear();
     showDiffCanvas_ = false;
     welcome_.visible = false;
@@ -151,6 +152,7 @@ void IdeShell::closeLiveDocPreview() {
     livePreviewBlocks_.clear();
     livePreviewCachedVersion_ = -1;
     livePreviewCachedMtime_ = 0;
+    livePreviewTotalLines_ = 1;
 }
 
 void IdeShell::renderLivePreviewPane() {
@@ -176,13 +178,14 @@ void IdeShell::renderLivePreviewPane() {
             if (liveVer != livePreviewCachedVersion_) {
                 sourceText = api->text();
                 livePreviewBlocks_ = zd::docs::parseDocForPreview(livePreviewKind_, sourceText);
+                livePreviewTotalLines_ =
+                    std::max(1, static_cast<int>(std::count(sourceText.begin(), sourceText.end(), '\n')) + 1);
                 livePreviewCachedVersion_ = liveVer;
             }
             if (livePreviewSyncScroll_) {
                 int col = 0;
                 api->getCaret(caretRow, col);
-                const std::string buf = api->text();
-                totalLines = std::max(1, static_cast<int>(std::count(buf.begin(), buf.end(), '\n')) + 1);
+                totalLines = livePreviewTotalLines_;
             }
         }
     }
@@ -234,6 +237,7 @@ void IdeShell::renderLivePreviewPane() {
         if (ImGui::SmallButton("Refresh")) {
             livePreviewCachedVersion_ = -1;
             livePreviewCachedMtime_ = 0;
+            livePreviewTotalLines_ = 1;
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Close")) {

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "events/event_hub.hpp"
 #include "extensions/env_profiles.hpp"
@@ -97,9 +97,19 @@ int main() {
     writeFile(fMiss, "int miss();\n");
     auto licRep = lic.scanFiles(tmpDir, {fOk, fMiss}, coord, &pulse);
     check(licRep.compliant == 1 && licRep.missing == 1, "LicenseChecker finds missing SPDX header");
-    check(lic.prependApacheHeaderAtomic(fMiss, pres, coord, pulse, &err), "prependApacheHeaderAtomic succeeds");
+    check(lic.prependProprietaryHeaderAtomic(fMiss, pres, coord, pulse, &err), "prependProprietaryHeaderAtomic succeeds");
     auto licRep2 = lic.scanFiles(tmpDir, {fOk, fMiss}, coord, &pulse);
-    check(licRep2.compliant == 2 && licRep2.missing == 0, "SPDX header compliant after fix");
+    check(licRep2.compliant == 2 && licRep2.missing == 0, "license header compliant after proprietary fix");
+    check(LicenseChecker::isPermissiveSpdx("Apache-2.0") && LicenseChecker::isPermissiveSpdx("MIT") &&
+              LicenseChecker::isPermissiveSpdx("(Apache-2.0 OR MIT) AND BSD-3-Clause") &&
+              LicenseChecker::isPermissiveSpdx("Apache-2.0 WITH LLVM-exception"),
+          "SPDX parser accepts exact permissive identifiers and expressions");
+    check(!LicenseChecker::isPermissiveSpdx("Apache-2.0x") &&
+              !LicenseChecker::isPermissiveSpdx("GPL-3.0-only") &&
+              !LicenseChecker::isPermissiveSpdx("Apache-2.0 WITH Unknown-exception") &&
+              !LicenseChecker::isPermissiveSpdx("Apache-2.0 WITH") &&
+              !LicenseChecker::isPermissiveSpdx(""),
+          "SPDX parser rejects partial/substring matches and dangling WITH");
 
     // 4. Hex Viewer
     HexViewer hex;

@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "extensions/format_studio.hpp"
 
 #include <algorithm>
@@ -73,8 +74,8 @@ bool FormatStudio::fromYaml(const std::string& yaml, ClangFormatConfig& out) {
         foundAny = true;
         if (key == "BasedOnStyle") out.basedOnStyle = val;
         else if (key == "Standard") out.standard = val;
-        else if (key == "IndentWidth") out.indentWidth = std::clamp(std::stoi(val), 1, 16);
-        else if (key == "ColumnLimit") out.columnLimit = std::clamp(std::stoi(val), 0, 300);
+        else if (key == "IndentWidth") out.indentWidth = std::clamp(zd::util::parseIntOr(val, out.indentWidth), 1, 16);
+        else if (key == "ColumnLimit") out.columnLimit = std::clamp(zd::util::parseIntOr(val, out.columnLimit), 0, 300);
         else if (key == "PointerAlignment") out.pointerAlignment = val;
         else if (key == "BreakBeforeBraces") out.breakBeforeBraces = val;
         else if (key == "UseTab") out.useTab = (val == "Always" || val == "ForIndentation");

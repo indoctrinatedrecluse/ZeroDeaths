@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "intel/scip_index.hpp"
 
@@ -85,55 +85,71 @@ bool ScipIndex::loadJson(const std::string& jsonText, std::string* errorOut) {
         return false;
     }
 
-    for (const auto& d : doc["documents"]) {
-        if (!d.is_object()) continue;
-        const std::string file = d.value("relative_path", d.value("path", std::string{}));
+    try {
+        for (const auto& d : doc["documents"]) {
+            if (!d.is_object()) continue;
+            auto strField = [](const json& j, const char* k, const std::string& def = {}) {
+                return (j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : def;
+            };
+            const std::string file = strField(d, "relative_path", strField(d, "path"));
 
-        if (d.contains("symbols") && d["symbols"].is_array()) {
-            for (const auto& s : d["symbols"]) {
-                if (!s.is_object()) continue;
-                SymbolRecord rec;
-                rec.symbol = s.value("symbol", std::string{});
-                rec.displayName = s.value("display_name", s.value("name", rec.symbol));
-                rec.kind = s.value("kind", std::string{});
-                rec.file = file;
-                rec.line = s.value("line", 0);
-                rec.column = s.value("column", 0);
-                if (s.contains("relationships") && s["relationships"].is_array()) {
-                    for (const auto& rel : s["relationships"]) {
-                        if (!rel.is_object()) continue;
-                        const std::string target = rel.value("symbol", std::string{});
-                        std::string kind = rel.value("kind", std::string{});
-                        if (kind.empty()) {
-                            if (rel.value("is_implementation", false)) kind = "implements";
-                            else if (rel.value("is_reference", false)) kind = "references";
-                            else kind = "related";
-                        }
-                        if (!target.empty()) {
-                            rec.relationships.push_back({target, kind});
+            if (d.contains("symbols") && d["symbols"].is_array()) {
+                for (const auto& s : d["symbols"]) {
+                    if (!s.is_object()) continue;
+                    SymbolRecord rec;
+                    rec.symbol = strField(s, "symbol");
+                    rec.displayName = strField(s, "display_name", strField(s, "name", rec.symbol));
+                    rec.kind = strField(s, "kind");
+                    rec.file = file;
+                    rec.line = (s.contains("line") && s["line"].is_number_integer()) ? s["line"].get<int>() : 0;
+                    rec.column = (s.contains("column") && s["column"].is_number_integer()) ? s["column"].get<int>() : 0;
+                    if (s.contains("relationships") && s["relationships"].is_array()) {
+                        for (const auto& rel : s["relationships"]) {
+                            if (!rel.is_object()) continue;
+                            const std::string target = strField(rel, "symbol");
+                            std::string kind = strField(rel, "kind");
+                            if (kind.empty()) {
+                                const bool isImpl = rel.contains("is_implementation") && rel["is_implementation"].is_boolean() &&
+                                                    rel["is_implementation"].get<bool>();
+                                const bool isRef = rel.contains("is_reference") && rel["is_reference"].is_boolean() &&
+                                                   rel["is_reference"].get<bool>();
+                                if (isImpl) kind = "implements";
+                                else if (isRef) kind = "references";
+                                else kind = "related";
+                            }
+                            if (!target.empty()) {
+                                rec.relationships.push_back({target, kind});
+                            }
                         }
                     }
+                    addSymbol(std::move(rec));
                 }
-                addSymbol(std::move(rec));
             }
-        }
 
-        if (d.contains("occurrences") && d["occurrences"].is_array()) {
-            for (const auto& o : d["occurrences"]) {
-                if (!o.is_object()) continue;
-                SymbolOccurrence occ;
-                occ.symbol = o.value("symbol", std::string{});
-                occ.file = file;
-                const int roles = o.value("symbol_roles", 0);
-                occ.isDefinition = (roles & kScipDefinitionRole) != 0 || o.value("is_definition", false);
-                if (o.contains("range") && o["range"].is_array() && o["range"].size() >= 2) {
-                    // SCIP range array is 0-based [startLine, startCol, ...]
-                    occ.line = o["range"][0].get<int>() + 1;
-                    occ.column = o["range"][1].get<int>() + 1;
+            if (d.contains("occurrences") && d["occurrences"].is_array()) {
+                for (const auto& o : d["occurrences"]) {
+                    if (!o.is_object()) continue;
+                    SymbolOccurrence occ;
+                    occ.symbol = strField(o, "symbol");
+                    occ.file = file;
+                    const int roles = (o.contains("symbol_roles") && o["symbol_roles"].is_number_integer())
+                                          ? o["symbol_roles"].get<int>() : 0;
+                    const bool isDefFlag = o.contains("is_definition") && o["is_definition"].is_boolean() &&
+                                           o["is_definition"].get<bool>();
+                    occ.isDefinition = (roles & kScipDefinitionRole) != 0 || isDefFlag;
+                    if (o.contains("range") && o["range"].is_array() && o["range"].size() >= 2 &&
+                        o["range"][0].is_number_integer() && o["range"][1].is_number_integer()) {
+                        // SCIP range array is 0-based [startLine, startCol, ...]
+                        occ.line = o["range"][0].get<int>() + 1;
+                        occ.column = o["range"][1].get<int>() + 1;
+                    }
+                    addOccurrence(std::move(occ));
                 }
-                addOccurrence(std::move(occ));
             }
         }
+    } catch (const std::exception& ex) {
+        if (errorOut) *errorOut = std::string("Malformed SCIP JSON: ") + ex.what();
+        return false;
     }
     return true;
 }

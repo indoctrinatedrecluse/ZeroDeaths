@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "extensions/doc_generator.hpp"
 
 #include <algorithm>
@@ -94,7 +95,7 @@ std::vector<DoxygenWarning> DocGenerator::parseWarnings(const std::string& rawOu
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::smatch m;
         if (std::regex_match(line, m, kWarnRe)) {
-            out.push_back({m[1].str(), std::stoi(m[2].str()), m[3].str()});
+            out.push_back({m[1].str(), zd::util::parseIntOr(m[2].str(), 0), m[3].str()});
         }
     }
     return out;

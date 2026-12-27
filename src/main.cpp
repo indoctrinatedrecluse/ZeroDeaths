@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ai/acp_session.hpp"
 #include "ai/mcp_router.hpp"
@@ -281,6 +281,14 @@ int main(int argc, char** argv) {
     plugins.registerCommand({"zd.rescan", "Workspace: Rescan Project & Toolchain", "Workspace", [&]() {
         shell.refreshToolchain();
         if (!workbench.projectRoot.empty()) shell.setWorkspaceRoot(workbench.projectRoot);
+        return true;
+    }});
+    plugins.registerCommand({"zd.workspace.trust", "Workspace: Trust This Workspace", "Workspace", [&]() {
+        shell.trustCurrentWorkspace(true);
+        return true;
+    }});
+    plugins.registerCommand({"zd.workspace.untrust", "Workspace: Revoke Workspace Trust", "Workspace", [&]() {
+        shell.trustCurrentWorkspace(false);
         return true;
     }});
 

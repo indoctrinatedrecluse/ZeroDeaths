@@ -1,10 +1,12 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ui/vcs_studio_panel.hpp"
 
 #include <imgui.h>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 
@@ -58,25 +60,27 @@ void VcsStudioPanel::openDiffForFile(const std::string& relativePath) {
     activeAstDiff_.clear();
     activeDifftasticText_.clear();
 
-    if (diffMode_ == zd::diff::DiffMode::DiffmanticAst && !diffmanticExe_.empty()) {
-        const auto tmpBefore = preservation_.historyRoot() / "zd_diff_before.tmp";
+    auto makeTempBefore = [&]() {
+        static std::atomic<unsigned long> diffTmpSeq{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto tmpBefore = preservation_.historyRoot() /
+                               ("zd_diff_before_" + std::to_string(stamp) + "_" +
+                                std::to_string(diffTmpSeq.fetch_add(1)) + ".tmp");
         std::filesystem::create_directories(tmpBefore.parent_path());
-        {
-            std::ofstream out(tmpBefore, std::ios::binary | std::ios::trunc);
-            out << beforeText;
-        }
+        std::ofstream out(tmpBefore, std::ios::binary | std::ios::trunc);
+        out << beforeText;
+        return tmpBefore;
+    };
+
+    if (diffMode_ == zd::diff::DiffMode::DiffmanticAst && !diffmanticExe_.empty()) {
+        const auto tmpBefore = makeTempBefore();
         std::string err;
         activeAstDiff_ = zd::diff::DiffEngine::runDiffmantic(diffmanticExe_, tmpBefore, fullPath, &err);
         if (!err.empty()) lastMessage_ = err;
         std::error_code ec;
         std::filesystem::remove(tmpBefore, ec);
     } else if (diffMode_ == zd::diff::DiffMode::Difftastic && !difftasticExe_.empty()) {
-        const auto tmpBefore = preservation_.historyRoot() / "zd_diff_before.tmp";
-        std::filesystem::create_directories(tmpBefore.parent_path());
-        {
-            std::ofstream out(tmpBefore, std::ios::binary | std::ios::trunc);
-            out << beforeText;
-        }
+        const auto tmpBefore = makeTempBefore();
         std::string err;
         activeDifftasticText_ = zd::diff::DiffEngine::runDifftastic(difftasticExe_, tmpBefore, fullPath, &err);
         if (!err.empty()) lastMessage_ = err;

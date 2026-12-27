@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/layout_presets.hpp"
 
@@ -141,19 +141,35 @@ bool LayoutPresetManager::fromJson(const std::string& jsonText, std::vector<Layo
         return false;
     }
     out.clear();
-    for (const auto& item : doc["layouts"]) {
-        if (!item.is_object()) continue;
-        LayoutPreset p;
-        p.id = item.value("id", std::string{});
-        p.name = item.value("name", std::string{});
-        p.sidebarOpen = item.value("sidebarOpen", true);
-        p.bottomOpen = item.value("bottomOpen", false);
-        p.sidebarWidth = item.value("sidebarWidth", 310.0f);
-        p.bottomHeight = item.value("bottomHeight", 215.0f);
-        p.activeSidebar = item.value("activeSidebar", 0);
-        p.activeBottom = item.value("activeBottom", 0);
-        p.builtin = false;
-        if (!p.name.empty()) out.push_back(std::move(p));
+    auto jstr = [](const json& j, const char* k) {
+        return (j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : std::string{};
+    };
+    auto jbool = [](const json& j, const char* k, bool d) {
+        return (j.contains(k) && j[k].is_boolean()) ? j[k].get<bool>() : d;
+    };
+    auto jnum = [](const json& j, const char* k, float d) {
+        return (j.contains(k) && j[k].is_number()) ? j[k].get<float>() : d;
+    };
+    auto jint = [](const json& j, const char* k, int d) {
+        return (j.contains(k) && j[k].is_number_integer()) ? j[k].get<int>() : d;
+    };
+    try {
+        for (const auto& item : doc["layouts"]) {
+            if (!item.is_object()) continue;
+            LayoutPreset p;
+            p.id = jstr(item, "id");
+            p.name = jstr(item, "name");
+            p.sidebarOpen = jbool(item, "sidebarOpen", true);
+            p.bottomOpen = jbool(item, "bottomOpen", false);
+            p.sidebarWidth = jnum(item, "sidebarWidth", 310.0f);
+            p.bottomHeight = jnum(item, "bottomHeight", 215.0f);
+            p.activeSidebar = jint(item, "activeSidebar", 0);
+            p.activeBottom = jint(item, "activeBottom", 0);
+            p.builtin = false;
+            if (!p.name.empty()) out.push_back(std::move(p));
+        }
+    } catch (...) {
+        return false;
     }
     return true;
 }

@@ -1,9 +1,10 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/ai_chat_suite.hpp"
 
 #include "extensions/cli_exec.hpp"
+#include "util/win_proc.hpp"
 #include "lsp/clangd_bridge.hpp"
 
 #include <algorithm>
@@ -158,14 +159,28 @@ CliAgentStatus AiChatSuite::validateManualExe(const CliAgentSpec& spec,
     st.installed = true;
     // Validate by running `<exe> --version`
     std::string runExe = exePath.string();
-    std::vector<std::string> args = {"--version"};
+    detail::CliOutput out;
 #ifdef _WIN32
-    if (toLower(exePath.extension().string()) == ".cmd" || toLower(exePath.extension().string()) == ".bat") {
-        args = {"/c", runExe, "--version"};
-        runExe = "cmd.exe";
+    const std::string extLower = toLower(exePath.extension().string());
+    if (extLower == ".cmd" || extLower == ".bat") {
+        if (runExe.find_first_of(std::string("\"%!;") + static_cast<char>(13) + static_cast<char>(10)) != std::string::npos) {
+            st.validated = false;
+            st.error = "Refusing to run batch shim with unsafe characters in its path.";
+            return st;
+        }
+        const std::wstring wpath = zd::util::utf8ToWide(runExe);
+        const std::wstring cmd = L"cmd.exe /d /v:off /s /c \"\"" + wpath + L"\" --version\"";
+        const auto cap = zd::util::runProcessCapture(cmd, {}, 6000);
+        out.started = cap.started;
+        out.exitCode = cap.exitCode;
+        out.stdoutText = cap.stdoutText;
+        out.stderrText = cap.stderrText;
+    } else {
+        out = detail::runCliQuiet({}, runExe, {"--version"}, 6000);
     }
+#else
+    out = detail::runCliQuiet({}, runExe, {"--version"}, 6000);
 #endif
-    const auto out = detail::runCliQuiet({}, runExe, args, 6000);
     const std::string combined = detail::trimCli(out.stdoutText + "\n" + out.stderrText);
     if (!out.started || out.exitCode != 0 || looksLikeMissingShimError(combined)) {
         st.validated = false;

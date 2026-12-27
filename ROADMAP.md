@@ -8,7 +8,7 @@ This file tracks milestone progress, pinned component versions, verification det
 
 | Phase | Milestone | Status | Key Deliverables |
 | --- | --- | --- | --- |
-| **Phase 0** | **Repo Foundation & License Ledger** | Complete | CMake + vcpkg build skeleton; `nealmick/ned` (`ned_embed`) submodule; Apache-2.0 `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`. |
+| **Phase 0** | **Repo Foundation & License Ledger** | Complete | CMake + vcpkg build skeleton; `nealmick/ned` (`ned_embed`) submodule; proprietary `LICENSE` + `NOTICE`, `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`. |
 | **Phase 1** | **Usable C/C++ IDE Core** | Complete | `ProjectProvider` + CMake Presets/File API + Ninja + `compile_commands.json` sync; `clangd` bridge; `lldb-dap` DAP client; persistent ConPTY/pipe session manager; atomic save + WAL preservation. |
 | **Phase 2** | **Colocated `jj` + Git Studio & AST Review** | Complete | Colocated `jj` + Git workspace manager; parallel isolated workspaces + undo log; LCS diff & 3-way merge conflict resolution; `diffmantic` JSON AST diff + `difftastic` CLI runners. |
 | **Phase 3** | **Code Intelligence, Profiling & Testing** | Complete | `ast-grep` structural search/rewrite (atomic save); `SCIP` symbol index; `Tracy` capture args; ASan/UBSan/TSan/MSan report parser; GoogleTest / Google Benchmark JSON parsers. |
@@ -21,9 +21,9 @@ This file tracks milestone progress, pinned component versions, verification det
 ## Completed Milestones & Details
 
 ### Phase 0 — Foundation & License Ledger
-- Licensed **ZeroDeaths** under **Apache License 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
+- Licensed **ZeroDeaths** as proprietary software — **All Rights Reserved** ([LICENSE](LICENSE), [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)).
 - Added [`nealmick/ned`](https://github.com/nealmick/ned) at `third_party/ned` (pinned at `2d3e9b53`) with all 23 nested submodules.
-- Defaulted `-DZD_ENABLE_TERMINAL=OFF` in [CMakeLists.txt](CMakeLists.txt) and [CMakePresets.json](CMakePresets.json) to exclude Ned's nested `ImGui-Terminal` (`1a6733b`, BUSL-1.1 non-commercial until 2030-04-27) for pure Apache-2.0 compliance.
+- Defaulted `-DZD_ENABLE_TERMINAL=OFF` in [CMakeLists.txt](CMakeLists.txt) and [CMakePresets.json](CMakePresets.json) to exclude Ned's nested `ImGui-Terminal` (`1a6733b`, BUSL-1.1 non-commercial until 2030-04-27) from proprietary/commercial distributions.
 - Verified Windows x64 static build with Visual Studio 2026 (v18.12.1), Ninja, and bundled `vcpkg`.
 
 ### Phase 1 — IDE Core
@@ -102,7 +102,7 @@ This file tracks milestone progress, pinned component versions, verification det
 - **Extension Ecosystem — Batch 2 (all wired to Foundry + Resolve + Coordinator Leases + Pulse):**
   - **Header / Include Guard Manager** (`zd.cpp.includes`, `src/extensions/include_manager.{hpp,cpp}`, `extensions/zd.includes/manifest.json`): async `#include` cycle & missing guard scan under `cpp.headers` lease + atomic `#pragma once` fix.
   - **Environment & Profile Switcher** (`zd.env.profiles`, `src/extensions/env_profiles.{hpp,cpp}`, `extensions/zd.env/manifest.json`): built-in + custom env profiles (`.zerodeaths/env_profiles.json`) under `env.active` lease.
-  - **License & SPDX Header Checker** (`zd.quality.license`, `src/extensions/license_checker.{hpp,cpp}`, `extensions/zd.license/manifest.json`): async SPDX compliance scan + one-click atomic Apache-2.0 header prepend.
+  - **License & SPDX Header Checker** (`zd.quality.license`, `src/extensions/license_checker.{hpp,cpp}`, `extensions/zd.license/manifest.json`): async SPDX compliance scan + one-click atomic proprietary header prepend.
   - **Hex & Binary Inspector** (`zd.ui.hexview`, `src/extensions/hex_viewer.{hpp,cpp}`, `extensions/zd.hexview/manifest.json`): paged 2KB hex/ASCII binary viewer + printable string extractor.
   - **Scratchpad & Quick Notes** (`zd.ui.scratchpad`, `src/extensions/scratchpad.{hpp,cpp}`, `extensions/zd.scratchpad/manifest.json`): persistent multi-note workspace pad (`.zerodeaths/scratchpad.json`) saved atomically via WAL.
 - **Extension Ecosystem — Batch 3 (all wired to Foundry + Resolve + Coordinator Leases + Pulse):**

@@ -1,5 +1,5 @@
--- Copyright 2026 ZeroDeaths Contributors
--- SPDX-License-Identifier: Apache-2.0
+-- Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+-- Proprietary — see LICENSE file.
 --
 -- Sample Lua 5.4 plugin for Zero Deaths IDE.
 -- Discovered automatically under `plugins/`; executed when built with -DZD_ENABLE_LUA=ON.

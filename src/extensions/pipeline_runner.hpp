@@ -44,6 +44,7 @@ class PipelineRunner {
     void registerWithIde(ExtensionManager& extMgr, zd::events::EventHub* pulse = nullptr);
 
     void seedBuiltins();
+    void resetToBuiltins();
     void upsertPipeline(AutomationPipeline p);
     void removePipeline(const std::string& id);
     std::vector<AutomationPipeline>& pipelines() { return pipelines_; }

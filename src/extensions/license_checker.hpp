@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
@@ -45,11 +45,11 @@ class LicenseChecker {
                             zd::resolver::OperationCoordinator& coordinator,
                             zd::events::EventHub* pulse = nullptr) const;
 
-    bool prependApacheHeaderAtomic(const std::filesystem::path& filePath,
-                                   zd::preservation::PreservationService& preservation,
-                                   zd::resolver::OperationCoordinator& coordinator,
-                                   zd::events::EventHub& pulse,
-                                   std::string* errorOut = nullptr) const;
+    bool prependProprietaryHeaderAtomic(const std::filesystem::path& filePath,
+                                        zd::preservation::PreservationService& preservation,
+                                        zd::resolver::OperationCoordinator& coordinator,
+                                        zd::events::EventHub& pulse,
+                                        std::string* errorOut = nullptr) const;
 };
 
 } // namespace zd::extensions

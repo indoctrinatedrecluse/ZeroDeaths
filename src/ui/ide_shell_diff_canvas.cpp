@@ -37,10 +37,10 @@ std::vector<std::string> splitLinesSimple(const std::string& s) {
     return out;
 }
 
-std::string joinLinesSimple(const std::vector<std::string>& lines) {
+std::string joinLinesSimple(const std::vector<std::string>& lines, const std::string& eol = "\n") {
     std::string out;
     for (std::size_t i = 0; i < lines.size(); ++i) {
-        if (i > 0) out.push_back('\n');
+        if (i > 0) out += eol;
         out += lines[i];
     }
     return out;
@@ -69,7 +69,8 @@ std::string revertSingleHunk(const std::string& diskText, const zd::diff::DiffHu
         lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(startIdx),
                      replacement.begin(), replacement.end());
     }
-    return joinLinesSimple(lines);
+    const std::string eol = diskText.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    return joinLinesSimple(lines, eol);
 }
 
 } // namespace

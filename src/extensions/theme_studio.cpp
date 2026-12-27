@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/theme_studio.hpp"
 
@@ -153,14 +153,22 @@ std::string ThemeStudio::toJson(const ThemePreset& t) {
 bool ThemeStudio::fromJson(const std::string& jsonText, ThemePreset& out) {
     json doc = json::parse(jsonText, nullptr, false);
     if (doc.is_discarded() || !doc.is_object()) return false;
-    out.id = doc.value("id", std::string{"custom"});
-    out.name = doc.value("name", std::string{"Custom Theme"});
-    if (doc.contains("accent")) jsonToColor(doc["accent"], out.accent);
-    if (doc.contains("accentHover")) jsonToColor(doc["accentHover"], out.accentHover);
-    if (doc.contains("bgPanel")) jsonToColor(doc["bgPanel"], out.bgPanel);
-    if (doc.contains("bgChild")) jsonToColor(doc["bgChild"], out.bgChild);
-    if (doc.contains("text")) jsonToColor(doc["text"], out.text);
-    out.frameRounding = std::clamp(doc.value("frameRounding", 4.0f), 0.0f, 10.0f);
+    try {
+        out.id = (doc.contains("id") && doc["id"].is_string())
+                     ? doc["id"].get<std::string>() : std::string{"custom"};
+        out.name = (doc.contains("name") && doc["name"].is_string())
+                       ? doc["name"].get<std::string>() : std::string{"Custom Theme"};
+        if (doc.contains("accent")) jsonToColor(doc["accent"], out.accent);
+        if (doc.contains("accentHover")) jsonToColor(doc["accentHover"], out.accentHover);
+        if (doc.contains("bgPanel")) jsonToColor(doc["bgPanel"], out.bgPanel);
+        if (doc.contains("bgChild")) jsonToColor(doc["bgChild"], out.bgChild);
+        if (doc.contains("text")) jsonToColor(doc["text"], out.text);
+        const float rounding = (doc.contains("frameRounding") && doc["frameRounding"].is_number())
+                                   ? doc["frameRounding"].get<float>() : 4.0f;
+        out.frameRounding = std::clamp(rounding, 0.0f, 10.0f);
+    } catch (...) {
+        return false;
+    }
     return true;
 }
 

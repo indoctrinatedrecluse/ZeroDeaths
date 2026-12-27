@@ -4,8 +4,10 @@
 #include "ai/acp_session.hpp"
 #include "ai/mcp_router.hpp"
 #include "core/crash_reporter.hpp"
+#include "core/ide_state.hpp"
 #include "updater/auto_updater.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -132,6 +134,29 @@ int main() {
     const auto cancelMsg = zd::ai::AcpSessionManager::buildCancelNotification("sess-42");
     check(cancelMsg["method"] == "session/cancel" && cancelMsg["params"]["sessionId"] == "sess-42",
           "ACP cancel notification payload matches spec");
+
+    // 5. Workspace state parsing & trust key normalization
+    zd::core::IdeWorkspaceState wsState;
+    wsState.sidebarWidth = 123.0f;
+    check(!zd::core::IdeWorkspaceState::fromJson("{not json", wsState) && wsState.sidebarWidth == 123.0f,
+          "Malformed workspace state rejected without mutating state");
+    check(zd::core::IdeWorkspaceState::fromJson(
+              R"({"layout":{"sidebarWidth":410.5},"editor":{"openFiles":["a.cpp",5,"b.cpp"],"lastActiveFile":"a.cpp"}})",
+              wsState) &&
+              wsState.sidebarWidth == 410.5f && wsState.openFiles.size() == 2 && wsState.lastActiveFile == "a.cpp",
+          "Workspace state skips wrong-typed array entries");
+    check(!zd::core::IdeWorkspaceState::fromJson(R"({"layout":{"sidebarWidth":"wide"}})", wsState),
+          "Type-mismatched workspace state field rejected atomically");
+    const std::string wsKey = zd::core::GlobalSessionState::normalizeWorkspaceKey(tmpDir);
+    const std::string wsKeyTrailing =
+        zd::core::GlobalSessionState::normalizeWorkspaceKey(std::filesystem::path(tmpDir.string() + "/"));
+    check(!wsKey.empty() && wsKey == wsKeyTrailing, "Workspace trust key strips trailing separator");
+#ifdef _WIN32
+    const bool allLower = std::all_of(wsKey.begin(), wsKey.end(), [](unsigned char c) {
+        return c < 'A' || c > 'Z';
+    });
+    check(allLower, "Workspace trust key is case-normalized on Windows");
+#endif
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "hardening_suite_tests: " << gPassed << " passed, " << gFailed << " failed\n";

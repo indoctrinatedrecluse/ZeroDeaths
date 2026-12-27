@@ -1,5 +1,5 @@
-﻿# Copyright 2026 ZeroDeaths Contributors
-# SPDX-License-Identifier: Apache-2.0
+﻿# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
 # Verifies real ACP v1 stdio handshake against the built zd-ai Rust sidecar.
 
 $ErrorActionPreference = "Stop"

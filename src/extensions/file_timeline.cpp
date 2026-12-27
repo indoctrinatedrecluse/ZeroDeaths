@@ -1,7 +1,9 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/file_timeline.hpp"
+
+#include "util/win_proc.hpp"
 
 #include <sstream>
 
@@ -20,41 +22,18 @@ std::string runGitQuiet(const std::filesystem::path& cwd,
                         const std::string& gitExe,
                         const std::string& relPath) {
 #ifdef _WIN32
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    HANDLE r = nullptr, w = nullptr;
-    if (!CreatePipe(&r, &w, &sa, 0)) return {};
-    SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOA si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = w;
-    si.hStdError = w;
-    si.hStdInput = nullptr;
-
-    PROCESS_INFORMATION pi{};
-    std::string cmd = "\"" + gitExe + "\" log -n 25 --pretty=format:%h%x1f%an%x1f%as%x1f%s -- \"" + relPath + "\"";
-    const BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE,
-                                   CREATE_NO_WINDOW, nullptr,
-                                   cwd.empty() ? nullptr : cwd.string().c_str(), &si, &pi);
-    CloseHandle(w);
-    if (!ok) {
-        CloseHandle(r);
+    auto hasBadChar = [](const std::string& v) {
+        return v.find(static_cast<char>(10)) != std::string::npos ||
+               v.find(static_cast<char>(13)) != std::string::npos;
+    };
+    if (hasBadChar(gitExe) || hasBadChar(relPath)) {
         return {};
     }
-    std::string out;
-    char buf[2048];
-    DWORD n = 0;
-    while (ReadFile(r, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        out.append(buf, n);
-    }
-    WaitForSingleObject(pi.hProcess, 4000);
-    CloseHandle(r);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return out;
+    const auto out = zd::util::runProcessCapture(
+        gitExe,
+        {"log", "-n", "25", "--pretty=format:%h%x1f%an%x1f%as%x1f%s", "--", relPath},
+        cwd, 4000);
+    return out.started ? out.stdoutText : std::string{};
 #else
     (void)cwd; (void)gitExe; (void)relPath;
     return {};

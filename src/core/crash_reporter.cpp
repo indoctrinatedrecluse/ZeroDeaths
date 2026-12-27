@@ -7,6 +7,7 @@
 #include <cctype>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
@@ -68,26 +69,39 @@ using MiniDumpWriteDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE,
 
 LONG WINAPI zdUnhandledExceptionFilter(EXCEPTION_POINTERS* exInfo) {
     if (gCrashDirStr.empty()) return EXCEPTION_EXECUTE_HANDLER;
-    std::error_code ec;
-    const std::filesystem::path dir(gCrashDirStr);
-    std::filesystem::create_directories(dir, ec);
+    // Keep the filter close to async-safe: plain Win32 file I/O, no heap-heavy iostreams.
     const std::string stamp = utcTimestampCompact();
-
-    // Write human-readable crash note
-    std::ostringstream oss;
-    oss << "Zero Deaths Crash Report\n"
-        << "Timestamp (UTC): " << stamp << "\n";
+    const std::wstring txtPath = std::filesystem::path(gCrashDirStr).wstring() + L"\\crash_" +
+                                 std::wstring(stamp.begin(), stamp.end()) + L".txt";
+    char line[512]{};
+    int n = 0;
     if (exInfo && exInfo->ExceptionRecord) {
-        oss << "Exception Code: 0x" << std::hex << exInfo->ExceptionRecord->ExceptionCode << "\n"
-            << "Exception Addr: 0x" << reinterpret_cast<std::uintptr_t>(exInfo->ExceptionRecord->ExceptionAddress) << "\n";
+        n = std::snprintf(line, sizeof(line),
+                          "Zero Deaths Crash Report\r\nTimestamp (UTC): %s\r\n"
+                          "Exception Code: 0x%08lX\r\nException Addr: %p\r\n",
+                          stamp.c_str(),
+                          static_cast<unsigned long>(exInfo->ExceptionRecord->ExceptionCode),
+                          exInfo->ExceptionRecord->ExceptionAddress);
+    } else {
+        n = std::snprintf(line, sizeof(line),
+                          "Zero Deaths Crash Report\r\nTimestamp (UTC): %s\r\n", stamp.c_str());
     }
-    writeTextFile(dir / ("crash_" + stamp + ".txt"), oss.str());
+    if (n > 0) {
+        HANDLE hTxt = CreateFileW(txtPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hTxt != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(hTxt, line, static_cast<DWORD>(std::min<int>(n, sizeof(line) - 1)), &written, nullptr);
+            CloseHandle(hTxt);
+        }
+    }
 
     // Dynamically load dbghelp.dll to avoid hard link dependency
     if (HMODULE hDbg = LoadLibraryA("dbghelp.dll")) {
         auto fn = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(hDbg, "MiniDumpWriteDump"));
         if (fn) {
-            const auto dmpPath = dir / ("crash_" + stamp + ".dmp");
+            const std::wstring dmpPath = std::filesystem::path(gCrashDirStr).wstring() + L"\\crash_" +
+                                         std::wstring(stamp.begin(), stamp.end()) + L".dmp";
             HANDLE hFile = CreateFileW(dmpPath.c_str(), GENERIC_WRITE, 0, nullptr,
                                        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hFile != INVALID_HANDLE_VALUE) {
@@ -105,12 +119,19 @@ LONG WINAPI zdUnhandledExceptionFilter(EXCEPTION_POINTERS* exInfo) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #else
+#include <fcntl.h>
+#include <unistd.h>
 void zdPosixSignalHandler(int sig) {
     if (!gCrashDirStr.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(gCrashDirStr, ec);
-        const std::string msg = "Zero Deaths fatal signal: " + std::to_string(sig) + "\n";
-        writeTextFile(std::filesystem::path(gCrashDirStr) / ("crash_" + utcTimestampCompact() + ".txt"), msg);
+        // Async-signal-safe path: open/write/close with stack buffers only.
+        const std::string path = gCrashDirStr + "/crash_signal.txt";
+        char msg[96];
+        const int n = std::snprintf(msg, sizeof(msg), "Zero Deaths fatal signal: %d\n", sig);
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0 && n > 0) {
+            (void)::write(fd, msg, static_cast<std::size_t>(std::min<int>(n, sizeof(msg) - 1)));
+            ::close(fd);
+        }
     }
     std::signal(sig, SIG_DFL);
     std::raise(sig);
@@ -155,9 +176,9 @@ std::string CrashReporter::redactSensitiveText(const std::string& input) {
             std::regex_constants::icase);
         out = std::regex_replace(out, kJsonSecretRe, "$1[REDACTED]$3");
 
-        // Redact unquoted key=value secrets
+        // Redact unquoted key=value / header-style secrets (Authorization, x-api-key, etc.)
         static const std::regex kKvSecretRe(
-            R"re(((?:api[_-]?key|password|passwd|secret|token|license[_-]?key)\s*=\s*)([^\s&;,"']+))re",
+            R"re(((?:api[_-]?key|x[_-]api[_-]key|authorization|password|passwd|secret|token|license[_-]?key)\s*[:=]\s*(?:bearer\s+)?)([^\s&;,"']+))re",
             std::regex_constants::icase);
         out = std::regex_replace(out, kKvSecretRe, "$1[REDACTED]");
 

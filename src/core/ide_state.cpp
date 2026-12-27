@@ -1,10 +1,14 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "core/ide_state.hpp"
 
 #include "json.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 
@@ -84,74 +88,80 @@ bool IdeWorkspaceState::fromJson(const std::string& jsonText, IdeWorkspaceState&
         return false;
     }
 
-    if (doc.contains("layout") && doc["layout"].is_object()) {
-        const auto& l = doc["layout"];
-        out.sidebarOpen = l.value("sidebarOpen", out.sidebarOpen);
-        out.bottomOpen = l.value("bottomOpen", out.bottomOpen);
-        out.sidebarWidth = l.value("sidebarWidth", out.sidebarWidth);
-        out.bottomHeight = l.value("bottomHeight", out.bottomHeight);
-        out.activeSidebar = l.value("activeSidebar", out.activeSidebar);
-        out.activeBottom = l.value("activeBottom", out.activeBottom);
-    }
+    IdeWorkspaceState tmp = out;
+    try {
+        if (doc.contains("layout") && doc["layout"].is_object()) {
+            const auto& l = doc["layout"];
+            tmp.sidebarOpen = l.value("sidebarOpen", tmp.sidebarOpen);
+            tmp.bottomOpen = l.value("bottomOpen", tmp.bottomOpen);
+            tmp.sidebarWidth = l.value("sidebarWidth", tmp.sidebarWidth);
+            tmp.bottomHeight = l.value("bottomHeight", tmp.bottomHeight);
+            tmp.activeSidebar = l.value("activeSidebar", tmp.activeSidebar);
+            tmp.activeBottom = l.value("activeBottom", tmp.activeBottom);
+        }
 
-    if (doc.contains("build") && doc["build"].is_object()) {
-        const auto& b = doc["build"];
-        out.activePreset = b.value("activePreset", std::string{});
-        out.selectedTargetId = b.value("selectedTargetId", std::string{});
-    }
+        if (doc.contains("build") && doc["build"].is_object()) {
+            const auto& b = doc["build"];
+            tmp.activePreset = b.value("activePreset", std::string{});
+            tmp.selectedTargetId = b.value("selectedTargetId", std::string{});
+        }
 
-    if (doc.contains("debug") && doc["debug"].is_object()) {
-        const auto& d = doc["debug"];
-        out.debugStopOnEntry = d.value("stopOnEntry", false);
-        out.breakpoints.clear();
-        if (d.contains("breakpoints") && d["breakpoints"].is_array()) {
-            for (const auto& item : d["breakpoints"]) {
-                if (!item.is_object()) continue;
-                zd::debug::Breakpoint bp;
-                bp.file = item.value("file", std::string{});
-                bp.line = item.value("line", 1);
-                bp.enabled = item.value("enabled", true);
-                bp.condition = item.value("condition", std::string{});
-                if (!bp.file.empty() && bp.line > 0) {
-                    out.breakpoints.push_back(std::move(bp));
+        if (doc.contains("debug") && doc["debug"].is_object()) {
+            const auto& d = doc["debug"];
+            tmp.debugStopOnEntry = d.value("stopOnEntry", false);
+            tmp.breakpoints.clear();
+            if (d.contains("breakpoints") && d["breakpoints"].is_array()) {
+                for (const auto& item : d["breakpoints"]) {
+                    if (!item.is_object()) continue;
+                    zd::debug::Breakpoint bp;
+                    bp.file = item.value("file", std::string{});
+                    bp.line = item.value("line", 1);
+                    bp.enabled = item.value("enabled", true);
+                    bp.condition = item.value("condition", std::string{});
+                    if (!bp.file.empty() && bp.line > 0) {
+                        tmp.breakpoints.push_back(std::move(bp));
+                    }
+                }
+            }
+            tmp.watchExpressions.clear();
+            if (d.contains("watchExpressions") && d["watchExpressions"].is_array()) {
+                for (const auto& w : d["watchExpressions"]) {
+                    if (w.is_string()) {
+                        tmp.watchExpressions.push_back(w.get<std::string>());
+                    }
                 }
             }
         }
-        out.watchExpressions.clear();
-        if (d.contains("watchExpressions") && d["watchExpressions"].is_array()) {
-            for (const auto& w : d["watchExpressions"]) {
-                if (w.is_string()) {
-                    out.watchExpressions.push_back(w.get<std::string>());
+
+        if (doc.contains("ai") && doc["ai"].is_object()) {
+            const auto& a = doc["ai"];
+            tmp.preferLocalAi = a.value("preferLocal", false);
+            tmp.aiModelOverride = a.value("modelOverride", std::string{});
+            tmp.modelRouterJson = a.value("modelRouterJson", std::string{});
+        }
+        if (doc.contains("preferences") && doc["preferences"].is_object()) {
+            const auto& p = doc["preferences"];
+            tmp.formatOnSave = p.value("formatOnSave", false);
+            tmp.showToasts = p.value("showToasts", true);
+        }
+        if (doc.contains("editor") && doc["editor"].is_object()) {
+            const auto& e = doc["editor"];
+            tmp.lastActiveFile = e.value("lastActiveFile", std::string{});
+            tmp.lastCaretRow = e.value("lastCaretRow", 0);
+            tmp.lastCaretCol = e.value("lastCaretCol", 0);
+            tmp.livePreviewOpen = e.value("livePreviewOpen", false);
+            tmp.livePreviewFile = e.value("livePreviewFile", std::string{});
+            tmp.openFiles.clear();
+            if (e.contains("openFiles") && e["openFiles"].is_array()) {
+                for (const auto& f : e["openFiles"]) {
+                    if (f.is_string()) tmp.openFiles.push_back(f.get<std::string>());
                 }
             }
         }
+    } catch (...) {
+        return false;
     }
-
-    if (doc.contains("ai") && doc["ai"].is_object()) {
-        const auto& a = doc["ai"];
-        out.preferLocalAi = a.value("preferLocal", false);
-        out.aiModelOverride = a.value("modelOverride", std::string{});
-        out.modelRouterJson = a.value("modelRouterJson", std::string{});
-    }
-    if (doc.contains("preferences") && doc["preferences"].is_object()) {
-        const auto& p = doc["preferences"];
-        out.formatOnSave = p.value("formatOnSave", false);
-        out.showToasts = p.value("showToasts", true);
-    }
-    if (doc.contains("editor") && doc["editor"].is_object()) {
-        const auto& e = doc["editor"];
-        out.lastActiveFile = e.value("lastActiveFile", std::string{});
-        out.lastCaretRow = e.value("lastCaretRow", 0);
-        out.lastCaretCol = e.value("lastCaretCol", 0);
-        out.livePreviewOpen = e.value("livePreviewOpen", false);
-        out.livePreviewFile = e.value("livePreviewFile", std::string{});
-        out.openFiles.clear();
-        if (e.contains("openFiles") && e["openFiles"].is_array()) {
-            for (const auto& f : e["openFiles"]) {
-                if (f.is_string()) out.openFiles.push_back(f.get<std::string>());
-            }
-        }
-    }
+    out = std::move(tmp);
     return true;
 }
 
@@ -178,8 +188,12 @@ bool GlobalSessionState::save(const GlobalSessionState& state) {
         {"lastWorkspace", state.lastWorkspace},
         {"recentWorkspaces", state.recentWorkspaces},
         {"uiScale", state.uiScale},
+        {"trustedWorkspaces", state.trustedWorkspaces},
     };
-    const auto tmp = path.string() + ".zd-tmp";
+    static std::atomic<std::uint64_t> tmpCounter{0};
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tmp = path.string() + ".zd-tmp." + std::to_string(stamp) + "." +
+                     std::to_string(tmpCounter.fetch_add(1, std::memory_order_relaxed));
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) return false;
@@ -210,13 +224,23 @@ bool GlobalSessionState::load(GlobalSessionState& out) {
         return false;
     }
     if (!doc.is_object()) return false;
-    out.lastWorkspace = doc.value("lastWorkspace", std::string{});
-    out.uiScale = doc.value("uiScale", 1.42f);
-    out.recentWorkspaces.clear();
-    if (doc.contains("recentWorkspaces") && doc["recentWorkspaces"].is_array()) {
-        for (const auto& r : doc["recentWorkspaces"]) {
-            if (r.is_string()) out.recentWorkspaces.push_back(r.get<std::string>());
+    try {
+        out.lastWorkspace = doc.value("lastWorkspace", std::string{});
+        out.uiScale = doc.value("uiScale", 1.42f);
+        out.recentWorkspaces.clear();
+        if (doc.contains("recentWorkspaces") && doc["recentWorkspaces"].is_array()) {
+            for (const auto& r : doc["recentWorkspaces"]) {
+                if (r.is_string()) out.recentWorkspaces.push_back(r.get<std::string>());
+            }
         }
+        out.trustedWorkspaces.clear();
+        if (doc.contains("trustedWorkspaces") && doc["trustedWorkspaces"].is_array()) {
+            for (const auto& t : doc["trustedWorkspaces"]) {
+                if (t.is_string()) out.trustedWorkspaces.push_back(t.get<std::string>());
+            }
+        }
+    } catch (...) {
+        return false;
     }
     return true;
 }
@@ -235,6 +259,54 @@ void GlobalSessionState::recordWorkspace(const std::filesystem::path& ws) {
         if (r != s && next.size() < 10) next.push_back(r);
     }
     st.recentWorkspaces = std::move(next);
+    save(st);
+}
+
+std::string GlobalSessionState::normalizeWorkspaceKey(const std::filesystem::path& ws) {
+    if (ws.empty()) return {};
+    std::error_code ec;
+    std::filesystem::path norm = std::filesystem::weakly_canonical(ws, ec);
+    if (ec || norm.empty()) {
+        norm = ws.lexically_normal();
+    }
+    std::string key = norm.generic_string();
+    while (key.size() > 1 && key.back() == '/') {
+        key.pop_back();
+    }
+#ifdef _WIN32
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+#endif
+    return key;
+}
+
+bool GlobalSessionState::isWorkspaceTrusted(const std::filesystem::path& ws) {
+    const std::string key = normalizeWorkspaceKey(ws);
+    if (key.empty()) return false;
+    GlobalSessionState st;
+    if (!load(st)) return false;
+    return std::find(st.trustedWorkspaces.begin(), st.trustedWorkspaces.end(), key) !=
+           st.trustedWorkspaces.end();
+}
+
+void GlobalSessionState::setWorkspaceTrusted(const std::filesystem::path& ws, bool trusted) {
+    const std::string key = normalizeWorkspaceKey(ws);
+    if (key.empty()) return;
+    GlobalSessionState st;
+    load(st);
+    auto it = std::find(st.trustedWorkspaces.begin(), st.trustedWorkspaces.end(), key);
+    if (trusted) {
+        if (it == st.trustedWorkspaces.end()) st.trustedWorkspaces.push_back(key);
+    } else if (it != st.trustedWorkspaces.end()) {
+        st.trustedWorkspaces.erase(it);
+    } else {
+        return;
+    }
+    // Preserve lastWorkspace / recentWorkspaces if the session file was unreadable.
+    if (st.lastWorkspace.empty()) {
+        st.lastWorkspace = ws.lexically_normal().string();
+    }
     save(st);
 }
 

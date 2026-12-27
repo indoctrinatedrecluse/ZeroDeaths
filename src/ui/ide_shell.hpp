@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
@@ -157,6 +157,12 @@ class IdeShell {
              zd::ext::PluginRegistry& plugins);
 
     void setWorkspaceRoot(const std::filesystem::path& root);
+
+    /// Workspace-local executable content (Lua/WASM plugins, pipelines, env profiles,
+    /// extension manifests) only loads after explicit per-workspace opt-in.
+    bool isWorkspaceTrusted() const { return workspaceTrusted_; }
+    void trustCurrentWorkspace(bool trusted);
+
     void saveState() const;
     void loadState();
     void refreshToolchain();
@@ -281,6 +287,8 @@ class IdeShell {
     void renderBreakpointConditionModal();
     void renderSettingsModal();
     void renderToasts();
+    void renderWorkspaceTrustModal();
+    bool isExeProvidedScript(const std::filesystem::path& scriptPath) const;
 
     enum class ToastKind { Info, Success, Warning, Error };
     void pushToast(const std::string& text, ToastKind kind = ToastKind::Info);
@@ -438,6 +446,10 @@ class IdeShell {
 
     // Shared workspace / toolchain state
     std::filesystem::path workspaceRoot_;
+    bool workspaceTrusted_ = false;
+    bool showWorkspaceTrustModal_ = false;
+    std::string workspaceTrustDeclinedKey_;
+    std::vector<std::string> workspaceTrustItems_;
     zd::lsp::ToolchainReport toolchain_;
     std::string statusMessage_;
     int selectedPresetIndex_ = 0;
@@ -452,6 +464,7 @@ class IdeShell {
     std::uint64_t lastTestSid_ = 0;
     std::uint64_t lastHandledTestSid_ = 0;
     std::string pendingFormatFile_;
+    std::string pendingFormatOriginal_;
     int pendingFormatRow_ = 0;
     int pendingFormatCol_ = 0;
     char newFileBuf_[128]{};
@@ -619,6 +632,7 @@ class IdeShell {
     bool livePreviewSyncScroll_ = true;
     int livePreviewCachedVersion_ = -1;
     std::int64_t livePreviewCachedMtime_ = 0;
+    int livePreviewTotalLines_ = 1;
     std::vector<zd::docs::PreviewBlock> livePreviewBlocks_;
 
     // Open-tab snapshot & unsaved-changes safety modal state
@@ -802,6 +816,7 @@ class IdeShell {
     // Minimap state
     zd::extensions::MinimapSnapshot minimapSnap_;
     std::string minimapLastPath_;
+    int minimapLastVersion_ = -1;
 
     // Git Heatmap state
     zd::extensions::GitHeatmapReport heatmapReport_;
@@ -866,6 +881,7 @@ class IdeShell {
     char hexPathBuf_[260]{};
     zd::extensions::HexPage hexPage_;
     std::string activeNoteId_;
+    bool scratchpadNewNote_ = false;
     char noteTitleBuf_[128]{};
     char noteBodyBuf_[4096]{};
     char taskFilterBuf_[128]{};
@@ -1062,6 +1078,9 @@ class IdeShell {
     char mcpArgsBuf_[512] = "{}";
     std::optional<std::future<zd::ai::HttpResponse>> pendingHttp_;
     zd::ai::ProviderKind pendingHttpKind_ = zd::ai::ProviderKind::OpenAiCompatible;
+    std::string pendingHttpChatId_;
+    std::string pendingHttpWsKey_;
+    int prDiffPendingNum_ = 0;
     std::string lastHttpOutput_;
     std::string lastMcpOutput_;
 

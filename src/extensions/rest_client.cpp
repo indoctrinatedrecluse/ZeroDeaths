@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/rest_client.hpp"
 
@@ -110,7 +110,7 @@ RestResponse RestClient::execute(const RestRequestItem& req,
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, restWriteHeader);
     curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp.headersText);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-RestLab/1.0");
 
     const auto t0 = std::chrono::steady_clock::now();
@@ -207,12 +207,40 @@ bool RestClient::removeRequest(const std::string& id,
     return true;
 }
 
+namespace {
+std::string redactHeaderTextForStorage(const std::string& headersText) {
+    std::istringstream iss(headersText);
+    std::string line;
+    std::string out;
+    while (std::getline(iss, line)) {
+        std::string clean = line;
+        if (!clean.empty() && clean.back() == '\r') clean.pop_back();
+        const std::size_t colon = clean.find(':');
+        if (colon != std::string::npos) {
+            std::string name = clean.substr(0, colon);
+            for (char& c : name) {
+                if (c == '-') c = '_';
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+            const bool sensitive = name == "AUTHORIZATION" || name == "PROXY_AUTHORIZATION" ||
+                                   name == "X_API_KEY" || name == "API_KEY" ||
+                                   name == "X_GOOG_API_KEY" || name == "COOKIE" ||
+                                   name == "SET_COOKIE";
+            if (sensitive) clean = clean.substr(0, colon + 1) + " ***redacted***";
+        }
+        out += clean;
+        out += '\n';
+    }
+    return out;
+}
+} // namespace
+
 std::string RestClient::toJson(const std::vector<RestRequestItem>& items) {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& r : items) {
         arr.push_back({
             {"id", r.id}, {"name", r.name}, {"method", r.method},
-            {"url", r.url}, {"headersText", r.headersText}, {"body", r.body},
+            {"url", r.url}, {"headersText", redactHeaderTextForStorage(r.headersText)}, {"body", r.body},
         });
     }
     return arr.dump(2);
@@ -223,16 +251,25 @@ bool RestClient::fromJson(const std::string& jsonText, std::vector<RestRequestIt
     nlohmann::json arr;
     try { arr = nlohmann::json::parse(jsonText); } catch (...) { return false; }
     if (!arr.is_array()) return false;
-    for (const auto& j : arr) {
-        if (!j.is_object()) continue;
-        out.push_back({
-            j.value("id", std::string{}),
-            j.value("name", std::string{}),
-            j.value("method", std::string{"GET"}),
-            j.value("url", std::string{}),
-            j.value("headersText", std::string{}),
-            j.value("body", std::string{}),
-        });
+    auto sfield = [](const nlohmann::json& j, const char* key, const std::string& fallback = {}) {
+        if (!j.contains(key) || !j[key].is_string()) return fallback;
+        return j[key].get<std::string>();
+    };
+    try {
+        for (const auto& j : arr) {
+            if (!j.is_object()) continue;
+            RestRequestItem item;
+            item.id = sfield(j, "id");
+            item.name = sfield(j, "name");
+            item.method = sfield(j, "method", "GET");
+            item.url = sfield(j, "url");
+            item.headersText = sfield(j, "headersText");
+            item.body = sfield(j, "body");
+            out.push_back(std::move(item));
+        }
+    } catch (...) {
+        out.clear();
+        return false;
     }
     return true;
 }

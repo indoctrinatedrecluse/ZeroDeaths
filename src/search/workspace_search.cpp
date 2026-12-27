@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "search/workspace_search.hpp"
 
@@ -294,7 +294,13 @@ ReplaceSummary WorkspaceSearch::replaceInFileAtomic(
             }
             count = found.matches.size();
             if (count == 0) return sum;
-            updated = std::regex_replace(content, rx, rep);
+            std::string literalFmt;
+            literalFmt.reserve(rep.size() * 2);
+            for (char c : rep) {
+                if (c == '$') literalFmt.push_back('$');
+                literalFmt.push_back(c);
+            }
+            updated = std::regex_replace(content, rx, literalFmt);
         } catch (const std::regex_error& ex) {
             sum.ok = false;
             sum.error = std::string("Regex error: ") + ex.what();

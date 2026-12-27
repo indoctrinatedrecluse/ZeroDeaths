@@ -195,34 +195,38 @@ void IdeShell::renderRenameSymbolModal() {
     if (ImGui::Button("Apply Rename (WAL)") || (enterHit && valid)) {
         auto lease = opCoordinator_.tryAcquire("workspace.rename", "zd.lsp.rename",
                                                zd::resolver::LeaseMode::ExclusiveWrite);
-        std::set<std::filesystem::path> files;
-        for (const auto& occ : renamePreview_.occurrences) files.insert(occ.file);
-        std::size_t totalReps = 0;
-        std::size_t savedFiles = 0;
-        for (const auto& fp : files) {
-            const std::string src = readFileText(fp);
-            std::string dst;
-            const std::size_t reps = zd::ai::GhostCompleter::replaceIdentifierWholeWord(
-                src, renameOldSymbol_, newName, dst);
-            if (reps > 0) {
-                const auto sr = preservation_.atomicSave(fp, dst, "rename:" + renameOldSymbol_);
-                if (sr.ok) {
-                    totalReps += reps;
-                    ++savedFiles;
+        if (!lease.valid()) {
+            pushToast("Rename blocked: workspace rename lease is busy", ToastKind::Warning);
+        } else {
+            std::set<std::filesystem::path> files;
+            for (const auto& occ : renamePreview_.occurrences) files.insert(occ.file);
+            std::size_t totalReps = 0;
+            std::size_t savedFiles = 0;
+            for (const auto& fp : files) {
+                const std::string src = readFileText(fp);
+                std::string dst;
+                const std::size_t reps = zd::ai::GhostCompleter::replaceIdentifierWholeWord(
+                    src, renameOldSymbol_, newName, dst);
+                if (reps > 0) {
+                    const auto sr = preservation_.atomicSave(fp, dst, "rename:" + renameOldSymbol_);
+                    if (sr.ok) {
+                        totalReps += reps;
+                        ++savedFiles;
+                    }
                 }
             }
+            opCoordinator_.release(lease);
+            if (auto* api = workbench_.activeApi(); api && api->hasPath() && workbench_.fileExplorer) {
+                int r = 0, c = 0;
+                api->getCaret(r, c);
+                workbench_.fileExplorer->loadFileContent(api->path(), [this, r, c]() {
+                    if (auto* a = workbench_.activeApi()) a->requestCursorCenter(r, c);
+                });
+            }
+            pushToast("Renamed '" + renameOldSymbol_ + "' -> '" + newName + "' (" +
+                          std::to_string(totalReps) + " hits in " + std::to_string(savedFiles) + " files)",
+                      ToastKind::Success);
         }
-        if (lease.valid()) opCoordinator_.release(lease);
-        if (auto* api = workbench_.activeApi(); api && api->hasPath() && workbench_.fileExplorer) {
-            int r = 0, c = 0;
-            api->getCaret(r, c);
-            workbench_.fileExplorer->loadFileContent(api->path(), [this, r, c]() {
-                if (auto* a = workbench_.activeApi()) a->requestCursorCenter(r, c);
-            });
-        }
-        pushToast("Renamed '" + renameOldSymbol_ + "' -> '" + newName + "' (" +
-                      std::to_string(totalReps) + " hits in " + std::to_string(savedFiles) + " files)",
-                  ToastKind::Success);
         showRenameModal_ = false;
     }
     ImGui::EndDisabled();
@@ -320,8 +324,8 @@ void IdeShell::renderGhostTextOverlay() {
     auto* api = workbench_.activeApi();
     if (!api || !api->hasPath() || api->path() != ghostPath_) return;
 
-    // Accept on Tab, dismiss on Esc
-    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+    // Accept on Tab, dismiss on Esc (only when no other text input has focus)
+    if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && !ImGui::GetIO().WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             ghostText_.clear();
             return;

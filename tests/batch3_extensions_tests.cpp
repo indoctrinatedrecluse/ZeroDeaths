@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "events/event_hub.hpp"
 #include "extensions/breadcrumbs.hpp"
@@ -70,6 +70,12 @@ int main() {
     check(good.valid && good.matches.size() == 2 && good.replaced == "a:1 b:2", "regex lab matches and replaces");
     auto bad = RegexLab::evaluate("[unclosed", "abc", "", true, &coord, &pulse);
     check(!bad.valid && !bad.error.empty(), "regex lab reports invalid pattern");
+    auto redos = RegexLab::evaluate("(a+)+$", std::string(64, 'a') + "!", "", true, &coord, &pulse);
+    check(!redos.valid && redos.error.find("nested quantifiers") != std::string::npos,
+          "regex lab rejects nested-quantifier catastrophic backtracking pattern");
+    auto tooLong = RegexLab::evaluate(std::string(513, 'a'), "abc", "", true, &coord, &pulse);
+    check(!tooLong.valid && tooLong.error.find("safety limits") != std::string::npos,
+          "regex lab rejects oversized pattern");
 
     // 3. Layout Presets
     LayoutPresetManager lp;
@@ -106,6 +112,14 @@ int main() {
                                                   "conanfile.txt");
     check(cDeps.size() == 1 && cDeps[0].name == "spdlog" && cDeps[0].version == "1.14.1",
           "parses conanfile.txt [requires]");
+    auto malformedDeps = PackageBridge::parseVcpkgJson(
+        R"({"dependencies": [{"name": 123, "version>=": true}, {"name": "ok", "version>=": 7}, 42, null, "zlib"]})",
+        "vcpkg.json");
+    check(malformedDeps.size() == 2 && malformedDeps[0].name == "ok" && malformedDeps[0].version.empty() &&
+              malformedDeps[1].name == "zlib",
+          "vcpkg.json parser safely skips wrong-typed fields without throwing");
+    auto garbageDeps = PackageBridge::parseVcpkgJson("{not json", "vcpkg.json");
+    check(garbageDeps.empty(), "malformed vcpkg.json yields empty dependency list");
     {
         std::ofstream out(tmpDir / "vcpkg.json");
         out << R"({"dependencies": ["gtest"]})";

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/package_bridge.hpp"
 
@@ -66,8 +66,12 @@ std::vector<PackageDependency> PackageBridge::parseVcpkgJson(const std::string& 
         if (d.is_string()) {
             out.push_back({"vcpkg", d.get<std::string>(), "", file});
         } else if (d.is_object()) {
-            const std::string name = d.value("name", std::string{});
-            const std::string ver = d.value("version>=", d.value("version", std::string{}));
+            auto strOf = [&d](const char* k) -> std::string {
+                return (d.contains(k) && d[k].is_string()) ? d[k].get<std::string>() : std::string{};
+            };
+            const std::string name = strOf("name");
+            std::string ver = strOf("version>=");
+            if (ver.empty()) ver = strOf("version");
             if (!name.empty()) out.push_back({"vcpkg", name, ver, file});
         }
     }

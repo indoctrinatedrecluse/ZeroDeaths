@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 //
 // Zero Deaths Resolve Sidecar:
 // Uses `petgraph` (MIT OR Apache-2.0) for directed dependency graphs,
@@ -171,8 +171,18 @@ fn satisfies_constraint(actual: &str, raw_constraint: &str) -> bool {
     } else if let Some(rest) = c.strip_prefix('=') {
         ("==", rest.trim())
     } else {
+        // Bare version means ">= version"; reject unsupported operators like ~=, ^, !=, ~.
+        if !c.chars().next().map(|ch| ch.is_ascii_digit()).unwrap_or(false) {
+            return false;
+        }
         (">=", c)
     };
+    if !target.chars().next().map(|ch| ch.is_ascii_digit()).unwrap_or(false) {
+        return false;
+    }
+    if target.chars().any(|ch| !(ch.is_ascii_digit() || ch == '.' || ch == '-' || ch.is_ascii_alphabetic())) {
+        return false;
+    }
     let a = parse_ver_tuple(actual);
     let b = parse_ver_tuple(target);
     if a.is_empty() || b.is_empty() {
@@ -196,9 +206,25 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
     let mut node_kinds: HashMap<String, String> = HashMap::new();
 
     let mut ext_ids: HashMap<&str, &ExtInput> = HashMap::new();
+    let mut duplicate_ids: Vec<String> = Vec::new();
     for e in &req.extensions {
-        ext_ids.insert(e.id.as_str(), e);
+        if ext_ids.insert(e.id.as_str(), e).is_some() {
+            duplicate_ids.push(e.id.clone());
+        }
         node_kinds.insert(e.id.clone(), "extension".into());
+    }
+    for dup in &duplicate_ids {
+        conflict_nodes.insert(dup.clone());
+        conflicts.push(ConflictItem {
+            kind: "duplicate_id".into(),
+            severity: "error".into(),
+            summary: format!("Duplicate extension id '{}' is registered more than once", dup),
+            involved_ids: vec![dup.clone()],
+            suggested_actions: vec![
+                format!("Remove the duplicate '{}' registration", dup),
+                "Keep a single manifest per extension id".into(),
+            ],
+        });
     }
 
     // Build petgraph DiGraph of HARD initialization dependencies (edge: dep -> dependent)
@@ -210,6 +236,7 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
     }
 
     // 1. Extension dependencies & mutual exclusions
+    let mut cycles: Vec<Vec<String>> = Vec::new();
     let mut seen_mutex: HashSet<(String, String)> = HashSet::new();
     for e in &req.extensions {
         for dep in &e.requires_extensions {
@@ -235,6 +262,49 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
                         ],
                     });
                 }
+                continue;
+            }
+            if !dep.constraint.trim().is_empty() {
+                if let Some(target_ext) = ext_ids.get(dep.id.as_str()) {
+                    if !satisfies_constraint(&target_ext.version, &dep.constraint) {
+                        conflict_nodes.insert(e.id.clone());
+                        conflict_nodes.insert(dep.id.clone());
+                        edges.push(GraphEdge {
+                            from: e.id.clone(),
+                            to: dep.id.clone(),
+                            label: format!("requires {}", dep.constraint),
+                            conflict: true,
+                        });
+                        conflicts.push(ConflictItem {
+                            kind: "version_mismatch".into(),
+                            severity: "error".into(),
+                            summary: format!(
+                                "{} requires {} {} (found version '{}')",
+                                e.id, dep.id, dep.constraint, target_ext.version
+                            ),
+                            involved_ids: vec![e.id.clone(), dep.id.clone()],
+                            suggested_actions: vec![
+                                format!("Update '{}' to a matching version", dep.id),
+                                format!("Relax the constraint in '{}'", e.id),
+                            ],
+                        });
+                        continue;
+                    }
+                }
+            }
+            if dep.id == e.id && !dep.deferred {
+                conflict_nodes.insert(e.id.clone());
+                cycles.push(vec![e.id.clone()]);
+                conflicts.push(ConflictItem {
+                    kind: "cycle".into(),
+                    severity: "error".into(),
+                    summary: format!("Hard initialization cycle: {} -> {}", e.id, e.id),
+                    involved_ids: vec![e.id.clone()],
+                    suggested_actions: vec![
+                        "Mark the self-dependency as 'deferred' or remove it".into(),
+                        format!("Disable '{}'", e.id),
+                    ],
+                });
                 continue;
             }
             edges.push(GraphEdge {
@@ -283,7 +353,6 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
     }
 
     // 2. Tarjan SCC cycle detection on hard init graph
-    let mut cycles: Vec<Vec<String>> = Vec::new();
     for scc in tarjan_scc(&graph) {
         if scc.len() > 1 {
             let mut path: Vec<String> = scc.iter().map(|ni| graph[*ni].clone()).collect();
@@ -561,10 +630,15 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
 
 fn main() {
     let _telemetry = telemetry::init("zd-resolve");
+    const MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
     let mut input = String::new();
-    if let Err(e) = io::stdin().read_to_string(&mut input) {
+    if let Err(e) = io::stdin().lock().take(MAX_INPUT_BYTES + 1).read_to_string(&mut input) {
         eprintln!("[zd-resolve] Failed reading stdin: {e}");
         std::process::exit(1);
+    }
+    if input.len() as u64 > MAX_INPUT_BYTES {
+        eprintln!("[zd-resolve] Request exceeds {MAX_INPUT_BYTES} byte limit");
+        std::process::exit(4);
     }
     let cleaned = input.trim_start_matches('\u{feff}');
     let req: ResolverRequest = match serde_json::from_str(cleaned) {

@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "lsp/clangd_bridge.hpp"
 
 #include <algorithm>
@@ -198,8 +199,8 @@ std::vector<TidyDiagnostic> parseClangTidyOutput(const std::string& rawOutput) {
         if (std::regex_match(line, m, kPattern)) {
             TidyDiagnostic d;
             d.file = m[1].str();
-            d.line = std::atoi(m[2].str().c_str());
-            d.column = std::atoi(m[3].str().c_str());
+            d.line = zd::util::parseIntOr(m[2].str(), 0);
+            d.column = zd::util::parseIntOr(m[3].str(), 0);
             d.severity = m[4].str();
             d.message = m[5].str();
             if (m[6].matched) d.check = m[6].str();

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/env_profiles.hpp"
 
@@ -38,6 +38,58 @@ void setEnvVar(const std::string& key, const std::string& val) {
 #else
     setenv(key.c_str(), val.c_str(), 1);
 #endif
+}
+
+std::string upperAscii(std::string s) {
+    for (char& c : s) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return s;
+}
+
+bool isValidEnvKey(const std::string& key) {
+    if (key.empty() || key.size() > 128) return false;
+    for (char c : key) {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return false;
+    }
+    return !(key[0] >= '0' && key[0] <= '9');
+}
+
+bool isDangerousEnvKey(const std::string& key) {
+    const std::string k = upperAscii(key);
+    static const char* kBlocked[] = {
+        "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "LD_PRELOAD", "LD_LIBRARY_PATH",
+        "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "NODE_OPTIONS",
+        "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "BASH_ENV", "ENV",
+        "PROMPT_COMMAND", "CMAKE_TOOLCHAIN_FILE", "CMAKE_PROJECT_INCLUDE",
+        "CMAKE_PROJECT_INCLUDE_BEFORE", "GIT_SSH_COMMAND", "GIT_EXEC_PATH",
+        "ZD_SANITIZERS", // set only by trusted build presets, not arbitrary profiles
+    };
+    for (const char* b : kBlocked) {
+        if (k == b) return true;
+    }
+    return k.rfind("DYLD_", 0) == 0 || k.rfind("GIT_CONFIG", 0) == 0;
+}
+
+bool validateProfileVars(const EnvProfile& p, std::string* errorOut) {
+    for (const auto& [key, val] : p.vars) {
+        if (!isValidEnvKey(key)) {
+            if (errorOut) *errorOut = "Invalid environment variable name: " + key;
+            return false;
+        }
+        if (isDangerousEnvKey(key)) {
+            if (errorOut) *errorOut = "Environment variable is blocked for safety: " + key;
+            return false;
+        }
+        if (val.find('\0') != std::string::npos) {
+            if (errorOut) *errorOut = "Environment variable value contains NUL: " + key;
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -90,6 +142,9 @@ bool EnvProfileManager::activateProfile(const std::string& id,
         if (errorOut) *errorOut = "Unknown environment profile: " + id;
         return false;
     }
+    if (!validateProfileVars(*it, errorOut)) {
+        return false;
+    }
     auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::ExclusiveWrite);
     if (!lease.valid()) {
         if (errorOut) *errorOut = "Active environment is currently leased";
@@ -114,6 +169,9 @@ bool EnvProfileManager::upsertProfile(EnvProfile profile,
                                       std::string* errorOut) {
     if (profile.name.empty()) {
         if (errorOut) *errorOut = "Profile name is required";
+        return false;
+    }
+    if (!validateProfileVars(profile, errorOut)) {
         return false;
     }
     auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::ExclusiveWrite);

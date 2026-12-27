@@ -1,11 +1,12 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "preservation/preservation_service.hpp"
 
 #include "json.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -114,6 +115,14 @@ std::string normalizePathString(const std::filesystem::path& p) {
     return (ec ? p.lexically_normal() : c).generic_string();
 }
 
+std::filesystem::path uniqueTempPathFor(const std::filesystem::path& target) {
+    static std::atomic<std::uint64_t> counter{0};
+    const auto n = counter.fetch_add(1, std::memory_order_relaxed);
+    std::ostringstream oss;
+    oss << target.filename().string() << ".zd-tmp." << n;
+    return target.parent_path() / oss.str();
+}
+
 } // namespace
 
 PreservationService::PreservationService(std::filesystem::path historyRoot)
@@ -209,7 +218,7 @@ SaveResult PreservationService::atomicSave(const std::filesystem::path& targetPa
         }
     }
 
-    const auto tempPath = targetPath.string() + ".zd-tmp";
+    const auto tempPath = uniqueTempPathFor(targetPath);
     if (!writeAllAndSync(tempPath, content, result.error)) {
         std::filesystem::remove(tempPath, ec);
         return result;
@@ -297,6 +306,7 @@ std::size_t PreservationService::prune(std::size_t maxPerFile) {
     }
 
     std::vector<SnapshotRecord> keep;
+    std::vector<std::filesystem::path> dropBlobs;
     std::size_t removed = 0;
     std::error_code ec;
 
@@ -306,15 +316,14 @@ std::size_t PreservationService::prune(std::size_t maxPerFile) {
         });
         const std::size_t dropCount = list.size() > maxPerFile ? list.size() - maxPerFile : 0;
         for (std::size_t i = 0; i < dropCount; ++i) {
-            std::filesystem::remove(blobsDir() / list[i].blobFile, ec);
-            ++removed;
+            dropBlobs.push_back(blobsDir() / list[i].blobFile);
         }
         for (std::size_t i = dropCount; i < list.size(); ++i) {
             keep.push_back(list[i]);
         }
     }
 
-    if (removed == 0) {
+    if (dropBlobs.empty()) {
         return 0;
     }
 
@@ -335,10 +344,19 @@ std::size_t PreservationService::prune(std::size_t maxPerFile) {
         idx << j.dump() << "\n";
     }
 
+    // Rewrite the index before deleting blobs so a crash cannot leave dangling references.
     std::string err;
-    const auto tmpIdx = indexPath().string() + ".zd-tmp";
-    if (writeAllAndSync(tmpIdx, idx.str(), err)) {
-        atomicReplace(tmpIdx, indexPath(), err);
+    const auto tmpIdx = uniqueTempPathFor(indexPath());
+    if (!writeAllAndSync(tmpIdx, idx.str(), err)) {
+        std::filesystem::remove(tmpIdx, ec);
+        return 0;
+    }
+    if (!atomicReplace(tmpIdx, indexPath(), err)) {
+        std::filesystem::remove(tmpIdx, ec);
+        return 0;
+    }
+    for (const auto& blob : dropBlobs) {
+        if (std::filesystem::remove(blob, ec)) ++removed;
     }
     return removed;
 }

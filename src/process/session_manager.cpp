@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "process/session_manager.hpp"
 
@@ -17,6 +17,14 @@
 #undef NTDDI_VERSION
 #define NTDDI_VERSION 0x0A000006
 #include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace zd::process {
@@ -105,7 +113,11 @@ void SessionManager::Session::appendChunkLocked(const char* data,
     }
 }
 
-SessionManager::SessionManager() = default;
+SessionManager::SessionManager() {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+}
 
 SessionManager::~SessionManager() {
     std::vector<std::shared_ptr<Session>> all;
@@ -207,7 +219,9 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
     }
 
     PROCESS_INFORMATION pi{};
-    std::wstring cmdLine = buildCommandLine(session->spec.executable, session->spec.args);
+    std::wstring cmdLine = session->spec.rawCommandLine.empty()
+                               ? buildCommandLine(session->spec.executable, session->spec.args)
+                               : session->spec.rawCommandLine;
     std::wstring cwd = session->spec.workingDirectory.empty()
                            ? std::wstring{}
                            : session->spec.workingDirectory.wstring();
@@ -358,9 +372,159 @@ void SessionManager::runSession(std::shared_ptr<Session> session) {
         }
     }
 #else
-    std::lock_guard<std::mutex> lock(session->mutex);
-    session->state = SessionState::FailedToStart;
-    session->errorMessage = "POSIX PTY backend pending Phase 1 Linux/macOS pass";
+    int inPipe[2] = {-1, -1};
+    int outPipe[2] = {-1, -1};
+    if (::pipe(inPipe) != 0 || ::pipe(outPipe) != 0) {
+        if (inPipe[0] >= 0) {
+            ::close(inPipe[0]);
+            ::close(inPipe[1]);
+        }
+        if (outPipe[0] >= 0) {
+            ::close(outPipe[0]);
+            ::close(outPipe[1]);
+        }
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->state = SessionState::FailedToStart;
+        session->errorMessage = "Failed to create process pipes";
+        return;
+    }
+
+    const std::string cwdStr = session->spec.workingDirectory.empty()
+                                   ? std::string{}
+                                   : session->spec.workingDirectory.string();
+    std::vector<std::string> argStorage;
+    argStorage.reserve(session->spec.args.size() + 1);
+    argStorage.push_back(session->spec.executable);
+    for (const auto& a : session->spec.args) argStorage.push_back(a);
+    std::vector<char*> argv;
+    argv.reserve(argStorage.size() + 1);
+    for (auto& a : argStorage) argv.push_back(a.data());
+    argv.push_back(nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(inPipe[0]);
+        ::close(inPipe[1]);
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->state = SessionState::FailedToStart;
+        session->errorMessage = "fork failed";
+        return;
+    }
+    if (pid == 0) {
+        (void)::setpgid(0, 0);
+        ::dup2(inPipe[0], STDIN_FILENO);
+        ::dup2(outPipe[1], STDOUT_FILENO);
+        ::dup2(outPipe[1], STDERR_FILENO);
+        ::close(inPipe[0]);
+        ::close(inPipe[1]);
+        ::close(outPipe[0]);
+        ::close(outPipe[1]);
+        if (!cwdStr.empty() && ::chdir(cwdStr.c_str()) != 0) _exit(127);
+        ::execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+    ::close(inPipe[0]);
+    ::close(outPipe[1]);
+    const int outFlags = ::fcntl(outPipe[0], F_GETFL, 0);
+    if (outFlags >= 0) ::fcntl(outPipe[0], F_SETFL, outFlags | O_NONBLOCK);
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->posixPid = static_cast<int>(pid);
+        session->stdinFd = inPipe[1];
+        session->stdoutFd = outPipe[0];
+        session->pid = static_cast<std::uint32_t>(pid);
+        session->state = SessionState::Running;
+    }
+
+    auto publishOutput = [&](const char* data, std::size_t len) {
+        std::vector<std::string> completed;
+        {
+            std::lock_guard<std::mutex> lock(session->mutex);
+            session->screen.feed(data, len);
+            session->appendChunkLocked(data, len, completed);
+        }
+        if (session->onLine) {
+            for (const auto& line : completed) {
+                session->onLine(session->id, line);
+            }
+        }
+    };
+
+    char buffer[4096];
+    auto drainAvailable = [&]() {
+        for (;;) {
+            const ssize_t n = ::read(outPipe[0], buffer, sizeof(buffer));
+            if (n > 0) {
+                publishOutput(buffer, static_cast<std::size_t>(n));
+                continue;
+            }
+            if (n == 0) return;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            return;
+        }
+    };
+
+    bool exited = false;
+    int status = 0;
+    while (!exited) {
+        struct pollfd pfd{outPipe[0], POLLIN, 0};
+        const int pr = ::poll(&pfd, 1, 25);
+        if (pr > 0 && pfd.revents != 0) {
+            drainAvailable();
+        }
+        if (!exited) {
+            int waitStatus = 0;
+            const pid_t w = ::waitpid(pid, &waitStatus, WNOHANG);
+            if (w == pid) {
+                exited = true;
+                status = waitStatus;
+            } else if (w < 0 && errno == ECHILD) {
+                exited = true;
+                status = 0;
+            }
+        }
+    }
+    drainAvailable();
+
+    int exitCode = 1;
+    if (WIFEXITED(status)) {
+        exitCode = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+        exitCode = 128 + WTERMSIG(status);
+    }
+
+    std::vector<std::string> trailing;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (session->stdinFd >= 0) {
+            ::close(session->stdinFd);
+            session->stdinFd = -1;
+        }
+        if (session->stdoutFd >= 0) {
+            ::close(session->stdoutFd);
+            session->stdoutFd = -1;
+        }
+        session->posixPid = -1;
+        if (!session->partialLine.empty()) {
+            session->scrollback.push_back(session->partialLine);
+            trailing.push_back(session->partialLine);
+            session->partialLine.clear();
+            while (session->scrollback.size() > session->spec.maxScrollbackLines) {
+                session->scrollback.pop_front();
+            }
+        }
+        session->exitCode = exitCode;
+        session->state = SessionState::Exited;
+    }
+    if (session->onLine) {
+        for (const auto& line : trailing) {
+            session->onLine(session->id, line);
+        }
+    }
 #endif
 }
 
@@ -412,19 +576,40 @@ bool SessionManager::writeInput(std::uint64_t sessionId, const std::string& data
     }
 
 #ifdef _WIN32
-    std::lock_guard<std::mutex> lock(session->mutex);
-    if (!session->stdinWrite || session->state != SessionState::Running) {
-        return false;
+    void* handle = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (!session->stdinWrite || session->state != SessionState::Running) {
+            return false;
+        }
+        handle = session->stdinWrite;
     }
     DWORD written = 0;
-    return WriteFile(static_cast<HANDLE>(session->stdinWrite),
+    return WriteFile(static_cast<HANDLE>(handle),
                      data.data(),
                      static_cast<DWORD>(data.size()),
                      &written,
                      nullptr) != FALSE;
 #else
-    (void)data;
-    return false;
+    int fd = -1;
+    {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        if (session->stdinFd < 0 || session->state != SessionState::Running) {
+            return false;
+        }
+        fd = session->stdinFd;
+    }
+    std::size_t written = 0;
+    while (written < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + written, data.size() - written);
+        if (n > 0) {
+            written += static_cast<std::size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return false;
+    }
+    return true;
 #endif
 }
 
@@ -447,6 +632,12 @@ bool SessionManager::terminate(std::uint64_t sessionId) {
     }
     return false;
 #else
+    std::lock_guard<std::mutex> lock(session->mutex);
+    if (session->posixPid > 0 && session->state == SessionState::Running) {
+        const pid_t pid = static_cast<pid_t>(session->posixPid);
+        if (::kill(-pid, SIGTERM) == 0) return true;
+        if (::kill(pid, SIGTERM) == 0) return true;
+    }
     return false;
 #endif
 }

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
+
 param(
     [ValidateSet("debug", "release")]
     [string]$Config = "debug",

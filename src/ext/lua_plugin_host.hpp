@@ -1,11 +1,12 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
 #include "ext/plugin_registry.hpp"
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -17,9 +18,11 @@ struct LuaScriptManifest {
     bool loaded = false;
 };
 
-/// Optional Lua 5.4 plugin host seam (inspired by luce-editor's plugin composition).
+/// Optional Lua plugin host seam (inspired by luce-editor's plugin composition).
 /// Enabled via CMake `-DZD_ENABLE_LUA=ON`; when OFF, script discovery remains active
 /// and loading returns a clear diagnostic without pulling Lua into the default build.
+/// Scripts run in a restricted sandbox (no os/io/package/debug libraries, no
+/// load/dofile/require) and their commands/hooks are unregistered on reset().
 class LuaPluginHost {
   public:
     LuaPluginHost();
@@ -42,16 +45,14 @@ class LuaPluginHost {
     const std::vector<LuaScriptManifest>& scripts() const { return scripts_; }
     const std::vector<std::string>& logs() const { return logs_; }
 
-    /// Shuts down the Lua VM and clears loaded scripts/logs (for clean reload).
+    /// Unregisters all callbacks, shuts down the Lua VM, and clears loaded scripts/logs.
     void reset();
 
   private:
+    struct Impl;
     std::vector<LuaScriptManifest> scripts_;
     std::vector<std::string> logs_;
-#ifdef ZD_ENABLE_LUA
-    void* luaState_ = nullptr;
-    void* hostCtx_ = nullptr;
-#endif
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace zd::ext

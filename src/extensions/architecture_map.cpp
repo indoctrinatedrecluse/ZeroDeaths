@@ -129,6 +129,12 @@ MapGraph ArchitectureMap::buildGraph(MapLens lens,
                                         zd::resolver::LeaseMode::SharedRead);
     MapGraph g;
     g.lens = lens;
+    if (!lease.valid()) {
+        g.summary = "Architecture map is busy (another build/export is in progress).";
+        emitMapEvent(pulse, zd::events::EventSeverity::Warning, "MAP_BUSY",
+                     "Architecture Map busy", g.summary);
+        return g;
+    }
     std::unordered_map<std::string, std::size_t> nodeIndex;
     auto addNode = [&](MapNode n) -> bool {
         if (nodeIndex.count(n.id)) return true;
@@ -396,10 +402,20 @@ std::string ArchitectureMap::exportSvg(const MapGraph& graph, const std::string&
 }
 
 std::string ArchitectureMap::exportMermaid(const MapGraph& graph) {
+    auto esc = [](std::string s) {
+        std::string out;
+        out.reserve(s.size());
+        for (char c : s) {
+            if (c == '"') out += "&quot;";
+            else if (c == '\n' || c == '\r') out.push_back(' ');
+            else out.push_back(c);
+        }
+        return out;
+    };
     std::ostringstream oss;
     oss << "flowchart LR\n";
     for (const auto& n : graph.nodes) {
-        oss << "  " << mermaidId(n.id) << "[\"" << n.label << "\"]\n";
+        oss << "  " << mermaidId(n.id) << "[\"" << esc(n.label) << "\"]\n";
     }
     for (const auto& e : graph.edges) {
         oss << "  " << mermaidId(e.fromId)
@@ -417,8 +433,14 @@ bool ArchitectureMap::saveExport(const std::filesystem::path& outPath,
                                  std::string* errorOut) {
     auto lease = coordinator.tryAcquire("arch_map.export", kExtensionId,
                                         zd::resolver::LeaseMode::ExclusiveWrite);
+    if (!lease.valid()) {
+        if (errorOut) *errorOut = "Architecture Map export already in progress.";
+        emitMapEvent(pulse, zd::events::EventSeverity::Warning, "EXPORT_BUSY",
+                     "Architecture Map export deferred", "Another export holds the lease.");
+        return false;
+    }
     const auto sr = preservation.atomicSave(outPath, content, "arch-map-export");
-    if (lease.valid()) coordinator.release(lease);
+    coordinator.release(lease);
     if (!sr.ok) {
         if (errorOut) *errorOut = sr.error;
         emitMapEvent(pulse, zd::events::EventSeverity::Error, "EXPORT_FAILED",

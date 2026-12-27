@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "build/cmake_project_provider.hpp"
 
 #include "json.hpp"
@@ -78,35 +79,42 @@ void loadPresetFile(const std::filesystem::path& filePath,
         return;
     }
 
-    for (const auto& entry : doc["configurePresets"]) {
-        if (!entry.is_object() || !entry.contains("name")) {
-            continue;
-        }
-        RawPreset p;
-        p.name = entry.value("name", std::string{});
-        p.displayName = entry.value("displayName", p.name);
-        p.generator = entry.value("generator", std::string{});
-        p.binaryDir = entry.value("binaryDir", std::string{});
-        p.hidden = entry.value("hidden", false);
-        if (entry.contains("inherits")) {
-            if (entry["inherits"].is_string()) {
-                p.inherits.push_back(entry["inherits"].get<std::string>());
-            } else if (entry["inherits"].is_array()) {
-                for (const auto& h : entry["inherits"]) {
-                    if (h.is_string()) {
-                        p.inherits.push_back(h.get<std::string>());
+    try {
+        for (const auto& entry : doc["configurePresets"]) {
+            if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string()) {
+                continue;
+            }
+            auto strOf = [&entry](const char* k, const std::string& def = {}) -> std::string {
+                return (entry.contains(k) && entry[k].is_string()) ? entry[k].get<std::string>() : def;
+            };
+            RawPreset p;
+            p.name = strOf("name");
+            p.displayName = strOf("displayName", p.name);
+            p.generator = strOf("generator");
+            p.binaryDir = strOf("binaryDir");
+            p.hidden = entry.contains("hidden") && entry["hidden"].is_boolean() && entry["hidden"].get<bool>();
+            if (entry.contains("inherits")) {
+                if (entry["inherits"].is_string()) {
+                    p.inherits.push_back(entry["inherits"].get<std::string>());
+                } else if (entry["inherits"].is_array()) {
+                    for (const auto& h : entry["inherits"]) {
+                        if (h.is_string()) {
+                            p.inherits.push_back(h.get<std::string>());
+                        }
                     }
                 }
             }
-        }
-        if (entry.contains("cacheVariables") && entry["cacheVariables"].is_object()) {
-            const auto& cv = entry["cacheVariables"];
-            p.cacheDump = cv.dump();
-            if (cv.contains("CMAKE_BUILD_TYPE") && cv["CMAKE_BUILD_TYPE"].is_string()) {
-                p.buildType = cv["CMAKE_BUILD_TYPE"].get<std::string>();
+            if (entry.contains("cacheVariables") && entry["cacheVariables"].is_object()) {
+                const auto& cv = entry["cacheVariables"];
+                p.cacheDump = cv.dump();
+                if (cv.contains("CMAKE_BUILD_TYPE") && cv["CMAKE_BUILD_TYPE"].is_string()) {
+                    p.buildType = cv["CMAKE_BUILD_TYPE"].get<std::string>();
+                }
             }
+            out[p.name] = std::move(p);
         }
-        out[p.name] = std::move(p);
+    } catch (...) {
+        // Ignore malformed preset entries
     }
 }
 
@@ -314,16 +322,22 @@ bool CMakeProjectProvider::loadFileApiReply(const std::filesystem::path& buildDi
     }
 
     std::string codemodelFile;
-    if (indexJson->contains("reply") && (*indexJson)["reply"].contains("client-zerodeaths")) {
-        const auto& clientReply = (*indexJson)["reply"]["client-zerodeaths"];
-        if (clientReply.contains("codemodel-v2") && clientReply["codemodel-v2"].contains("jsonFile")) {
-            codemodelFile = clientReply["codemodel-v2"]["jsonFile"].get<std::string>();
+    if (indexJson->is_object() && indexJson->contains("reply") && (*indexJson)["reply"].is_object()) {
+        const auto& reply = (*indexJson)["reply"];
+        if (reply.contains("client-zerodeaths") && reply["client-zerodeaths"].is_object()) {
+            const auto& clientReply = reply["client-zerodeaths"];
+            if (clientReply.contains("codemodel-v2") && clientReply["codemodel-v2"].is_object() &&
+                clientReply["codemodel-v2"].contains("jsonFile") && clientReply["codemodel-v2"]["jsonFile"].is_string()) {
+                codemodelFile = clientReply["codemodel-v2"]["jsonFile"].get<std::string>();
+            }
         }
     }
-    if (codemodelFile.empty() && indexJson->contains("objects") && (*indexJson)["objects"].is_array()) {
+    if (codemodelFile.empty() && indexJson->is_object() && indexJson->contains("objects") && (*indexJson)["objects"].is_array()) {
         for (const auto& obj : (*indexJson)["objects"]) {
-            if (obj.value("kind", std::string{}) == "codemodel") {
-                codemodelFile = obj.value("jsonFile", std::string{});
+            if (!obj.is_object()) continue;
+            if (obj.contains("kind") && obj["kind"].is_string() && obj["kind"].get<std::string>() == "codemodel" &&
+                obj.contains("jsonFile") && obj["jsonFile"].is_string()) {
+                codemodelFile = obj["jsonFile"].get<std::string>();
                 break;
             }
         }
@@ -352,40 +366,60 @@ bool CMakeProjectProvider::loadFileApiReply(const std::filesystem::path& buildDi
         return true;
     }
 
-    for (const auto& tref : config["targets"]) {
-        const std::string targetJsonFile = tref.value("jsonFile", std::string{});
-        if (targetJsonFile.empty()) {
-            continue;
-        }
-        auto tdoc = readJsonFile(replyDir / targetJsonFile);
-        if (!tdoc) {
-            continue;
-        }
-
-        zd::core::BuildTarget bt;
-        bt.id = tdoc->value("id", tref.value("id", std::string{}));
-        bt.name = tdoc->value("name", tref.value("name", std::string{}));
-        bt.type = tdoc->value("type", std::string{});
-
-        if (tdoc->contains("artifacts") && (*tdoc)["artifacts"].is_array() && !(*tdoc)["artifacts"].empty()) {
-            const std::string relArtifact = (*tdoc)["artifacts"][0].value("path", std::string{});
-            if (!relArtifact.empty()) {
-                bt.artifactPath = (buildDir / relArtifact).lexically_normal();
+    try {
+        for (const auto& tref : config["targets"]) {
+            if (!tref.is_object()) continue;
+            const std::string targetJsonFile = (tref.contains("jsonFile") && tref["jsonFile"].is_string())
+                                                   ? tref["jsonFile"].get<std::string>() : std::string{};
+            if (targetJsonFile.empty()) {
+                continue;
             }
-        }
+            auto tdoc = readJsonFile(replyDir / targetJsonFile);
+            if (!tdoc || !tdoc->is_object()) {
+                continue;
+            }
+            auto tStr = [&tdoc](const char* k) -> std::string {
+                return (tdoc->contains(k) && (*tdoc)[k].is_string()) ? (*tdoc)[k].get<std::string>() : std::string{};
+            };
 
-        std::vector<std::filesystem::path> srcList;
-        if (tdoc->contains("sources") && (*tdoc)["sources"].is_array()) {
-            for (const auto& s : (*tdoc)["sources"]) {
-                const std::string p = s.value("path", std::string{});
-                if (!p.empty()) {
-                    srcList.push_back(root_.empty() ? std::filesystem::path(p)
-                                                    : (root_ / p).lexically_normal());
+            zd::core::BuildTarget bt;
+            bt.id = tStr("id");
+            if (bt.id.empty() && tref.contains("id") && tref["id"].is_string()) {
+                bt.id = tref["id"].get<std::string>();
+            }
+            bt.name = tStr("name");
+            if (bt.name.empty() && tref.contains("name") && tref["name"].is_string()) {
+                bt.name = tref["name"].get<std::string>();
+            }
+            bt.type = tStr("type");
+
+            if (tdoc->contains("artifacts") && (*tdoc)["artifacts"].is_array() && !(*tdoc)["artifacts"].empty() &&
+                (*tdoc)["artifacts"][0].is_object()) {
+                const auto& art = (*tdoc)["artifacts"][0];
+                const std::string relArtifact = (art.contains("path") && art["path"].is_string())
+                                                    ? art["path"].get<std::string>() : std::string{};
+                if (!relArtifact.empty()) {
+                    bt.artifactPath = (buildDir / relArtifact).lexically_normal();
                 }
             }
+
+            std::vector<std::filesystem::path> srcList;
+            if (tdoc->contains("sources") && (*tdoc)["sources"].is_array()) {
+                for (const auto& s : (*tdoc)["sources"]) {
+                    if (!s.is_object() || !s.contains("path") || !s["path"].is_string()) continue;
+                    const std::string p = s["path"].get<std::string>();
+                    if (!p.empty()) {
+                        srcList.push_back(root_.empty() ? std::filesystem::path(p)
+                                                        : (root_ / p).lexically_normal());
+                    }
+                }
+            }
+            sourcesByTarget_[bt.id] = std::move(srcList);
+            targets_.push_back(std::move(bt));
         }
-        sourcesByTarget_[bt.id] = std::move(srcList);
-        targets_.push_back(std::move(bt));
+    } catch (...) {
+        errorOut = "Malformed CMake File API reply";
+        return false;
     }
 
     std::sort(targets_.begin(), targets_.end(), [](const zd::core::BuildTarget& a, const zd::core::BuildTarget& b) {
@@ -580,8 +614,8 @@ std::optional<CompilerDiagnostic> CMakeProjectProvider::parseDiagnosticLine(cons
     if (std::regex_match(line, m, msvcRe)) {
         CompilerDiagnostic d;
         d.file = m[1].str();
-        d.line = std::stoi(m[2].str());
-        d.column = m[3].matched ? std::stoi(m[3].str()) : 0;
+        d.line = zd::util::parseIntOr(m[2].str(), 0);
+        d.column = m[3].matched ? zd::util::parseIntOr(m[3].str(), 0) : 0;
         const std::string sev = m[4].str();
         d.severity = (sev.find("error") != std::string::npos) ? "error" : sev;
         d.code = m[5].matched ? m[5].str() : std::string{};
@@ -595,8 +629,8 @@ std::optional<CompilerDiagnostic> CMakeProjectProvider::parseDiagnosticLine(cons
     if (std::regex_match(line, m, gnuRe)) {
         CompilerDiagnostic d;
         d.file = m[1].str();
-        d.line = std::stoi(m[2].str());
-        d.column = std::stoi(m[3].str());
+        d.line = zd::util::parseIntOr(m[2].str(), 0);
+        d.column = zd::util::parseIntOr(m[3].str(), 0);
         const std::string sev = m[4].str();
         d.severity = (sev.find("error") != std::string::npos) ? "error" : sev;
         d.message = m[5].str();

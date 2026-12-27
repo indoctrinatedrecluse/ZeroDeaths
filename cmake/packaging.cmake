@@ -17,12 +17,18 @@ if(WIN32)
 else()
   set(_zd_pkg_ai_name "zd-ai")
 endif()
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}")
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}"
+      DESTINATION "."
+    )
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}")
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}"
+      DESTINATION "."
+    )
+  endif()
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_pkg_ai_name}"
-    DESTINATION "."
-  )
-elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}")
-  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_pkg_ai_name}"
     DESTINATION "."
   )
 endif()
@@ -32,12 +38,18 @@ if(WIN32)
 else()
   set(_zd_pkg_res_name "zd-resolve")
 endif()
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}")
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}"
+      DESTINATION "."
+    )
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}")
+    install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}"
+      DESTINATION "."
+    )
+  endif()
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}")
   install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_pkg_res_name}"
-    DESTINATION "."
-  )
-elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}")
-  install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_pkg_res_name}"
     DESTINATION "."
   )
 endif()
@@ -46,6 +58,26 @@ endif()
 if(EXISTS "${NED_ROOT}/editor/services/highlight/queries")
   install(DIRECTORY "${NED_ROOT}/editor/services/highlight/queries/"
     DESTINATION "queries"
+  )
+endif()
+
+# Ned runtime assets (config, fonts, icons) needed by Settings::looksLikeResourceRoot()
+if(EXISTS "${NED_ROOT}/resources/config")
+  install(DIRECTORY "${NED_ROOT}/resources/config/"
+    DESTINATION "resources/config"
+  )
+endif()
+if(EXISTS "${NED_ROOT}/resources/fonts")
+  install(DIRECTORY "${NED_ROOT}/resources/fonts/"
+    DESTINATION "resources/fonts"
+    PATTERN "Emoji.ttf" EXCLUDE
+    PATTERN "NotoColorEmoji-Regular.ttf" EXCLUDE
+  )
+endif()
+if(EXISTS "${NED_ROOT}/resources/icons")
+  install(DIRECTORY "${NED_ROOT}/resources/icons/"
+    DESTINATION "resources/icons"
+    FILES_MATCHING PATTERN "*.svg"
   )
 endif()
 

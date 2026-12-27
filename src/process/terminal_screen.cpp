@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "process/terminal_screen.hpp"
 
 #include <algorithm>
@@ -61,13 +62,13 @@ std::vector<int> parseCsiParams(const std::string& raw) {
     std::string cur;
     for (char ch : raw) {
         if (ch == ';' || ch == ':') {
-            out.push_back(cur.empty() ? 0 : std::atoi(cur.c_str()));
+            out.push_back(cur.empty() ? 0 : zd::util::parseIntOr(cur, 0));
             cur.clear();
         } else if (ch >= '0' && ch <= '9') {
-            cur.push_back(ch);
+            if (cur.size() < 7) cur.push_back(ch);
         }
     }
-    out.push_back(cur.empty() ? 0 : std::atoi(cur.c_str()));
+    out.push_back(cur.empty() ? 0 : zd::util::parseIntOr(cur, 0));
     return out;
 }
 

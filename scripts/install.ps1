@@ -74,23 +74,28 @@ try {
     Write-Host "[2/4] Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 2)) MB)..." -ForegroundColor Cyan
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $dlPath -Headers $Headers -UseBasicParsing
 
-    if (-not $SkipVerify -and $sumsAsset) {
+    if (-not $SkipVerify) {
+        if (-not $sumsAsset) {
+            throw "Release $tagName does not include SHA256SUMS.txt; refusing to install unverified artifacts."
+        }
         Write-Host "[3/4] Verifying SHA-256 checksum..." -ForegroundColor Cyan
         $sumsPath = Join-Path $tmpRoot "SHA256SUMS.txt"
         Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsPath -Headers $Headers -UseBasicParsing
         $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match "\s$([regex]::Escape($asset.name))$" } | Select-Object -First 1
-        if ($expectedLine) {
-            $expectedHash = ($expectedLine -split '\s+')[0].Trim().ToLower()
-            $actualHash = (Get-FileHash -Path $dlPath -Algorithm SHA256).Hash.ToLower()
-            if ($expectedHash -ne $actualHash) {
-                throw "SHA-256 mismatch for $($asset.name)! Expected: $expectedHash, Actual: $actualHash"
-            }
-            Write-Host "      Checksum verified OK." -ForegroundColor Green
-        } else {
-            Write-Host "      Warning: checksum entry for $($asset.name) not found in SHA256SUMS.txt." -ForegroundColor Yellow
+        if (-not $expectedLine) {
+            throw "Checksum entry for $($asset.name) not found in SHA256SUMS.txt; refusing to install unverified artifact."
         }
+        $expectedHash = ($expectedLine -split '\s+')[0].Trim().ToLower()
+        if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+            throw "Malformed SHA-256 entry for $($asset.name)."
+        }
+        $actualHash = (Get-FileHash -Path $dlPath -Algorithm SHA256).Hash.ToLower()
+        if ($expectedHash -ne $actualHash) {
+            throw "SHA-256 mismatch for $($asset.name)! Expected: $expectedHash, Actual: $actualHash"
+        }
+        Write-Host "      Checksum verified OK." -ForegroundColor Green
     } else {
-        Write-Host "[3/4] Skipping checksum verification." -ForegroundColor Yellow
+        Write-Host "[3/4] Skipping checksum verification (-SkipVerify)." -ForegroundColor Yellow
     }
 
     # 4. Install (Update-aware Setup EXE or Portable ZIP extraction)
@@ -122,17 +127,22 @@ try {
             Write-Host "[4/4] Running standalone installer..." -ForegroundColor Cyan
             $argsList += "/SILENT"
         }
+        $q = {
+            param([string]$p)
+            $clean = $p -replace '"', ''
+            return [regex]::Replace($clean, '(\\*)$', '$1$1')
+        }
         if ($InstallDir) {
             $argsList += "/DIR"
-            $argsList += $InstallDir
+            $argsList += ('"' + (& $q $InstallDir) + '"')
         }
         if ($NoLaunch) {
             $argsList += "/NOLAUNCH"
         }
         $argsList += "/CLEANUP"
-        $argsList += $dlPath
+        $argsList += ('"' + (& $q $dlPath) + '"')
 
-        $proc = Start-Process -FilePath $dlPath -ArgumentList $argsList -PassThru -Wait
+        $proc = Start-Process -FilePath $dlPath -ArgumentList ($argsList -join ' ') -PassThru -Wait
         if ($proc.ExitCode -ne 0) {
             throw "Installer exited with code $($proc.ExitCode)"
         }

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "core/version.hpp"
 #include "ext/lua_plugin_host.hpp"
@@ -7,6 +7,10 @@
 #include <algorithm>
 
 #ifdef ZD_ENABLE_LUA
+#include <memory>
+#include <mutex>
+#include <utility>
+
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
@@ -19,10 +23,39 @@ namespace zd::ext {
 namespace {
 
 #ifdef ZD_ENABLE_LUA
+struct LuaVm {
+    lua_State* L = nullptr;
+    std::mutex mutex;
+};
+
 struct LuaHostContext {
     PluginRegistry* registry = nullptr;
     std::vector<std::string>* logs = nullptr;
+    std::shared_ptr<LuaVm> vm;
+    std::vector<std::string> commands;
+    std::vector<std::pair<std::string, HookHandle>> hooks;
 };
+
+// Restricted library set: no os/io/package/debug libraries and no dynamic code
+// loaders (load/loadfile/dofile/require), so workspace plugins cannot spawn
+// processes, touch the filesystem, or load native code on their own.
+void openSandboxedLibs(lua_State* L) {
+    luaL_requiref(L, LUA_GNAME, luaopen_base, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(L, 1);
+    luaL_requiref(L, LUA_UTF8LIBNAME, luaopen_utf8, 1);
+    lua_pop(L, 1);
+    for (const char* name : {"load", "loadstring", "loadfile", "dofile", "require",
+                             "collectgarbage", "print"}) {
+        lua_pushnil(L);
+        lua_setglobal(L, name);
+    }
+}
 
 int luaZdLog(lua_State* L) {
     auto* ctx = static_cast<LuaHostContext*>(lua_touserdata(L, lua_upvalueindex(1)));
@@ -40,52 +73,83 @@ int luaZdVersion(lua_State* L) {
 
 int luaZdRegisterCommand(lua_State* L) {
     auto* ctx = static_cast<LuaHostContext*>(lua_touserdata(L, lua_upvalueindex(1)));
-    if (!ctx || !ctx->registry) return 0;
+    if (!ctx || !ctx->registry || !ctx->vm) return 0;
     const char* id = luaL_checkstring(L, 1);
     const char* title = luaL_checkstring(L, 2);
     const char* category = luaL_optstring(L, 3, "Plugin");
     luaL_checktype(L, 4, LUA_TFUNCTION);
+    if (!id || !id[0]) return 0;
+
+    // Never let a plugin silently replace an existing (core or other plugin) command.
+    if (ctx->registry->hasCommand(id)) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
 
     lua_pushvalue(L, 4);
     const int fnRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    std::shared_ptr<LuaVm> vm = ctx->vm;
+    ctx->commands.emplace_back(id);
     ctx->registry->registerCommand({
         id,
-        title,
-        category,
-        [L, fnRef]() -> bool {
-            lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
-            if (lua_pcall(L, 0, 1, 0) != LUA_OK) {
-                lua_pop(L, 1);
+        title ? title : "",
+        category ? category : "Plugin",
+        [vm, fnRef]() -> bool {
+            std::lock_guard<std::mutex> lock(vm->mutex);
+            if (!vm->L) return false;
+            lua_State* Ls = vm->L;
+            lua_rawgeti(Ls, LUA_REGISTRYINDEX, fnRef);
+            if (lua_pcall(Ls, 0, 1, 0) != LUA_OK) {
+                lua_pop(Ls, 1);
                 return false;
             }
-            const bool ok = lua_isnil(L, -1) ? true : (lua_toboolean(L, -1) != 0);
-            lua_pop(L, 1);
+            const bool ok = lua_isnil(Ls, -1) ? true : (lua_toboolean(Ls, -1) != 0);
+            lua_pop(Ls, 1);
             return ok;
         },
     });
-    return 0;
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 int luaZdOnHook(lua_State* L) {
     auto* ctx = static_cast<LuaHostContext*>(lua_touserdata(L, lua_upvalueindex(1)));
-    if (!ctx || !ctx->registry) return 0;
+    if (!ctx || !ctx->registry || !ctx->vm) return 0;
     const char* hookName = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (!hookName || !hookName[0]) return 0;
 
     lua_pushvalue(L, 2);
     const int fnRef = luaL_ref(L, LUA_REGISTRYINDEX);
-    ctx->registry->subscribeHook(hookName, [L, fnRef](const HookEvent& ev) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
-        lua_pushstring(L, ev.payload.c_str());
-        if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-            lua_pop(L, 1);
-        }
-    });
+    std::shared_ptr<LuaVm> vm = ctx->vm;
+    const HookHandle handle = ctx->registry->subscribeHook(
+        hookName, [vm, fnRef](const HookEvent& ev) {
+            std::lock_guard<std::mutex> lock(vm->mutex);
+            if (!vm->L) return;
+            lua_State* Ls = vm->L;
+            lua_rawgeti(Ls, LUA_REGISTRYINDEX, fnRef);
+            lua_pushstring(Ls, ev.payload.c_str());
+            if (lua_pcall(Ls, 1, 0, 0) != LUA_OK) {
+                lua_pop(Ls, 1);
+            }
+        });
+    if (handle != 0) {
+        ctx->hooks.emplace_back(hookName, handle);
+    }
     return 0;
 }
 #endif
 
 } // namespace
+
+#ifdef ZD_ENABLE_LUA
+struct LuaPluginHost::Impl {
+    std::shared_ptr<LuaVm> vm;
+    std::unique_ptr<LuaHostContext> ctx;
+};
+#else
+struct LuaPluginHost::Impl {};
+#endif
 
 LuaPluginHost::LuaPluginHost() = default;
 
@@ -95,13 +159,23 @@ LuaPluginHost::~LuaPluginHost() {
 
 void LuaPluginHost::reset() {
 #ifdef ZD_ENABLE_LUA
-    if (luaState_) {
-        lua_close(static_cast<lua_State*>(luaState_));
-        luaState_ = nullptr;
-    }
-    if (hostCtx_) {
-        delete static_cast<LuaHostContext*>(hostCtx_);
-        hostCtx_ = nullptr;
+    if (impl_) {
+        if (impl_->ctx && impl_->ctx->registry) {
+            for (const auto& [name, handle] : impl_->ctx->hooks) {
+                impl_->ctx->registry->unsubscribeHook(name, handle);
+            }
+            for (const auto& id : impl_->ctx->commands) {
+                impl_->ctx->registry->unregisterCommand(id);
+            }
+        }
+        if (impl_->vm) {
+            std::lock_guard<std::mutex> lock(impl_->vm->mutex);
+            if (impl_->vm->L) {
+                lua_close(impl_->vm->L);
+                impl_->vm->L = nullptr;
+            }
+        }
+        impl_.reset();
     }
 #endif
     scripts_.clear();
@@ -139,21 +213,25 @@ bool LuaPluginHost::loadScript(const std::filesystem::path& scriptPath,
                                PluginRegistry& registry,
                                std::string* errorOut) {
 #ifdef ZD_ENABLE_LUA
-    if (!luaState_) {
+    if (!impl_) {
+        impl_ = std::make_unique<Impl>();
+    }
+    if (!impl_->vm || !impl_->vm->L) {
         lua_State* L = luaL_newstate();
         if (!L) {
             if (errorOut) *errorOut = "luaL_newstate failed";
             return false;
         }
-        luaL_openlibs(L);
-        luaState_ = L;
-        auto* ctx = new LuaHostContext();
-        ctx->registry = &registry;
-        ctx->logs = &logs_;
-        hostCtx_ = ctx;
+        openSandboxedLibs(L);
+        auto vm = std::make_shared<LuaVm>();
+        vm->L = L;
+        auto ctx = std::make_unique<LuaHostContext>();
+        ctx->vm = vm;
+        impl_->vm = std::move(vm);
+        impl_->ctx = std::move(ctx);
     }
-    auto* L = static_cast<lua_State*>(luaState_);
-    auto* ctx = static_cast<LuaHostContext*>(hostCtx_);
+    auto* L = impl_->vm->L;
+    auto* ctx = impl_->ctx.get();
     ctx->registry = &registry;
     ctx->logs = &logs_;
 

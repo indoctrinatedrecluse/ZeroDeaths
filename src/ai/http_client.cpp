@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ai/http_client.hpp"
 
@@ -54,7 +54,8 @@ HttpResponse AiHttpClient::postJson(const std::string& url,
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp.body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    // Never follow redirects with API-key headers attached.
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 
     const CURLcode rc = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &resp.statusCode);
@@ -278,7 +279,8 @@ AiHttpClient::ModelsDiscoveryResult AiHttpClient::testConnectionAndListModels(
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeoutSeconds);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    // Never follow redirects with API-key headers attached.
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-IDE/0.1");
 
     const CURLcode rc = curl_easy_perform(curl);
@@ -306,7 +308,8 @@ AiHttpClient::ModelsDiscoveryResult AiHttpClient::testConnectionAndListModels(
         } else if (doc.contains("models") && doc["models"].is_array()) {
             for (const auto& item : doc["models"]) {
                 if (!item.is_object()) continue;
-                std::string name = item.value("name", std::string{});
+                if (!item.contains("name") || !item["name"].is_string()) continue;
+                std::string name = item["name"].get<std::string>();
                 if (name.rfind("models/", 0) == 0) name = name.substr(7);
                 if (!name.empty()) res.models.push_back(std::move(name));
             }
@@ -336,7 +339,7 @@ HttpResponse AiHttpClient::sendPromptWithKey(const ProviderConfig& provider,
             headers.push_back("anthropic-version: 2023-06-01");
         } else if (cfg.kind == ProviderKind::Gemini) {
             headers.push_back("x-goog-api-key: " + apiKey);
-        } else if (cfg.kind == ProviderKind::OpenAiCompatible) {
+        } else {
             headers.push_back("Authorization: Bearer " + apiKey);
         }
     }

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 //
 // Structured `tracing` + OpenTelemetry instrumentation for `zd-ai`.
 // Strictly writes logs to stderr so stdout remains clean ACP/MCP protocol JSON.

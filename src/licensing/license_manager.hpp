@@ -6,6 +6,7 @@
 #include "core/version.hpp"
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 namespace zd::licensing {
@@ -62,7 +63,10 @@ class LicenseManager {
     /// Saves current license state encrypted via DPAPI to Registry (survives uninstall/reinstall).
     bool saveToStore() const;
 
-    const LicenseState& state() const { return state_; }
+    LicenseState state() const {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        return state_;
+    }
     static const char* tierLabel(LicenseTier tier);
     static LicenseTier tierFromPrefix(const std::string& keyOrPrefix);
 
@@ -93,11 +97,14 @@ class LicenseManager {
 
   private:
     static std::string isoNow();
+    static std::string epochToIso(std::int64_t epochSec);
     static int daysBetweenIso(const std::string& startIso, const std::string& endIso);
     void evaluateTrialState();
 
+    mutable std::recursive_mutex mutex_;
     std::string serverUrl_ = kDefaultServerUrl;
     LicenseState state_;
+    std::string lastSeenIso_;
 };
 
 } // namespace zd::licensing

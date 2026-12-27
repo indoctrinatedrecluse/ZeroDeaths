@@ -56,7 +56,11 @@ void IdeShell::launchMissionFromUi() {
 
     zd::extensions::MissionRunConfig cfg;
     cfg.primaryRoot = workspaceRoot_;
-    cfg.buildSubdir = std::filesystem::relative(cmake_.activeBuildDir(), workspaceRoot_);
+    {
+        std::error_code relEc;
+        cfg.buildSubdir = std::filesystem::relative(cmake_.activeBuildDir(), workspaceRoot_, relEc);
+        if (relEc) cfg.buildSubdir.clear();
+    }
     if (cfg.buildSubdir.empty() || cfg.buildSubdir.generic_string().find("..") == 0) {
         cfg.buildSubdir = "build/win-x64-debug";
     }
@@ -87,14 +91,23 @@ void IdeShell::launchMissionFromUi() {
 
     const std::string id = missionRunner_.enqueueMission(title, prompt, prov->id, route->model,
                                                          cfg.maxRepairRounds, &pulse_);
+    const auto missionFile = workspaceRoot_ / ".zerodeaths" / "missions.json";
     std::string err;
-    missionRunner_.saveToFile(workspaceRoot_ / ".zerodeaths" / "missions.json",
-                              preservation_, opCoordinator_, &pulse_, &err);
-    activeMissionFutures_.push_back(std::async(std::launch::async, [this, id, cfg]() {
-        const bool ok = missionRunner_.executeMission(id, cfg, vcs_, preservation_, opCoordinator_, &pulse_);
-        std::string serr;
-        missionRunner_.saveToFile(workspaceRoot_ / ".zerodeaths" / "missions.json",
-                                  preservation_, opCoordinator_, &pulse_, &serr);
+    missionRunner_.saveToFile(missionFile, preservation_, opCoordinator_, &pulse_, &err);
+    activeMissionFutures_.push_back(std::async(std::launch::async, [this, id, cfg, missionFile]() {
+        bool ok = false;
+        try {
+            ok = missionRunner_.executeMission(id, cfg, vcs_, preservation_, opCoordinator_, &pulse_);
+        } catch (const std::exception&) {
+            ok = false;
+        } catch (...) {
+            ok = false;
+        }
+        try {
+            std::string serr;
+            missionRunner_.saveToFile(missionFile, preservation_, opCoordinator_, &pulse_, &serr);
+        } catch (...) {
+        }
         return ok;
     }));
     missionTitleBuf_[0] = '\0';
@@ -105,7 +118,11 @@ void IdeShell::launchMissionFromUi() {
 void IdeShell::tickMissions() {
     for (auto it = activeMissionFutures_.begin(); it != activeMissionFutures_.end(); ) {
         if (it->wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            (void)it->get();
+            try {
+                (void)it->get();
+            } catch (...) {
+                // Worker exception already captured in mission log/state.
+            }
             it = activeMissionFutures_.erase(it);
             refreshVcs();
         } else {

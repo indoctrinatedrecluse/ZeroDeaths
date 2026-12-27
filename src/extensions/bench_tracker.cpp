@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/bench_tracker.hpp"
 
@@ -94,17 +94,24 @@ std::size_t BenchTracker::importGoogleBenchmarkJson(const std::string& jsonText,
     if (!root.contains("benchmarks") || !root["benchmarks"].is_array()) return 0;
     std::size_t count = 0;
     for (const auto& b : root["benchmarks"]) {
-        if (!b.is_object()) continue;
-        const std::string name = b.value("name", std::string{});
-        const double realTime = b.value("real_time", -1.0);
-        const std::string unit = b.value("time_unit", std::string{"ns"});
-        if (name.empty() || realTime < 0.0) continue;
-        double ms = realTime;
-        if (unit == "ns") ms = realTime / 1e6;
-        else if (unit == "us") ms = realTime / 1e3;
-        else if (unit == "s") ms = realTime * 1e3;
-        recordSample(name, "benchmark", ms, pulse);
-        ++count;
+        try {
+            if (!b.is_object()) continue;
+            const std::string name = (b.contains("name") && b["name"].is_string())
+                                         ? b["name"].get<std::string>() : std::string{};
+            const double realTime = (b.contains("real_time") && b["real_time"].is_number())
+                                        ? b["real_time"].get<double>() : -1.0;
+            const std::string unit = (b.contains("time_unit") && b["time_unit"].is_string())
+                                         ? b["time_unit"].get<std::string>() : std::string{"ns"};
+            if (name.empty() || realTime < 0.0) continue;
+            double ms = realTime;
+            if (unit == "ns") ms = realTime / 1e6;
+            else if (unit == "us") ms = realTime / 1e3;
+            else if (unit == "s") ms = realTime * 1e3;
+            recordSample(name, "benchmark", ms, pulse);
+            ++count;
+        } catch (...) {
+            continue;
+        }
     }
     return count;
 }

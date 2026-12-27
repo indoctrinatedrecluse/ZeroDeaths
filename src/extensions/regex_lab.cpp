@@ -1,9 +1,10 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/regex_lab.hpp"
 
 #include <regex>
+#include <vector>
 
 namespace zd::extensions {
 
@@ -40,6 +41,42 @@ RegexLabResult RegexLab::evaluate(const std::string& pattern,
                                   zd::events::EventHub* pulse) {
     RegexLabResult res;
     if (pattern.empty()) return res;
+    if (pattern.size() > 512 || input.size() > 16384) {
+        res.valid = false;
+        res.error = "Pattern/input exceeds regex lab safety limits";
+        return res;
+    }
+    {
+        bool inClass = false;
+        bool escaped = false;
+        std::vector<bool> groupQuant;
+        for (std::size_t i = 0; i < pattern.size(); ++i) {
+            const char c = pattern[i];
+            if (escaped) { escaped = false; continue; }
+            if (c == '\\') { escaped = true; continue; }
+            if (inClass) { if (c == ']') inClass = false; continue; }
+            if (c == '[') { inClass = true; continue; }
+            if (c == '(') {
+                groupQuant.push_back(false);
+            } else if (c == ')') {
+                if (!groupQuant.empty()) {
+                    const bool inner = groupQuant.back();
+                    groupQuant.pop_back();
+                    const bool outerQuant = (i + 1 < pattern.size()) &&
+                                            (pattern[i + 1] == '*' || pattern[i + 1] == '+' ||
+                                             pattern[i + 1] == '?' || pattern[i + 1] == '{');
+                    if (inner && outerQuant) {
+                        res.valid = false;
+                        res.error = "Pattern rejected: nested quantifiers can cause catastrophic backtracking";
+                        return res;
+                    }
+                    if (inner && !groupQuant.empty()) groupQuant.back() = true;
+                }
+            } else if (c == '*' || c == '+' || c == '?' || c == '{') {
+                if (!groupQuant.empty()) groupQuant.back() = true;
+            }
+        }
+    }
 
     zd::resolver::LeaseToken lease;
     if (coordinator) {

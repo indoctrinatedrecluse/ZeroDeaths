@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ui/welcome_screen.hpp"
 
@@ -281,7 +281,7 @@ void WelcomeScreen::renderInRect(float x, float y, float w, float h, const Welco
             }
         }
 
-        const char* footer = "ZERO DEATHS  •  Apache-2.0  •  Core: Ned (MIT)  •  No Forgiveness, Zero Crashes";
+        const char* footer = "ZERO DEATHS  •  Proprietary  •  Core: Ned (MIT)  •  No Forgiveness, Zero Crashes";
         const ImVec2 fs = ImGui::CalcTextSize(footer);
         ImGui::SetCursorPos(ImVec2(cx - fs.x * 0.5f, winSize.y - fs.y - 16.0f));
         ImGui::TextDisabled("%s", footer);

@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/snippet_manager.hpp"
 
@@ -113,8 +113,8 @@ void SnippetManager::seedBuiltins() {
          "#[derive(Debug, Clone)]\npub struct Item {\n    pub name: String,\n}\n\nimpl Item {\n    pub fn new(name: impl Into<String>) -> Self {\n        Self { name: name.into() }\n    }\n}\n", true},
         {"rust.test", "Rust Unit Test", "test", "rust", "Test module entry",
          "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn works() {\n        assert_eq!(2 + 2, 4);\n    }\n}\n", true},
-        {"gen.apache", "Apache-2.0 SPDX Header", "spdx", "general", "Zero Deaths license banner",
-         "// Copyright 2026 ZeroDeaths Contributors\n// SPDX-License-Identifier: Apache-2.0\n", true},
+        {"gen.proprietary", "Proprietary License Header", "license", "general", "Zero Deaths license banner",
+         "// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\n// Proprietary — see LICENSE file.\n", true},
     };
 }
 

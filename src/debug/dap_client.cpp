@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "debug/dap_client.hpp"
 
@@ -142,6 +142,7 @@ std::vector<json> DapClient::decodeFrames(std::string& buffer, std::string* erro
     while (true) {
         const std::size_t headerEnd = buffer.find("\r\n\r\n");
         if (headerEnd == std::string::npos) {
+            if (buffer.size() > 1024 * 1024) buffer.clear();
             break;
         }
 
@@ -164,6 +165,12 @@ std::vector<json> DapClient::decodeFrames(std::string& buffer, std::string* erro
                     if (errorOut) *errorOut = "Invalid Content-Length header";
                     buffer.erase(0, headerEnd + 4);
                     return messages;
+                }
+                constexpr unsigned long long kMaxDapFrame = 64ull * 1024ull * 1024ull;
+                if (val > kMaxDapFrame) {
+                    if (errorOut) *errorOut = "DAP Content-Length exceeds 64 MiB limit";
+                    buffer.erase(0, headerEnd + 4);
+                    continue;
                 }
                 contentLength = static_cast<std::size_t>(val);
                 foundLength = true;
@@ -474,7 +481,11 @@ void DapClient::readerLoop() {
         std::string err;
         auto msgs = decodeFrames(buffer, &err);
         for (const auto& msg : msgs) {
-            dispatchMessage(msg);
+            try {
+                dispatchMessage(msg);
+            } catch (...) {
+                // A malformed adapter message must not terminate the reader thread.
+            }
         }
     }
     running_ = false;
@@ -488,7 +499,11 @@ void DapClient::readerLoop() {
         std::string err;
         auto msgs = decodeFrames(buffer, &err);
         for (const auto& msg : msgs) {
-            dispatchMessage(msg);
+            try {
+                dispatchMessage(msg);
+            } catch (...) {
+                // A malformed adapter message must not terminate the reader thread.
+            }
         }
     }
     running_ = false;
@@ -496,9 +511,12 @@ void DapClient::readerLoop() {
 }
 
 void DapClient::dispatchMessage(const json& msg) {
-    const std::string type = msg.value("type", std::string{});
+    if (!msg.is_object()) return;
+    const std::string type = (msg.contains("type") && msg["type"].is_string())
+                                 ? msg["type"].get<std::string>() : std::string{};
     if (type == "response") {
-        const int reqSeq = msg.value("request_seq", 0);
+        const int reqSeq = (msg.contains("request_seq") && msg["request_seq"].is_number_integer())
+                               ? msg["request_seq"].get<int>() : 0;
         ResponseCallback cb;
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
@@ -509,7 +527,12 @@ void DapClient::dispatchMessage(const json& msg) {
             }
         }
         if (cb) {
-            cb(msg.value("success", false), msg);
+            const bool success = (msg.contains("success") && msg["success"].is_boolean())
+                                     ? msg["success"].get<bool>() : false;
+            try {
+                cb(success, msg);
+            } catch (...) {
+            }
         }
     } else if (type == "event") {
         EventCallback cb;
@@ -518,7 +541,14 @@ void DapClient::dispatchMessage(const json& msg) {
             cb = onEvent_;
         }
         if (cb) {
-            cb(msg.value("event", std::string{}), msg.value("body", json::object()));
+            const std::string eventName = (msg.contains("event") && msg["event"].is_string())
+                                              ? msg["event"].get<std::string>() : std::string{};
+            const json body = (msg.contains("body") && msg["body"].is_object())
+                                  ? msg["body"] : json::object();
+            try {
+                cb(eventName, body);
+            } catch (...) {
+            }
         }
     }
 }

@@ -209,7 +209,8 @@ HttpPostRes postJson(const std::string& url, const std::string& jsonBody) {
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curlWrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ZeroDeaths-LicensorClient/" ZD_APP_VERSION);
     const CURLcode rc = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.code);
@@ -240,7 +241,11 @@ LicenseManager::LicenseManager() {
 }
 
 std::string LicenseManager::isoNow() {
-    const std::time_t tt = std::time(nullptr);
+    return epochToIso(static_cast<std::int64_t>(std::time(nullptr)));
+}
+
+std::string LicenseManager::epochToIso(std::int64_t epochSec) {
+    const std::time_t tt = static_cast<std::time_t>(epochSec);
     std::tm tm{};
 #ifdef _WIN32
     gmtime_s(&tm, &tt);
@@ -311,14 +316,27 @@ bool LicenseManager::isExtensionGated(const std::string& extensionId) {
 
 bool LicenseManager::canUseExtension(const std::string& extensionId) const {
     if (!isExtensionGated(extensionId)) return true;
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     return state_.isPaid();
 }
 
 void LicenseManager::evaluateTrialState() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::int64_t nowE = 0;
+    parseIsoToEpoch(isoNow(), nowE);
+    std::int64_t lastE = 0;
+    if (!lastSeenIso_.empty()) parseIsoToEpoch(lastSeenIso_, lastE);
+    // Monotonic high-water mark: rolling the system clock back cannot extend the trial.
+    const std::int64_t effE = std::max(nowE, lastE);
+    if (effE > 0 && effE > lastE) lastSeenIso_ = epochToIso(effE);
     if (state_.trialStartedIso.empty()) {
-        state_.trialStartedIso = isoNow();
+        state_.trialStartedIso = effE > 0 ? epochToIso(effE) : isoNow();
     }
-    const int elapsed = std::max(0, daysBetweenIso(state_.trialStartedIso, isoNow()));
+    int elapsed = 0;
+    std::int64_t startE = 0;
+    if (effE > 0 && parseIsoToEpoch(state_.trialStartedIso, startE)) {
+        elapsed = static_cast<int>(std::max<std::int64_t>(0, (effE - startE) / 86400));
+    }
     state_.daysRemaining = std::max(0, kTrialDays - elapsed);
     if (state_.daysRemaining > 0) {
         state_.tier = LicenseTier::Trial;
@@ -334,31 +352,45 @@ void LicenseManager::evaluateTrialState() {
 }
 
 void LicenseManager::loadFromStore() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     state_.hwid = computeHwid();
 #ifdef _WIN32
     std::string blob;
     if (regReadEncrypted(L"State", blob)) {
         json j = json::parse(blob, nullptr, false);
         if (!j.is_discarded() && j.is_object()) {
-            state_.trialStartedIso = j.value("trialStartedIso", std::string{});
-            state_.licenseKey = j.value("licenseKey", std::string{});
-            state_.username = j.value("username", std::string{});
-            state_.expiresAtIso = j.value("expiresAtIso", std::string{});
-            state_.prefix = j.value("prefix", std::string{"TRIAL"});
+            auto sfield = [&](const char* key, const std::string& fallback = {}) {
+                return (j.contains(key) && j[key].is_string()) ? j[key].get<std::string>() : fallback;
+            };
+            state_.trialStartedIso = sfield("trialStartedIso");
+            state_.licenseKey = sfield("licenseKey");
+            state_.username = sfield("username");
+            state_.expiresAtIso = sfield("expiresAtIso");
+            state_.prefix = sfield("prefix", "TRIAL");
+            lastSeenIso_ = sfield("lastSeenIso");
         }
     }
 #endif
+    std::int64_t nowE = 0, lastE = 0;
+    parseIsoToEpoch(isoNow(), nowE);
+    if (!lastSeenIso_.empty()) parseIsoToEpoch(lastSeenIso_, lastE);
+    const std::int64_t effE = std::max(nowE, lastE);
+    if (effE > 0 && effE > lastE) lastSeenIso_ = epochToIso(effE);
     if (state_.trialStartedIso.empty()) {
-        state_.trialStartedIso = isoNow();
+        state_.trialStartedIso = effE > 0 ? epochToIso(effE) : isoNow();
     }
 
     if (!state_.licenseKey.empty()) {
         state_.tier = tierFromPrefix(state_.licenseKey);
         if (!state_.expiresAtIso.empty()) {
-            const int rem = daysBetweenIso(isoNow(), state_.expiresAtIso);
-            state_.daysRemaining = std::max(0, rem);
-            std::int64_t nowE = 0, expE = 0;
-            if (parseIsoToEpoch(isoNow(), nowE) && parseIsoToEpoch(state_.expiresAtIso, expE) && nowE > expE) {
+            std::int64_t expE = 0;
+            if (effE > 0 && parseIsoToEpoch(state_.expiresAtIso, expE)) {
+                const int rem = static_cast<int>(std::max<std::int64_t>(0, (expE - effE) / 86400));
+                state_.daysRemaining = std::max(0, rem);
+            } else {
+                state_.daysRemaining = std::max(0, daysBetweenIso(isoNow(), state_.expiresAtIso));
+            }
+            if (effE > 0 && parseIsoToEpoch(state_.expiresAtIso, expE) && effE > expE) {
                 state_.tier = LicenseTier::Expired;
                 state_.valid = false;
                 state_.lastStatusMessage = "Paid license expired on " + state_.expiresAtIso;
@@ -376,6 +408,7 @@ void LicenseManager::loadFromStore() {
 }
 
 bool LicenseManager::saveToStore() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     json j = {
         {"trialStartedIso", state_.trialStartedIso},
         {"licenseKey", state_.licenseKey},
@@ -383,6 +416,7 @@ bool LicenseManager::saveToStore() const {
         {"expiresAtIso", state_.expiresAtIso},
         {"prefix", state_.prefix},
         {"hwid", state_.hwid},
+        {"lastSeenIso", lastSeenIso_},
     };
 #ifdef _WIN32
     return regWriteEncrypted(L"State", j.dump());
@@ -401,32 +435,33 @@ LicenseOpResult LicenseManager::activate(const std::string& licenseKey,
     const std::string user = trim(username);
     if (key.empty()) {
         res.message = "License key is required.";
-        res.state = state_;
+        res.state = state();
         return res;
     }
     const LicenseTier tier = tierFromPrefix(key);
     if (tier == LicenseTier::Trial) {
         res.message = "Invalid key prefix. Expected ADM-, DEV-, or USER-.";
-        res.state = state_;
+        res.state = state();
         return res;
     }
     if (user.empty()) {
         res.message = "Username is required to assign this license.";
-        res.state = state_;
+        res.state = state();
         return res;
     }
     if (tier != LicenseTier::Admin && password.empty()) {
         res.message = "Password is required for USER and DEV licenses.";
-        res.state = state_;
+        res.state = state();
         return res;
     }
 
+    const std::string hwid = state().hwid;
     json payload = {
         {"license_key", key},
         {"product_id", kProductId},
         {"username", user},
         {"password", tier == LicenseTier::Admin ? "" : password},
-        {"hwid", state_.hwid},
+        {"hwid", hwid},
         {"machine_name", getMachineName()},
         {"platform", "windows-amd64"},
         {"app_version", appVersion},
@@ -435,18 +470,22 @@ LicenseOpResult LicenseManager::activate(const std::string& licenseKey,
     const auto http = postJson(serverUrl_ + "/api/v1/license/activate", payload.dump());
     if (!http.netOk) {
         res.message = "Could not reach Licensor server: " + http.error;
-        res.state = state_;
+        res.state = state();
         return res;
     }
     json body = json::parse(http.body, nullptr, false);
-    if (http.code != 200 || body.is_discarded() || !body.value("success", false)) {
+    const bool bodyOk = !body.is_discarded() && body.is_object();
+    const bool success = bodyOk && body.contains("success") && body["success"].is_boolean() &&
+                         body["success"].get<bool>();
+    if (http.code != 200 || !success) {
         res.message = (!body.is_discarded() && body.contains("error") && body["error"].is_string())
             ? body["error"].get<std::string>()
             : ("Activation failed (HTTP " + std::to_string(http.code) + ")");
-        res.state = state_;
+        res.state = state();
         return res;
     }
 
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     state_.licenseKey = key;
     state_.username = user;
     state_.tier = tier;
@@ -459,7 +498,8 @@ LicenseOpResult LicenseManager::activate(const std::string& licenseKey,
     } else {
         state_.daysRemaining = 9999;
     }
-    state_.lastStatusMessage = body.value("message", std::string{"Activated"});
+    state_.lastStatusMessage = (bodyOk && body.contains("message") && body["message"].is_string())
+        ? body["message"].get<std::string>() : "Activated";
     saveToStore();
 
     res.ok = true;
@@ -470,31 +510,35 @@ LicenseOpResult LicenseManager::activate(const std::string& licenseKey,
 
 LicenseOpResult LicenseManager::revalidate() {
     LicenseOpResult res;
-    if (state_.licenseKey.empty()) {
+    const LicenseState snap = state();
+    if (snap.licenseKey.empty()) {
         evaluateTrialState();
-        res.ok = state_.valid;
-        res.message = state_.lastStatusMessage;
-        res.state = state_;
+        res.state = state();
+        res.ok = res.state.valid;
+        res.message = res.state.lastStatusMessage;
         return res;
     }
     json payload = {
-        {"license_key", state_.licenseKey},
+        {"license_key", snap.licenseKey},
         {"product_id", kProductId},
-        {"hwid", state_.hwid},
-        {"username", state_.username},
+        {"hwid", snap.hwid},
+        {"username", snap.username},
     };
     const auto http = postJson(serverUrl_ + "/api/v1/license/validate", payload.dump());
     if (!http.netOk) {
-        res.ok = state_.valid; // offline grace: preserve local encrypted state
+        res.ok = snap.valid; // offline grace: preserve local encrypted state
         res.message = "Offline (" + http.error + "); using cached license state.";
-        res.state = state_;
+        res.state = snap;
         return res;
     }
     json body = json::parse(http.body, nullptr, false);
-    if (http.code == 200 && !body.is_discarded()) {
-        const bool ok = body.value("valid", false);
+    if (http.code == 200 && !body.is_discarded() && body.is_object()) {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        const bool ok = body.contains("valid") && body["valid"].is_boolean() &&
+                        body["valid"].get<bool>();
         state_.valid = ok;
-        state_.lastStatusMessage = body.value("message", ok ? "Valid" : "Invalid");
+        state_.lastStatusMessage = (body.contains("message") && body["message"].is_string())
+            ? body["message"].get<std::string>() : (ok ? "Valid" : "Invalid");
         if (!ok) {
             state_.tier = LicenseTier::Expired;
         } else {
@@ -513,23 +557,25 @@ LicenseOpResult LicenseManager::revalidate() {
         return res;
     }
     res.message = "Validation returned HTTP " + std::to_string(http.code);
-    res.state = state_;
+    res.state = state();
     return res;
 }
 
 LicenseOpResult LicenseManager::removeLicense(const std::string& password) {
     LicenseOpResult res;
-    if (!state_.licenseKey.empty()) {
+    const LicenseState snap = state();
+    if (!snap.licenseKey.empty()) {
         json payload = {
-            {"license_key", state_.licenseKey},
+            {"license_key", snap.licenseKey},
             {"product_id", kProductId},
-            {"hwid", state_.hwid},
-            {"username", state_.username},
+            {"hwid", snap.hwid},
+            {"username", snap.username},
             {"password", password},
         };
         (void)postJson(serverUrl_ + "/api/v1/license/deactivate", payload.dump());
     }
     // Revert cleanly to persistent 60-day trial (trialStartedIso is intentionally PRESERVED!)
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
     state_.licenseKey.clear();
     state_.username.clear();
     state_.expiresAtIso.clear();

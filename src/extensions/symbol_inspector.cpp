@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "extensions/symbol_inspector.hpp"
 
 #include "extensions/cli_exec.hpp"
@@ -57,7 +58,8 @@ std::string rvaToFileOffsetStr(const std::vector<std::uint8_t>& bytes,
                                std::uint32_t rva) {
     for (const auto& [va, szRaw] : secMap) {
         const auto [vsize, rawPtr] = szRaw;
-        if (rva >= va && rva < va + std::max<std::uint32_t>(vsize, 1)) {
+        const std::uint64_t span = std::max<std::uint32_t>(vsize, 1);
+        if (rva >= va && static_cast<std::uint64_t>(rva) < static_cast<std::uint64_t>(va) + span) {
             const std::size_t off = static_cast<std::size_t>(rawPtr) + (rva - va);
             if (off >= bytes.size()) return {};
             std::string s;
@@ -120,7 +122,7 @@ BinaryInspectionReport SymbolInspector::parseBinaryBytes(const std::vector<std::
     // PE ("MZ" header)
     if (bytes[0] == 'M' && bytes[1] == 'Z') {
         const std::uint32_t peOff = rdU32(bytes, 0x3C);
-        if (peOff + 24 <= bytes.size() &&
+        if (peOff < bytes.size() && bytes.size() - peOff >= 24 &&
             bytes[peOff] == 'P' && bytes[peOff + 1] == 'E' &&
             bytes[peOff + 2] == 0 && bytes[peOff + 3] == 0) {
             rep.ok = true;
@@ -167,7 +169,8 @@ BinaryInspectionReport SymbolInspector::parseBinaryBytes(const std::vector<std::
                     std::size_t fileOff = 0;
                     bool foundOff = false;
                     for (const auto& [va, szRaw] : secMap) {
-                        if (impRva >= va && impRva < va + szRaw.first) {
+                        if (impRva >= va &&
+                            static_cast<std::uint64_t>(impRva) < static_cast<std::uint64_t>(va) + szRaw.first) {
                             fileOff = static_cast<std::size_t>(szRaw.second) + (impRva - va);
                             foundOff = true;
                             break;
@@ -255,6 +258,11 @@ BinaryInspectionReport SymbolInspector::inspectFile(const std::filesystem::path&
         return rep;
     }
     const std::streamsize totalSz = in.tellg();
+    if (totalSz < 0) {
+        coordinator.release(lease);
+        rep.error = "Could not determine size of file: " + filePath.string();
+        return rep;
+    }
     in.seekg(0, std::ios::beg);
     const std::size_t readSz = static_cast<std::size_t>(std::min<std::streamsize>(totalSz, 2 * 1024 * 1024));
     std::vector<std::uint8_t> buf(readSz);

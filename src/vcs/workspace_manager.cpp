@@ -1,7 +1,9 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+﻿// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "vcs/workspace_manager.hpp"
+
+#include "util/win_proc.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -50,53 +52,6 @@ std::vector<std::string> splitChar(const std::string& s, char delim) {
     }
     return parts;
 }
-
-#ifdef _WIN32
-std::wstring utf8ToWide(const std::string& input) {
-    if (input.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), out.data(), needed);
-    return out;
-}
-
-std::wstring quoteArg(const std::string& arg) {
-    std::wstring w = utf8ToWide(arg);
-    if (!w.empty() && w.find_first_of(L" \t\"") == std::wstring::npos) {
-        return w;
-    }
-    std::wstring out;
-    out.push_back(L'"');
-    std::size_t backslashes = 0;
-    for (wchar_t ch : w) {
-        if (ch == L'\\') {
-            ++backslashes;
-        } else if (ch == L'"') {
-            out.append(backslashes * 2 + 1, L'\\');
-            out.push_back(L'"');
-            backslashes = 0;
-        } else {
-            out.append(backslashes, L'\\');
-            backslashes = 0;
-            out.push_back(ch);
-        }
-    }
-    out.append(backslashes * 2, L'\\');
-    out.push_back(L'"');
-    return out;
-}
-
-std::string readPipeAll(HANDLE h) {
-    std::string out;
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        out.append(buf, n);
-    }
-    return out;
-}
-#endif
 
 } // namespace
 
@@ -166,78 +121,15 @@ VcsCommandResult WorkspaceManager::runCommand(const std::string& exe,
                                               const std::vector<std::string>& args,
                                               const std::filesystem::path& cwd) const {
     VcsCommandResult res;
-#ifdef _WIN32
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE outRead = nullptr, outWrite = nullptr;
-    HANDLE errRead = nullptr, errWrite = nullptr;
-    if (!CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&errRead, &errWrite, &sa, 0)) {
-        if (outRead) CloseHandle(outRead);
-        if (outWrite) CloseHandle(outWrite);
-        if (errRead) CloseHandle(errRead);
-        if (errWrite) CloseHandle(errWrite);
-        res.stderrText = "Failed to create pipes";
+    const auto out = zd::util::runProcessCapture(exe, args, cwd, 60000, 16u * 1024u * 1024u);
+    if (!out.started) {
+        res.stderrText = "Failed to launch '" + exe + "'";
         return res;
     }
-    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-    SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outWrite;
-    si.hStdError = errWrite;
-    si.hStdInput = nullptr;
-
-    std::wstring cmd = quoteArg(exe);
-    for (const auto& a : args) {
-        cmd.push_back(L' ');
-        cmd += quoteArg(a);
-    }
-    std::wstring wcwd = cwd.empty() ? std::wstring{} : cwd.wstring();
-
-    PROCESS_INFORMATION pi{};
-    const BOOL created = CreateProcessW(nullptr,
-                                        cmd.data(),
-                                        nullptr,
-                                        nullptr,
-                                        TRUE,
-                                        CREATE_NO_WINDOW,
-                                        nullptr,
-                                        wcwd.empty() ? nullptr : wcwd.c_str(),
-                                        &si,
-                                        &pi);
-    CloseHandle(outWrite);
-    CloseHandle(errWrite);
-
-    if (!created) {
-        const DWORD err = GetLastError();
-        CloseHandle(outRead);
-        CloseHandle(errRead);
-        res.stderrText = "Failed to launch '" + exe + "' (error " + std::to_string(err) + ")";
-        return res;
-    }
-
-    res.stdoutText = readPipeAll(outRead);
-    res.stderrText = readPipeAll(errRead);
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    res.exitCode = static_cast<int>(code);
+    res.stdoutText = out.stdoutText;
+    res.stderrText = out.stderrText;
+    res.exitCode = out.exitCode;
     res.ok = (res.exitCode == 0);
-
-    CloseHandle(outRead);
-    CloseHandle(errRead);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-#else
-    (void)exe;
-    (void)args;
-    (void)cwd;
-    res.stderrText = "POSIX VCS process runner pending Linux/macOS pass";
-#endif
     return res;
 }
 
@@ -280,6 +172,28 @@ VcsCommandResult WorkspaceManager::createWorkspace(const std::string& name,
         VcsCommandResult r;
         r.stderrText = "No repository root set";
         return r;
+    }
+    {
+        auto fail = [](const std::string& msg) {
+            VcsCommandResult r;
+            r.stderrText = msg;
+            return r;
+        };
+        if (name.empty() || name.size() > 64 || name.front() == '-' || name.front() == '.' ||
+            name.back() == '.' || name.find("..") != std::string::npos) {
+            return fail("Invalid workspace name.");
+        }
+        for (unsigned char ch : name) {
+            if (!(std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-')) {
+                return fail("Workspace name may only contain letters, digits, '.', '_' and '-'.");
+            }
+        }
+        std::error_code ec;
+        const auto rootParent = std::filesystem::weakly_canonical(root_.parent_path(), ec);
+        const auto targetParent = std::filesystem::weakly_canonical(targetPath.parent_path(), ec);
+        if (ec || rootParent != targetParent) {
+            return fail("Target workspace path must be a direct sibling of the project directory.");
+        }
     }
     if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
         return runCommand(jjExe_, {"workspace", "add", targetPath.string(), "--name", name}, root_);
@@ -424,7 +338,7 @@ VcsCommandResult WorkspaceManager::discardFile(const std::string& relativePath) 
         return r;
     }
     if ((repoKind_ == RepoKind::ColocatedJjGit || repoKind_ == RepoKind::JjOnly) && jjAvailable_) {
-        return runCommand(jjExe_, {"restore", relativePath}, root_);
+        return runCommand(jjExe_, {"restore", "--", relativePath}, root_);
     }
     if (gitAvailable_) {
         return runCommand(gitExe_, {"checkout", "--", relativePath}, root_);

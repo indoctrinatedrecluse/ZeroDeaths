@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "extensions/crashdump_analyzer.hpp"
 
 #include <fstream>
@@ -61,7 +62,7 @@ std::vector<CrashFrame> CrashDumpAnalyzer::parseFrames(const std::string& logTex
             const std::string full = m[0].str();
             const auto colon = full.rfind(':');
             const std::string file = (colon != std::string::npos) ? full.substr(0, colon) : full;
-            const int ln = (colon != std::string::npos) ? std::stoi(full.substr(colon + 1)) : 0;
+            const int ln = (colon != std::string::npos) ? zd::util::parseIntOr(full.substr(colon + 1), 0) : 0;
             out.push_back({line, file, ln});
         }
     }

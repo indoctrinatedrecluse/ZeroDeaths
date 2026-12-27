@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/license_checker.hpp"
 
@@ -39,6 +39,11 @@ std::string readAll(const std::filesystem::path& p) {
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
+}
+
+bool hasProprietaryHeader(const std::string& text) {
+    return text.find("All Rights Reserved.") != std::string::npos &&
+           text.find("Proprietary — see LICENSE file.") != std::string::npos;
 }
 
 } // namespace
@@ -88,10 +93,43 @@ bool LicenseChecker::isPermissiveSpdx(const std::string& spdx) {
     static const char* kAllowed[] = {
         "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "CC0-1.0", "Unlicense"
     };
-    for (const char* a : kAllowed) {
-        if (spdx.find(a) != std::string::npos) return true;
+    static const char* kExceptions[] = {
+        "LLVM-exception", "GCC-exception-3.1", "Classpath-exception-2.0", "Bison-exception-2.2"
+    };
+    std::string expr = spdx;
+    for (char& c : expr) {
+        if (c == '(' || c == ')') c = ' ';
     }
-    return false;
+    std::istringstream iss(expr);
+    std::string token;
+    bool sawLicense = false;
+    bool expectException = false;
+    while (iss >> token) {
+        if (token == "AND" || token == "OR") {
+            expectException = false;
+            continue;
+        }
+        if (token == "WITH") {
+            expectException = true;
+            continue;
+        }
+        if (expectException) {
+            bool okExc = false;
+            for (const char* e : kExceptions) {
+                if (token == e) { okExc = true; break; }
+            }
+            if (!okExc) return false;
+            expectException = false;
+            continue;
+        }
+        bool ok = false;
+        for (const char* a : kAllowed) {
+            if (token == a) { ok = true; break; }
+        }
+        if (!ok) return false;
+        sawLicense = true;
+    }
+    return sawLicense && !expectException;
 }
 
 LicenseReport LicenseChecker::scanFiles(const std::filesystem::path& workspaceRoot,
@@ -114,7 +152,9 @@ LicenseReport LicenseChecker::scanFiles(const std::filesystem::path& workspaceRo
                                     ? fp.filename().string()
                                     : std::filesystem::relative(fp, workspaceRoot, ec).generic_string();
         ++rep.filesScanned;
-        if (spdx.empty()) {
+        if (hasProprietaryHeader(top)) {
+            ++rep.compliant;
+        } else if (spdx.empty()) {
             ++rep.missing;
             rep.findings.push_back({fp.string(), rel, "missing", ""});
         } else if (!isPermissiveSpdx(spdx)) {
@@ -143,25 +183,25 @@ LicenseReport LicenseChecker::scanFiles(const std::filesystem::path& workspaceRo
     return rep;
 }
 
-bool LicenseChecker::prependApacheHeaderAtomic(const std::filesystem::path& filePath,
-                                               zd::preservation::PreservationService& preservation,
-                                               zd::resolver::OperationCoordinator& coordinator,
-                                               zd::events::EventHub& pulse,
-                                               std::string* errorOut) const {
+bool LicenseChecker::prependProprietaryHeaderAtomic(const std::filesystem::path& filePath,
+                                                    zd::preservation::PreservationService& preservation,
+                                                    zd::resolver::OperationCoordinator& coordinator,
+                                                    zd::events::EventHub& pulse,
+                                                    std::string* errorOut) const {
     auto lease = coordinator.tryAcquire(kResourceKey, kExtensionId, zd::resolver::LeaseMode::ExclusiveWrite);
     if (!lease.valid()) {
         if (errorOut) *errorOut = "License scan resource leased";
         return false;
     }
     const std::string cur = readAll(filePath);
-    if (!extractSpdx(cur).empty()) {
+    if (hasProprietaryHeader(cur) || !extractSpdx(cur).empty()) {
         coordinator.release(lease);
         return true;
     }
     const std::string updated =
-        "// Copyright 2026 ZeroDeaths Contributors\n"
-        "// SPDX-License-Identifier: Apache-2.0\n\n" + cur;
-    auto sr = preservation.atomicSave(filePath, updated, "spdx-header");
+        "// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.\n"
+        "// Proprietary — see LICENSE file.\n\n" + cur;
+    auto sr = preservation.atomicSave(filePath, updated, "proprietary-header");
     coordinator.release(lease);
     if (!sr.ok) {
         if (errorOut) *errorOut = sr.error;
@@ -172,7 +212,7 @@ bool LicenseChecker::prependApacheHeaderAtomic(const std::filesystem::path& file
     ev.category = zd::events::EventCategory::Extension;
     ev.severity = zd::events::EventSeverity::Success;
     ev.code = "SPDX_ADDED";
-    ev.title = "Added Apache-2.0 header to " + filePath.filename().string();
+    ev.title = "Added proprietary header to " + filePath.filename().string();
     ev.resourceFile = filePath.string();
     ev.resourceLine = 1;
     ev.actions = {"open_source"};

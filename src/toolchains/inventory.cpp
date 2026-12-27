@@ -1,10 +1,11 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "toolchains/inventory.hpp"
 
 #include "json.hpp"
 #include "lsp/clangd_bridge.hpp"
+#include "util/win_proc.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -48,25 +49,18 @@ std::string trim(std::string s) {
     return s;
 }
 
-std::string captureFirstLine(const std::string& cmd) {
-    FILE* pipe = nullptr;
+std::string captureFirstLine(const std::string& exe, const std::vector<std::string>& args) {
 #ifdef _WIN32
-    pipe = _popen(cmd.c_str(), "r");
+    const auto out = zd::util::runProcessCapture(exe, args, {}, 8000);
+    if (!out.started) return {};
+    std::string text = out.stdoutText.empty() ? out.stderrText : out.stdoutText;
+    const std::size_t cut = text.find_first_of(std::string(1, static_cast<char>(13)) + static_cast<char>(10));
+    if (cut != std::string::npos) text.resize(cut);
+    return trim(text);
 #else
-    pipe = popen(cmd.c_str(), "r");
+    (void)exe; (void)args;
+    return {};
 #endif
-    if (!pipe) return {};
-    char buf[512]{};
-    std::string line;
-    if (fgets(buf, sizeof(buf), pipe)) {
-        line = buf;
-    }
-#ifdef _WIN32
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
-    return trim(line);
 }
 
 std::string extractFirstSemver(const std::string& line) {
@@ -178,7 +172,7 @@ void ToolchainInventory::scan() {
     // 2. Discover LLVM clang++ / clang-cl
     const auto lldLink = zd::lsp::findExecutable("lld-link", {"C:\\Program Files\\LLVM\\bin"});
     if (auto clangxx = zd::lsp::findExecutable("clang++", {"C:\\Program Files\\LLVM\\bin"})) {
-        const std::string line = captureFirstLine("\"" + clangxx->string() + "\" --version");
+        const std::string line = captureFirstLine(clangxx->string(), {"--version"});
         ToolchainRecord rec;
         rec.version = extractFirstSemver(line);
         rec.id = "clang-" + (rec.version.empty() ? "unknown" : rec.version) + "-x64";
@@ -197,7 +191,7 @@ void ToolchainInventory::scan() {
         toolchains_.push_back(std::move(rec));
     }
     if (auto clangCl = zd::lsp::findExecutable("clang-cl", {"C:\\Program Files\\LLVM\\bin"})) {
-        const std::string line = captureFirstLine("\"" + clangCl->string() + "\" --version");
+        const std::string line = captureFirstLine(clangCl->string(), {"--version"});
         ToolchainRecord rec;
         rec.version = extractFirstSemver(line);
         rec.id = "clang-cl-" + (rec.version.empty() ? "unknown" : rec.version) + "-x64";
@@ -219,7 +213,7 @@ void ToolchainInventory::scan() {
 
     // 3. GCC / MinGW if installed
     if (auto gxx = zd::lsp::findExecutable("g++")) {
-        const std::string line = captureFirstLine("\"" + gxx->string() + "\" --version");
+        const std::string line = captureFirstLine(gxx->string(), {"--version"});
         ToolchainRecord rec;
         rec.version = extractFirstSemver(line);
         rec.id = "gcc-" + (rec.version.empty() ? "unknown" : rec.version);

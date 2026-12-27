@@ -1,6 +1,6 @@
 # Verbatim Third-Party License Texts
 
-ZeroDeaths is licensed under the **Apache License, Version 2.0** (see `LICENSE`).
+ZeroDeaths is proprietary software (**All Rights Reserved**, see `LICENSE`).
 The following verbatim notices satisfy attribution and redistribution terms for
 every embedded/linked upstream repository compiled into ZeroDeaths (with
 `ZD_ENABLE_TERMINAL=OFF`, excluding BUSL-1.1 `ImGui-Terminal`).

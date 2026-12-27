@@ -246,18 +246,20 @@ void IdeShell::renderUpdaterModal() {
         if (updateDownload_.finished.load() && updateDownload_.ok.load()) {
             if (updateDownload_.verified.load()) {
                 ImGui::TextColored(palette::emeraldVec(), "Integrity verified (SHA-256 & publisher signature).");
-            } else if (!updateDownload_.error.empty()) {
-                ImGui::TextColored(palette::goldVec(), "Notice: %s", updateDownload_.error.c_str());
-            }
-            if (ImGui::Button("Install & Restart")) {
-                acp_.stopAgentProcess();
-                triggerStopDebugging();
-                saveState();
-                forceExitApproved_ = true;
-                zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
+                if (ImGui::Button("Install & Restart")) {
+                    acp_.stopAgentProcess();
+                    triggerStopDebugging();
+                    saveState();
+                    forceExitApproved_ = true;
+                    zd::updater::AutoUpdater::launchInstallerAndCleanup(updateDownload_.savedPath);
 #ifdef _WIN32
-                windowsClose();
+                    windowsClose();
 #endif
+                }
+            } else {
+                ImGui::TextColored(palette::crimsonVec(),
+                                   "Update blocked: integrity could not be verified. %s",
+                                   updateDownload_.error.c_str());
             }
         } else if (updateDownload_.finished.load() && !updateDownload_.ok.load() && !updateDownload_.error.empty()) {
             ImGui::TextColored(palette::crimsonVec(), "Update rejected: %s", updateDownload_.error.c_str());
@@ -485,18 +487,42 @@ void IdeShell::renderFileOpModal() {
     }
 
     const std::string origName = fileOpTarget_.filename().string();
+    auto validLeafName = [](const char* raw) -> bool {
+        const std::string n = raw ? std::string(raw) : std::string{};
+        if (n.empty() || n == "." || n == ".." || n.size() > 255) return false;
+        if (n.back() == ' ' || n.back() == '.') return false;
+        for (unsigned char c : n) {
+            if (c < 0x20 || c == 0x7F) return false;
+            if (c == '/' || c == '\\' || c == ':') return false;
+        }
+        return true;
+    };
     if (fileOpKind_ == 1) {
         ImGui::TextColored(palette::goldVec(), "RENAME FILE");
         ImGui::TextDisabled("%s", origName.c_str());
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##fo_name", fileOpNameBuf_, sizeof(fileOpNameBuf_));
         if (ImGui::Button("Rename") && fileOpNameBuf_[0] != '\0') {
+            if (!validLeafName(fileOpNameBuf_)) {
+                pushToast("Invalid file name (no path separators or reserved characters)", ToastKind::Error);
+                showFileOpModal_ = false;
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                return;
+            }
             auto lease = opCoordinator_.tryAcquire("fs:" + fileOpTarget_.generic_string(), "zd.explorer",
                                                    zd::resolver::LeaseMode::ExclusiveWrite);
+            if (!lease.valid()) {
+                pushToast("File is busy; try again", ToastKind::Warning);
+                showFileOpModal_ = false;
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                return;
+            }
             std::error_code ec;
             const auto dest = fileOpTarget_.parent_path() / fileOpNameBuf_;
             std::filesystem::rename(fileOpTarget_, dest, ec);
-            if (lease.valid()) opCoordinator_.release(lease);
+            opCoordinator_.release(lease);
             if (!ec) {
                 refreshWorkspaceFileCache();
                 refreshVcs();
@@ -514,6 +540,13 @@ void IdeShell::renderFileOpModal() {
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##fo_dup", fileOpNameBuf_, sizeof(fileOpNameBuf_));
         if (ImGui::Button("Duplicate") && fileOpNameBuf_[0] != '\0') {
+            if (!validLeafName(fileOpNameBuf_)) {
+                pushToast("Invalid file name (no path separators or reserved characters)", ToastKind::Error);
+                showFileOpModal_ = false;
+                ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+                return;
+            }
             const auto dest = fileOpTarget_.parent_path() / fileOpNameBuf_;
             const std::string content = readFileText(fileOpTarget_);
             const auto res = preservation_.atomicSave(dest, content, "duplicate");

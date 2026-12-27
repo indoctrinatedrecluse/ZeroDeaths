@@ -1,5 +1,5 @@
-# Copyright 2026 ZeroDeaths Contributors
-# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+# Proprietary — see LICENSE file.
 # End-to-end live lldb-dap debugging smoke test against a real C++20 target.
 # Verifies: initialize -> launch -> setBreakpoints -> configurationDone ->
 #           stopped -> threads -> stackTrace -> scopes -> variables ->

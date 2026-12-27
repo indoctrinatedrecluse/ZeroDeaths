@@ -1,6 +1,7 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
+#include "util/num_parse.hpp"
 #include "quality/quality_tools.hpp"
 
 #include "json.hpp"
@@ -67,8 +68,8 @@ std::vector<SanitizerReport> QualityTools::parseSanitizerReports(const std::stri
             SanitizerFrame f;
             f.index = 0;
             f.file = m[1].str();
-            f.line = std::stoi(m[2].str());
-            f.column = std::stoi(m[3].str());
+            f.line = zd::util::parseIntOr(m[2].str(), 0);
+            f.column = zd::util::parseIntOr(m[3].str(), 0);
             r.frames.push_back(std::move(f));
             reports.push_back(std::move(r));
             current = &reports.back();
@@ -76,11 +77,11 @@ std::vector<SanitizerReport> QualityTools::parseSanitizerReports(const std::stri
         }
         if (current && std::regex_search(line, m, frameRe)) {
             SanitizerFrame f;
-            f.index = std::stoi(m[1].str());
+            f.index = zd::util::parseIntOr(m[1].str(), 0);
             f.function = m[2].str();
             f.file = m[3].str();
-            f.line = std::stoi(m[4].str());
-            f.column = m[5].matched ? std::stoi(m[5].str()) : 0;
+            f.line = zd::util::parseIntOr(m[4].str(), 0);
+            f.column = m[5].matched ? zd::util::parseIntOr(m[5].str(), 0) : 0;
             current->frames.push_back(std::move(f));
         }
     }
@@ -98,28 +99,36 @@ std::vector<TestCaseResult> QualityTools::parseGTestJson(const std::string& json
     if (!doc.contains("testsuites") || !doc["testsuites"].is_array()) {
         return out;
     }
-    for (const auto& suite : doc["testsuites"]) {
-        if (!suite.is_object()) continue;
-        const std::string suiteName = suite.value("name", std::string{});
-        if (!suite.contains("testsuite") || !suite["testsuite"].is_array()) continue;
-        for (const auto& tc : suite["testsuite"]) {
-            if (!tc.is_object()) continue;
-            TestCaseResult r;
-            r.suite = suiteName;
-            r.name = tc.value("name", std::string{});
-            r.passed = (tc.value("status", std::string{}) == "RUN") &&
-                       (!tc.contains("failures") || tc["failures"].empty());
-            const std::string timeStr = tc.value("time", std::string{"0s"});
-            try {
-                r.timeSeconds = std::stod(timeStr);
-            } catch (...) {
-                r.timeSeconds = 0.0;
+    try {
+        for (const auto& suite : doc["testsuites"]) {
+            if (!suite.is_object()) continue;
+            const std::string suiteName =
+                (suite.contains("name") && suite["name"].is_string())
+                    ? suite["name"].get<std::string>() : std::string{};
+            if (!suite.contains("testsuite") || !suite["testsuite"].is_array()) continue;
+            for (const auto& tc : suite["testsuite"]) {
+                if (!tc.is_object()) continue;
+                TestCaseResult r;
+                r.suite = suiteName;
+                r.name = (tc.contains("name") && tc["name"].is_string())
+                             ? tc["name"].get<std::string>() : std::string{};
+                const std::string status = (tc.contains("status") && tc["status"].is_string())
+                                               ? tc["status"].get<std::string>() : std::string{};
+                r.passed = (status == "RUN") &&
+                           (!tc.contains("failures") || (tc["failures"].is_array() && tc["failures"].empty()));
+                const std::string timeStr = (tc.contains("time") && tc["time"].is_string())
+                                                ? tc["time"].get<std::string>() : std::string{"0s"};
+                r.timeSeconds = std::max(0.0, zd::util::parseDoubleOr(timeStr, 0.0));
+                if (tc.contains("failures") && tc["failures"].is_array() && !tc["failures"].empty() &&
+                    tc["failures"][0].is_object() && tc["failures"][0].contains("failure") &&
+                    tc["failures"][0]["failure"].is_string()) {
+                    r.failureMessage = tc["failures"][0]["failure"].get<std::string>();
+                }
+                out.push_back(std::move(r));
             }
-            if (tc.contains("failures") && tc["failures"].is_array() && !tc["failures"].empty()) {
-                r.failureMessage = tc["failures"][0].value("failure", std::string{});
-            }
-            out.push_back(std::move(r));
         }
+    } catch (...) {
+        // Skip malformed entries; keep parsed prefix
     }
     return out;
 }
@@ -135,15 +144,31 @@ std::vector<BenchmarkResult> QualityTools::parseBenchmarkJson(const std::string&
     if (!doc.contains("benchmarks") || !doc["benchmarks"].is_array()) {
         return out;
     }
-    for (const auto& b : doc["benchmarks"]) {
-        if (!b.is_object()) continue;
-        BenchmarkResult r;
-        r.name = b.value("name", std::string{});
-        const double scale = unitScaleToNs(b.value("time_unit", std::string{"ns"}));
-        r.cpuTimeNs = b.value("cpu_time", 0.0) * scale;
-        r.realTimeNs = b.value("real_time", 0.0) * scale;
-        r.iterations = b.value("iterations", static_cast<std::uint64_t>(0));
-        out.push_back(std::move(r));
+    try {
+        for (const auto& b : doc["benchmarks"]) {
+            if (!b.is_object()) continue;
+            BenchmarkResult r;
+            r.name = (b.contains("name") && b["name"].is_string())
+                         ? b["name"].get<std::string>() : std::string{};
+            const std::string unit = (b.contains("time_unit") && b["time_unit"].is_string())
+                                         ? b["time_unit"].get<std::string>() : std::string{"ns"};
+            const double scale = unitScaleToNs(unit);
+            const double cpu = (b.contains("cpu_time") && b["cpu_time"].is_number())
+                                   ? b["cpu_time"].get<double>() : 0.0;
+            const double real = (b.contains("real_time") && b["real_time"].is_number())
+                                    ? b["real_time"].get<double>() : 0.0;
+            r.cpuTimeNs = cpu * scale;
+            r.realTimeNs = real * scale;
+            r.iterations = (b.contains("iterations") && b["iterations"].is_number_unsigned())
+                               ? b["iterations"].get<std::uint64_t>()
+                               : ((b.contains("iterations") && b["iterations"].is_number_integer() &&
+                                   b["iterations"].get<std::int64_t>() >= 0)
+                                      ? static_cast<std::uint64_t>(b["iterations"].get<std::int64_t>())
+                                      : 0ull);
+            out.push_back(std::move(r));
+        }
+    } catch (...) {
+        // Skip malformed entries; keep parsed prefix
     }
     return out;
 }

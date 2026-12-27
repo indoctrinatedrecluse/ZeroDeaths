@@ -14,7 +14,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # ZeroDeaths feature toggles
-option(ZD_ENABLE_TERMINAL "Enable Ned embedded terminal (BUSL-1.1; OFF for pure Apache-2.0)" OFF)
+option(ZD_ENABLE_TERMINAL "Enable Ned embedded terminal (BUSL-1.1 non-commercial; OFF for proprietary/commercial builds)" OFF)
 option(ZD_ENABLE_GIT      "Enable libgit2 integration via Ned" ON)
 option(ZD_ENABLE_LSP      "Enable LSP client (clangd) via Ned" ON)
 option(ZD_ENABLE_SHADERS  "Enable Ned CRT/postprocess shaders" OFF)
@@ -344,28 +344,34 @@ else()
 endif()
 set(_zd_ai_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/release/${_zd_ai_bin_name}")
 set(_zd_ai_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-ai/target/debug/${_zd_ai_bin_name}")
-# Stage Rust sidecars preferring matching build configuration (release for Release, debug fallback with warning)
+# Stage the matching-configuration Rust sidecar; never fall back to a debug binary in Release builds.
 set(_zd_prefer_dbg OFF)
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(_zd_prefer_dbg ON)
 endif()
 
-if(_zd_prefer_dbg AND EXISTS "${_zd_ai_sidecar_dbg}")
-  add_custom_command(TARGET ZeroDeaths POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
-    COMMENT "Staging zd-ai (debug) sidecar next to ZeroDeaths.exe"
-  )
+if(_zd_prefer_dbg)
+  if(EXISTS "${_zd_ai_sidecar_dbg}")
+    add_custom_command(TARGET ZeroDeaths POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
+      COMMENT "Staging zd-ai (debug) sidecar next to ZeroDeaths.exe"
+    )
+  elseif(EXISTS "${_zd_ai_sidecar_rel}")
+    message(WARNING "ZeroDeaths: zd-ai debug binary not found; staging release sidecar for Debug build.")
+    add_custom_command(TARGET ZeroDeaths POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
+      COMMENT "Staging zd-ai (release for debug build) sidecar next to ZeroDeaths.exe"
+    )
+  else()
+    message(WARNING "ZeroDeaths: zd-ai sidecar not built; ACP/AI features will be unavailable until cargo build runs.")
+  endif()
 elseif(EXISTS "${_zd_ai_sidecar_rel}")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
     COMMENT "Staging zd-ai (release) sidecar next to ZeroDeaths.exe"
   )
-elseif(EXISTS "${_zd_ai_sidecar_dbg}")
-  message(WARNING "ZeroDeaths: zd-ai release binary not found; falling back to debug sidecar for ${CMAKE_BUILD_TYPE} build.")
-  add_custom_command(TARGET ZeroDeaths POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_ai_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_ai_bin_name}"
-    COMMENT "Staging zd-ai (debug fallback) sidecar next to ZeroDeaths.exe"
-  )
+else()
+  message(WARNING "ZeroDeaths: zd-ai release sidecar not found; not staging a mismatched debug binary.")
 endif()
 
 # Optional staging of the Rust petgraph conflict-resolution sidecar (sidecar/zd-resolve)
@@ -376,22 +382,28 @@ else()
 endif()
 set(_zd_res_sidecar_rel "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/release/${_zd_res_bin_name}")
 set(_zd_res_sidecar_dbg "${CMAKE_CURRENT_SOURCE_DIR}/sidecar/zd-resolve/target/debug/${_zd_res_bin_name}")
-if(_zd_prefer_dbg AND EXISTS "${_zd_res_sidecar_dbg}")
-  add_custom_command(TARGET ZeroDeaths POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
-    COMMENT "Staging zd-resolve (debug) sidecar next to ZeroDeaths.exe"
-  )
+if(_zd_prefer_dbg)
+  if(EXISTS "${_zd_res_sidecar_dbg}")
+    add_custom_command(TARGET ZeroDeaths POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
+      COMMENT "Staging zd-resolve (debug) sidecar next to ZeroDeaths.exe"
+    )
+  elseif(EXISTS "${_zd_res_sidecar_rel}")
+    message(WARNING "ZeroDeaths: zd-resolve debug binary not found; staging release sidecar for Debug build.")
+    add_custom_command(TARGET ZeroDeaths POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
+      COMMENT "Staging zd-resolve (release for debug build) sidecar next to ZeroDeaths.exe"
+    )
+  else()
+    message(WARNING "ZeroDeaths: zd-resolve sidecar not built; conflict analysis will be unavailable until cargo build runs.")
+  endif()
 elseif(EXISTS "${_zd_res_sidecar_rel}")
   add_custom_command(TARGET ZeroDeaths POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_rel}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
     COMMENT "Staging zd-resolve (release) sidecar next to ZeroDeaths.exe"
   )
-elseif(EXISTS "${_zd_res_sidecar_dbg}")
-  message(WARNING "ZeroDeaths: zd-resolve release binary not found; falling back to debug sidecar for ${CMAKE_BUILD_TYPE} build.")
-  add_custom_command(TARGET ZeroDeaths POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_zd_res_sidecar_dbg}" "$<TARGET_FILE_DIR:ZeroDeaths>/${_zd_res_bin_name}"
-    COMMENT "Staging zd-resolve (debug fallback) sidecar next to ZeroDeaths.exe"
-  )
+else()
+  message(WARNING "ZeroDeaths: zd-resolve release sidecar not found; not staging a mismatched debug binary.")
 endif()
 
 target_link_libraries(ZeroDeaths PRIVATE
@@ -565,6 +577,7 @@ if(WIN32)
     installer/zd_installer.rc
   )
   target_compile_features(ZeroDeaths-Setup-win-x64 PRIVATE cxx_std_20)
+  target_compile_definitions(ZeroDeaths-Setup-win-x64 PRIVATE ZD_APP_VERSION="${PROJECT_VERSION}")
   target_link_libraries(ZeroDeaths-Setup-win-x64 PRIVATE comctl32 shell32 ole32 advapi32)
 endif()
 

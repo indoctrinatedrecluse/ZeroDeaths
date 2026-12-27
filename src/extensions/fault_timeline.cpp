@@ -302,18 +302,28 @@ bool FaultTimeline::loadFromFile(const std::filesystem::path& path) {
     if (doc.is_discarded() || !doc.is_array()) return false;
 
     records_.clear();
-    for (const auto& item : doc) {
-        if (!item.is_object()) continue;
-        FaultRecord r;
-        r.signature = item.value("signature", std::string{});
-        r.kind = item.value("kind", std::string{"crash"});
-        r.severity = item.value("severity", std::string{"error"});
-        r.summary = item.value("summary", std::string{});
-        r.file = item.value("file", std::string{});
-        r.line = item.value("line", 0);
-        r.rawTrace = item.value("rawTrace", std::string{});
-        r.occurrences = item.value("occurrences", 1);
-        if (!r.signature.empty()) records_.push_back(std::move(r));
+    auto jstr = [](const json& j, const char* k, const std::string& d = {}) {
+        return (j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : d;
+    };
+    auto jint = [](const json& j, const char* k, int d) {
+        return (j.contains(k) && j[k].is_number_integer()) ? j[k].get<int>() : d;
+    };
+    try {
+        for (const auto& item : doc) {
+            if (!item.is_object()) continue;
+            FaultRecord r;
+            r.signature = jstr(item, "signature");
+            r.kind = jstr(item, "kind", "crash");
+            r.severity = jstr(item, "severity", "error");
+            r.summary = jstr(item, "summary");
+            r.file = jstr(item, "file");
+            r.line = jint(item, "line", 0);
+            r.rawTrace = jstr(item, "rawTrace");
+            r.occurrences = jint(item, "occurrences", 1);
+            if (!r.signature.empty()) records_.push_back(std::move(r));
+        }
+    } catch (...) {
+        return false;
     }
     return true;
 }

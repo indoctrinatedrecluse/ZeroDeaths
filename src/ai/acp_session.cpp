@@ -1,8 +1,9 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "ai/acp_session.hpp"
 #include "core/version.hpp"
+#include "util/win_proc.hpp"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -18,27 +19,8 @@ namespace {
 using json = nlohmann::json;
 
 #ifdef _WIN32
-std::wstring utf8ToWide(const std::string& input) {
-    if (input.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), nullptr, 0);
-    if (needed <= 0) return {};
-    std::wstring out(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, input.data(), static_cast<int>(input.size()), out.data(), needed);
-    return out;
-}
-
 std::wstring buildCmdLine(const std::string& exe, const std::vector<std::string>& args) {
-    auto quote = [](const std::string& s) {
-        std::wstring w = utf8ToWide(s);
-        if (!w.empty() && w.find_first_of(L" \t\"") == std::wstring::npos) return w;
-        return L"\"" + w + L"\"";
-    };
-    std::wstring out = quote(exe);
-    for (const auto& a : args) {
-        out.push_back(L' ');
-        out += quote(a);
-    }
-    return out;
+    return zd::util::buildWindowsCommandLine(exe, args);
 }
 #endif
 

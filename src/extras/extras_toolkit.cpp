@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extras/extras_toolkit.hpp"
 
@@ -39,6 +39,15 @@ std::vector<DocsetEntry> ExtrasToolkit::scanDashDocsets(const std::filesystem::p
         const std::string docsetName = entry.path().stem().string();
         const auto docsDir = entry.path() / "Contents" / "Resources" / "Documents";
         if (!std::filesystem::exists(docsDir, ec)) continue;
+        {
+            std::error_code ce;
+            const auto canonDocs = std::filesystem::weakly_canonical(docsDir, ce);
+            const auto canonRoot = std::filesystem::weakly_canonical(docsetsRoot, ce);
+            if (ce || canonDocs.empty() || canonRoot.empty() ||
+                std::string(canonDocs.generic_string()).rfind(canonRoot.generic_string(), 0) != 0) {
+                continue;
+            }
+        }
 
         const auto customIdx = entry.path() / "Contents" / "Resources" / "zerodeaths_index.json";
         if (std::filesystem::exists(customIdx, ec)) {
@@ -48,14 +57,34 @@ std::vector<DocsetEntry> ExtrasToolkit::scanDashDocsets(const std::filesystem::p
                     json arr;
                     in >> arr;
                     if (arr.is_array()) {
+                        std::error_code ce;
+                        const auto canonDocs = std::filesystem::weakly_canonical(docsDir, ce);
                         for (const auto& item : arr) {
                             if (!item.is_object()) continue;
-                            out.push_back({
-                                item.value("name", std::string{}),
-                                item.value("type", std::string{"Entry"}),
-                                docsetName,
-                                docsDir / item.value("path", std::string{}),
-                            });
+                            const std::string relPath = (item.contains("path") && item["path"].is_string())
+                                                            ? item["path"].get<std::string>() : std::string{};
+                            if (relPath.empty() || relPath.find(':') != std::string::npos ||
+                                relPath.find('\0') != std::string::npos) continue;
+                            const std::filesystem::path rp(relPath);
+                            if (rp.is_absolute() || rp.has_root_name() || rp.has_root_directory()) continue;
+                            bool traversal = false;
+                            for (const auto& part : rp) {
+                                if (part == "..") { traversal = true; break; }
+                            }
+                            if (traversal) continue;
+                            const auto target = (docsDir / rp).lexically_normal();
+                            std::error_code te;
+                            const auto canonTarget = std::filesystem::weakly_canonical(target, te);
+                            if (te || canonDocs.empty()) continue;
+                            const std::string ds = canonDocs.generic_string();
+                            const std::string ts = canonTarget.generic_string();
+                            if (ts.size() <= ds.size() || ts.compare(0, ds.size(), ds) != 0 ||
+                                (ds.back() != '/' && ts[ds.size()] != '/')) continue;
+                            const std::string name = (item.contains("name") && item["name"].is_string())
+                                                         ? item["name"].get<std::string>() : std::string{};
+                            const std::string type = (item.contains("type") && item["type"].is_string())
+                                                         ? item["type"].get<std::string>() : std::string{"Entry"};
+                            out.push_back({name, type, docsetName, target});
                         }
                         continue;
                     }

@@ -557,6 +557,7 @@ void IdeShell::renderPipelinesModal() {
     auto& pipes = pipelineRunner_.pipelines();
     if (pipes.empty()) pipelineRunner_.seedBuiltins();
     selectedPipelineIdx_ = std::clamp(selectedPipelineIdx_, 0, std::max(0, static_cast<int>(pipes.size()) - 1));
+    const bool isRunning = activePipelineFuture_.has_value();
 
     // Left selector pane
     ImGui::BeginChild("##pl_left", ImVec2(240.0f, 0.0f), ImGuiChildFlags_Borders);
@@ -566,6 +567,7 @@ void IdeShell::renderPipelinesModal() {
         }
     }
     ImGui::Separator();
+    ImGui::BeginDisabled(isRunning);
     if (ImGui::Button("+ New Pipeline", ImVec2(-1, 0))) {
         zd::extensions::AutomationPipeline np;
         np.id = "custom-" + std::to_string(pipes.size() + 1);
@@ -574,6 +576,7 @@ void IdeShell::renderPipelinesModal() {
         pipelineRunner_.upsertPipeline(std::move(np));
         selectedPipelineIdx_ = static_cast<int>(pipes.size()) - 1;
     }
+    ImGui::EndDisabled();
     ImGui::EndChild();
 
     ImGui::SameLine();
@@ -582,9 +585,10 @@ void IdeShell::renderPipelinesModal() {
         auto& cur = pipes[selectedPipelineIdx_];
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(palette::kGold), "%s", cur.name.c_str());
         ImGui::SameLine();
+        ImGui::BeginDisabled(isRunning);
         ImGui::Checkbox("Stop on Error", &cur.stopOnError);
+        ImGui::EndDisabled();
 
-        const bool isRunning = activePipelineFuture_.has_value();
         if (!isRunning) {
             if (ImGui::Button("Run Pipeline")) {
                 pipelineCancelFlag_.store(false);
@@ -600,6 +604,7 @@ void IdeShell::renderPipelinesModal() {
             }
         }
         ImGui::SameLine();
+        ImGui::BeginDisabled(isRunning);
         if (ImGui::Button("Save Pipelines (WAL)") && !workspaceRoot_.empty()) {
             std::string err;
             if (pipelineRunner_.saveToFile(workspaceRoot_ / ".zerodeaths" / "pipelines.json",
@@ -609,9 +614,11 @@ void IdeShell::renderPipelinesModal() {
                 pushToast("Save failed: " + err, ToastKind::Error);
             }
         }
+        ImGui::EndDisabled();
 
         ImGui::Separator();
         int moveUp = -1, moveDown = -1, removeIdx = -1;
+        ImGui::BeginDisabled(isRunning);
         for (int i = 0; i < static_cast<int>(cur.steps.size()); ++i) {
             auto& st = cur.steps[i];
             ImGui::PushID(i);
@@ -666,6 +673,7 @@ void IdeShell::renderPipelinesModal() {
             pipelineNewStepExe_[0] = '\0';
             pipelineNewStepArgs_[0] = '\0';
         }
+        ImGui::EndDisabled();
     }
     ImGui::EndChild();
     ImGui::End();

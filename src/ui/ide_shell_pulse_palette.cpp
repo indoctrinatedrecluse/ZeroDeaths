@@ -281,6 +281,10 @@ void IdeShell::renderSidebarExtensions() {
                 std::unordered_set<std::string> seen;
                 for (auto& lp : discoveredLuaPlugins_) {
                     if (!seen.insert(lp.id).second) continue;
+                    if (!workspaceTrusted_ && !isExeProvidedScript(lp.path)) {
+                        lp.loaded = false;
+                        continue;
+                    }
                     std::string err;
                     lp.loaded = luaHost_.loadScript(lp.path, plugins_, &err);
                     if (!lp.loaded && !err.empty()) pushToast("Lua error: " + err, ToastKind::Warning);

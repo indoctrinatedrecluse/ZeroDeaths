@@ -1,9 +1,10 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "diff/diff_engine.hpp"
 
 #include "json.hpp"
+#include "util/win_proc.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -48,53 +49,17 @@ AstChangeKind parseAstKind(const std::string& raw) {
 std::string runCliCapture(const std::filesystem::path& exe,
                           const std::vector<std::string>& args,
                           std::string* errorOut) {
-    SECURITY_ATTRIBUTES sa{};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE outRead = nullptr, outWrite = nullptr;
-    if (!CreatePipe(&outRead, &outWrite, &sa, 0)) {
-        if (errorOut) *errorOut = "Failed to create pipe";
-        return {};
-    }
-    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = outWrite;
-    si.hStdError = outWrite;
-
-    auto quote = [](const std::wstring& s) {
-        if (!s.empty() && s.find_first_of(L" \t\"") == std::wstring::npos) return s;
-        return L"\"" + s + L"\"";
-    };
-    std::wstring cmd = quote(exe.wstring());
-    for (const auto& a : args) {
-        std::wstring wa(a.begin(), a.end());
-        cmd += L" " + quote(wa);
-    }
-
-    PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(outWrite);
-    if (!ok) {
-        CloseHandle(outRead);
+    const auto out = zd::util::runProcessCapture(exe.string(), args, {}, 15000);
+    if (!out.started) {
         if (errorOut) *errorOut = "Failed to run " + exe.string();
         return {};
     }
-
-    std::string out;
-    char buf[4096];
-    DWORD n = 0;
-    while (ReadFile(outRead, buf, sizeof(buf), &n, nullptr) && n > 0) {
-        out.append(buf, n);
+    std::string combined = out.stdoutText;
+    if (!out.stderrText.empty()) {
+        if (!combined.empty()) combined.push_back(static_cast<char>(10));
+        combined += out.stderrText;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    CloseHandle(outRead);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return out;
+    return combined;
 }
 #endif
 

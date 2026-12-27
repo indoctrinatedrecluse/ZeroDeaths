@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #pragma once
 
@@ -21,7 +21,7 @@ struct WelcomeCallbacks {
 };
 
 /// Branded Zero Deaths welcome overlay displaying the custom skull emblem,
-/// quick-launch actions, and Apache-2.0 / upstream open-source attribution.
+/// quick-launch actions, and proprietary / upstream open-source attribution.
 class WelcomeScreen {
   public:
     ~WelcomeScreen();

@@ -107,6 +107,11 @@ void PipelineRunner::seedBuiltins() {
     pipelines_.push_back(std::move(lint));
 }
 
+void PipelineRunner::resetToBuiltins() {
+    pipelines_.clear();
+    seedBuiltins();
+}
+
 void PipelineRunner::upsertPipeline(AutomationPipeline p) {
     if (p.id.empty()) return;
     for (auto& existing : pipelines_) {

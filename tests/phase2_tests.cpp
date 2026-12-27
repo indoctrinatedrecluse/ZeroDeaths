@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "diff/diff_engine.hpp"
 #include "lsp/clangd_bridge.hpp"
@@ -109,7 +109,12 @@ void testLiveGitWorktreesAndStatus() {
     fs::create_directories(repo);
 
     auto runGit = [&](const std::string& args) {
-        const std::string cmd = "git -C \"" + repo.string() + "\" " + args + " >nul 2>&1";
+#ifdef _WIN32
+        const std::string redirect = " >nul 2>&1";
+#else
+        const std::string redirect = " >/dev/null 2>&1";
+#endif
+        const std::string cmd = "git -C \"" + repo.string() + "\" " + args + redirect;
         return std::system(cmd.c_str()) == 0;
     };
 

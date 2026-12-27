@@ -9,7 +9,8 @@
 
 param(
     [string]$DistDir = "dist",
-    [switch]$SkipSmokeLaunch
+    [switch]$SkipSmokeLaunch,
+    [switch]$RequireSignature
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,15 +22,32 @@ if (-not (Test-Path $sumsFile)) { throw "Missing $sumsFile" }
 if (-not (Test-Path $setupExe)) { throw "Missing $setupExe" }
 
 Write-Output "[verify-dist] Checking SHA256SUMS.txt ..."
+$listedNames = New-Object System.Collections.Generic.HashSet[string]
 Get-Content $sumsFile | Where-Object { $_.Trim() -ne "" } | ForEach-Object {
     $parts = $_ -split '\s+', 2
     $expected = $parts[0].Trim().ToLower()
     $name = $parts[1].Trim()
+    if ($expected -notmatch '^[0-9a-f]{64}$') { throw "Malformed checksum entry for $name" }
     $fp = Join-Path $absDist $name
     if (-not (Test-Path $fp)) { throw "Checksum entry missing on disk: $name" }
     $actual = (Get-FileHash $fp -Algorithm SHA256).Hash.ToLower()
     if ($actual -ne $expected) { throw "SHA-256 mismatch for $name" }
+    [void]$listedNames.Add($name)
     Write-Output "  OK: $name ($((Get-Item $fp).Length) bytes)"
+}
+Get-ChildItem $absDist -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | ForEach-Object {
+    if (-not $listedNames.Contains($_.Name)) { throw "Artifact not covered by SHA256SUMS.txt: $($_.Name)" }
+}
+
+Write-Output "[verify-dist] Checking Authenticode signature ..."
+$setupSig = Get-AuthenticodeSignature $setupExe
+if ($setupSig.Status -eq 'NotSigned') {
+    if ($RequireSignature) { throw "Setup EXE is not Authenticode-signed but -RequireSignature was set." }
+    Write-Output "  WARN: Setup EXE is not signed (local unsigned build)."
+} elseif ($setupSig.Status -ne 'Valid') {
+    throw "Setup EXE Authenticode signature invalid: $($setupSig.Status) ($($setupSig.StatusMessage))"
+} else {
+    Write-Output "  OK: signed by $($setupSig.SignerCertificate.Subject)"
 }
 
 Write-Output "[verify-dist] Probing ZDSETUP1 footer (Authenticode-aware) ..."

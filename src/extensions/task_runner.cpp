@@ -1,5 +1,5 @@
-// Copyright 2026 ZeroDeaths Contributors
-// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse). All Rights Reserved.
+// Proprietary — see LICENSE file.
 
 #include "extensions/task_runner.hpp"
 
@@ -169,22 +169,30 @@ bool TaskRunner::fromJson(const std::string& jsonText, std::vector<TaskEntry>& o
         return false;
     }
     out.clear();
-    for (const auto& item : doc["tasks"]) {
-        if (!item.is_object()) continue;
-        TaskEntry t;
-        t.id = item.value("id", std::string{});
-        t.label = item.value("label", std::string{});
-        t.command = item.value("command", std::string{});
-        t.workingDir = item.value("workingDir", std::string{});
-        t.kind = item.value("kind", std::string{"shell"});
-        t.autoTui = item.value("autoTui", false);
-        t.builtin = false;
-        if (item.contains("args") && item["args"].is_array()) {
-            for (const auto& a : item["args"]) {
-                if (a.is_string()) t.args.push_back(a.get<std::string>());
+    auto jstr = [](const json& j, const char* k, const std::string& d = {}) {
+        return (j.contains(k) && j[k].is_string()) ? j[k].get<std::string>() : d;
+    };
+    try {
+        for (const auto& item : doc["tasks"]) {
+            if (!item.is_object()) continue;
+            TaskEntry t;
+            t.id = jstr(item, "id");
+            t.label = jstr(item, "label");
+            t.command = jstr(item, "command");
+            t.workingDir = jstr(item, "workingDir");
+            t.kind = jstr(item, "kind", "shell");
+            t.autoTui = (item.contains("autoTui") && item["autoTui"].is_boolean())
+                            ? item["autoTui"].get<bool>() : false;
+            t.builtin = false;
+            if (item.contains("args") && item["args"].is_array()) {
+                for (const auto& a : item["args"]) {
+                    if (a.is_string()) t.args.push_back(a.get<std::string>());
+                }
             }
+            if (!t.label.empty() && !t.command.empty()) out.push_back(std::move(t));
         }
-        if (!t.label.empty() && !t.command.empty()) out.push_back(std::move(t));
+    } catch (...) {
+        return false;
     }
     return true;
 }
