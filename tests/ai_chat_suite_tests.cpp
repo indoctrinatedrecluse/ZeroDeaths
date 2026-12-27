@@ -130,7 +130,7 @@ int main() {
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid && plan.conflicts.empty() && plan.cycles.empty(),
           "Resolve produces conflict-free plan with AI Chat suite");
-    check(pulse.totalCount() >= 1, "Pulse received AI Chat suite ready event");
+    check(pulse.sessionLogEntryCount() >= 1, "Pulse session log received AI Chat suite ready event");
 
     std::cout << "[ai_chat_suite_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";
     return gFailures == 0 ? 0 : 1;

@@ -109,7 +109,7 @@ int main() {
     // Full Resolve graph check
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid, "Resolve produces conflict-free plan with all Batch 4 extensions");
-    check(pulse.totalCount() >= 6, "Pulse received events from Batch 4 extensions");
+    check(pulse.sessionLogEntryCount() >= 6, "Pulse session log received events from Batch 4 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "[batch4_extensions_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";

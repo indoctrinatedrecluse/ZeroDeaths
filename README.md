@@ -232,6 +232,13 @@ flowchart TB
 [![Sphinx](https://img.shields.io/badge/sphinx-BSD--2--Clause-1864ab?style=flat-square)](https://github.com/sphinx-doc/sphinx)
 - Built-in **Searchable Docs Browser** (`F1`), **Side-by-Side Live Markdown & Redmine Textile Preview**, clean-room **Dash docset** reader, and external **Doxygen** / **Sphinx** CLI integrations.
 
+### 10. Logging, Notifications & Diagnostics
+[![spdlog](https://img.shields.io/badge/gabime%2Fspdlog-MIT-1b212d?style=flat-square)](https://github.com/gabime/spdlog)
+[![{fmt}](https://img.shields.io/badge/fmtlib%2Ffmt-MIT-2b8a3e?style=flat-square)](https://github.com/fmtlib/fmt)
+- **spdlog**-backed per-session JSONL logging (`src/logging/logger.{hpp,cpp}`) truncates on IDE startup, flushes every structured record, and never lets a logging failure interrupt editing.
+- **Pulse EventHub** routes every structured IDE/extension event to that log, while **Warning/Error/Critical** and missing-resource diagnostics are forwarded to the notification centre with `source`, `code`, `resourceFile`/`resourceLine`, and `actions` so clicking a notification jumps straight to the affected editor line or tool panel. Success/Info notes remain log-only.
+- Built-in **Structured Log & JSONL Stream Viewer** opens the active session log from the notification toolbar, and diagnostics bundles include the latest session log excerpt with secrets redacted.
+
 ---
 
 ## Upstream Attribution & License Compliance Matrix
@@ -274,6 +281,8 @@ flowchart TB
 | [`google/benchmark`](https://github.com/google/benchmark) | Apache-2.0 | Benchmark runner adapter |
 | [`sphinx-doc/sphinx`](https://github.com/sphinx-doc/sphinx) | BSD-2-Clause | External doc generator CLI |
 | [`extism/extism`](https://github.com/extism/extism) | BSD-3-Clause | Optional WASM plugin host seam |
+| [`gabime/spdlog`](https://github.com/gabime/spdlog) | MIT | Per-session structured logging backend |
+| [`fmtlib/fmt`](https://github.com/fmtlib/fmt) | MIT | Formatting dependency of spdlog |
 
 ### Weak Copyleft / External CLI / Reference-Only
 
@@ -303,6 +312,7 @@ ZeroDeaths/
 │   ├── diff/           # LCS diff, Split/Inline Canvas engine, 3-way merge, diffmantic/difftastic
 │   ├── docs/           # Markdown & Redmine Textile live preview parser
 │   ├── events/         # Pulse EventHub (causal grouping, dismiss/clear, JSONL journal)
+│   ├── logging/        # spdlog-backed per-session JSONL logging & bootstrap logger
 │   ├── ext/            # PluginRegistry & optional Lua 5.4 host seam
 │   ├── extensions/     # Foundry ExtensionManager & built-in IDE studio/utility extensions
 │   ├── extras/         # Dash docset reader, Doxygen/Sphinx/WinDbg/fuzz/Semgrep helpers

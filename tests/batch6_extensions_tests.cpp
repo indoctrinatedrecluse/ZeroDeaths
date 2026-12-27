@@ -190,7 +190,7 @@ int main() {
     // Resolve full graph check with all 10 new extensions enabled
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid, "Resolve produces conflict-free plan with all Batch 6 extensions");
-    check(pulse.totalCount() >= 12, "Pulse received lifecycle & action events");
+    check(pulse.sessionLogEntryCount() >= 12, "Pulse session log received lifecycle & action events");
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "[batch6_extensions_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";

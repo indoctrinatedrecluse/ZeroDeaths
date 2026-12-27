@@ -52,13 +52,13 @@ class OperationCoordinator {
         std::chrono::steady_clock::time_point expiresAt;
     };
 
-    void pruneExpiredLocked(std::chrono::steady_clock::time_point now);
+    void pruneExpiredLocked(std::chrono::steady_clock::time_point now) const;
     static bool isExclusive(LeaseMode m) { return m != LeaseMode::SharedRead; }
 
     mutable std::mutex mutex_;
     std::uint64_t nextId_ = 1;
     std::uint64_t generation_ = 1;
-    std::unordered_map<std::string, std::vector<Entry>> leases_;
+    mutable std::unordered_map<std::string, std::vector<Entry>> leases_;
 };
 
 } // namespace zd::resolver

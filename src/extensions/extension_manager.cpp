@@ -6,10 +6,13 @@
 #include "json.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -25,16 +28,32 @@ namespace {
 
 using json = nlohmann::json;
 
-ExtensionKind parseKind(const std::string& k) {
-    if (k == "compiler") return ExtensionKind::CompilerToolchain;
-    if (k == "sdk") return ExtensionKind::Sdk;
-    if (k == "build") return ExtensionKind::BuildProvider;
-    if (k == "lsp") return ExtensionKind::LanguageService;
-    if (k == "debugger") return ExtensionKind::Debugger;
-    if (k == "analyzer") return ExtensionKind::Analyzer;
-    if (k == "ai") return ExtensionKind::AiProvider;
-    if (k == "tool") return ExtensionKind::ToolIntegration;
-    return ExtensionKind::IdeFeature;
+bool parseKindStrict(const std::string& k, ExtensionKind& out) {
+    if (k == "ide" || k == "feature") { out = ExtensionKind::IdeFeature; return true; }
+    if (k == "compiler") { out = ExtensionKind::CompilerToolchain; return true; }
+    if (k == "sdk") { out = ExtensionKind::Sdk; return true; }
+    if (k == "build") { out = ExtensionKind::BuildProvider; return true; }
+    if (k == "lsp") { out = ExtensionKind::LanguageService; return true; }
+    if (k == "debugger") { out = ExtensionKind::Debugger; return true; }
+    if (k == "analyzer") { out = ExtensionKind::Analyzer; return true; }
+    if (k == "ai") { out = ExtensionKind::AiProvider; return true; }
+    if (k == "tool") { out = ExtensionKind::ToolIntegration; return true; }
+    return false;
+}
+
+bool isValidManifestId(const std::string& id) {
+    if (id.empty() || id.size() > 128) return false;
+    for (char ch : id) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (!(std::isalnum(c) || ch == '.' || ch == '_' || ch == '-')) return false;
+    }
+    return true;
+}
+
+std::string toLowerCopy(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
 }
 
 std::string runResolveCli(const std::filesystem::path& exe, const std::string& stdinJson) {
@@ -73,9 +92,20 @@ std::string runResolveCli(const std::filesystem::path& exe, const std::string& s
         return {};
     }
 
-    DWORD written = 0;
-    WriteFile(inWrite, stdinJson.data(), static_cast<DWORD>(stdinJson.size()), &written, nullptr);
-    CloseHandle(inWrite);
+    // Feed stdin from a helper thread so large manifest sets cannot deadlock the
+    // pipe while the main thread waits for zd-resolve's stdout.
+    std::thread writer([inWrite, &stdinJson]() {
+        const char* data = stdinJson.data();
+        std::size_t remaining = stdinJson.size();
+        while (remaining > 0) {
+            const DWORD chunk = static_cast<DWORD>(std::min<std::size_t>(remaining, 64 * 1024));
+            DWORD written = 0;
+            if (!WriteFile(inWrite, data, chunk, &written, nullptr) || written == 0) break;
+            data += written;
+            remaining -= written;
+        }
+        CloseHandle(inWrite);
+    });
 
     std::string out;
     char buf[4096];
@@ -106,6 +136,7 @@ std::string runResolveCli(const std::filesystem::path& exe, const std::string& s
     if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) {
         TerminateProcess(pi.hProcess, 1);
     }
+    writer.join();
     CloseHandle(outRead);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
@@ -146,75 +177,112 @@ const char* lifecycleStateLabel(LifecycleState state) {
 }
 
 bool ResolutionPlan::fromJson(const std::string& jsonText, ResolutionPlan& out) {
-    json doc = json::parse(jsonText, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return false;
+    try {
+        json doc = json::parse(jsonText, nullptr, false);
+        if (doc.is_discarded() || !doc.is_object()) return false;
 
-    out.planId = doc.value("plan_id", std::string{"plan-local"});
-    out.valid = doc.value("valid", true);
-    out.rawSummary = doc.value("summary", std::string{});
+        auto readStr = [](const json& obj, const char* key, std::string& dst) -> bool {
+            const auto it = obj.find(key);
+            if (it == obj.end() || it->is_null()) return true;
+            if (!it->is_string()) return false;
+            dst = it->get<std::string>();
+            return true;
+        };
+        auto readBool = [](const json& obj, const char* key, bool& dst) -> bool {
+            const auto it = obj.find(key);
+            if (it == obj.end() || it->is_null()) return true;
+            if (!it->is_boolean()) return false;
+            dst = it->get<bool>();
+            return true;
+        };
+        auto readStringArray = [&](const json& obj, const char* key,
+                                   std::vector<std::string>& dst) -> bool {
+            dst.clear();
+            const auto it = obj.find(key);
+            if (it == obj.end() || it->is_null()) return true;
+            if (!it->is_array()) return false;
+            for (const auto& s : *it) {
+                if (!s.is_string()) return false;
+                dst.push_back(s.get<std::string>());
+            }
+            return true;
+        };
 
-    out.activationOrder.clear();
-    if (doc.contains("activation_order") && doc["activation_order"].is_array()) {
-        for (const auto& s : doc["activation_order"]) {
-            if (s.is_string()) out.activationOrder.push_back(s.get<std::string>());
-        }
-    }
-    out.cycles.clear();
-    if (doc.contains("cycles") && doc["cycles"].is_array()) {
-        for (const auto& cyc : doc["cycles"]) {
-            if (!cyc.is_array()) continue;
-            std::vector<std::string> path;
-            for (const auto& s : cyc) {
-                if (s.is_string()) path.push_back(s.get<std::string>());
-            }
-            if (!path.empty()) out.cycles.push_back(std::move(path));
-        }
-    }
-    out.conflicts.clear();
-    if (doc.contains("conflicts") && doc["conflicts"].is_array()) {
-        for (const auto& c : doc["conflicts"]) {
-            if (!c.is_object()) continue;
-            ConflictItem ci;
-            ci.kind = c.value("kind", std::string{"conflict"});
-            ci.severity = c.value("severity", std::string{"error"});
-            ci.summary = c.value("summary", std::string{});
-            if (c.contains("involved_ids") && c["involved_ids"].is_array()) {
-                for (const auto& id : c["involved_ids"]) {
-                    if (id.is_string()) ci.involvedIds.push_back(id.get<std::string>());
+        ResolutionPlan p;
+        p.planId = "plan-local";
+        p.valid = true;
+        if (!readStr(doc, "plan_id", p.planId)) return false;
+        if (!readBool(doc, "valid", p.valid)) return false;
+        if (!readStr(doc, "summary", p.rawSummary)) return false;
+        if (!readStringArray(doc, "activation_order", p.activationOrder)) return false;
+
+        const auto cyclesIt = doc.find("cycles");
+        if (cyclesIt != doc.end() && !cyclesIt->is_null()) {
+            if (!cyclesIt->is_array()) return false;
+            for (const auto& cyc : *cyclesIt) {
+                if (!cyc.is_array()) return false;
+                std::vector<std::string> path;
+                for (const auto& s : cyc) {
+                    if (!s.is_string()) return false;
+                    path.push_back(s.get<std::string>());
                 }
+                if (!path.empty()) p.cycles.push_back(std::move(path));
             }
-            if (c.contains("suggested_actions") && c["suggested_actions"].is_array()) {
-                for (const auto& a : c["suggested_actions"]) {
-                    if (a.is_string()) ci.suggestedActions.push_back(a.get<std::string>());
+        }
+
+        const auto conflictsIt = doc.find("conflicts");
+        if (conflictsIt != doc.end() && !conflictsIt->is_null()) {
+            if (!conflictsIt->is_array()) return false;
+            for (const auto& c : *conflictsIt) {
+                if (!c.is_object()) return false;
+                ConflictItem ci;
+                ci.kind = "conflict";
+                ci.severity = "error";
+                if (!readStr(c, "kind", ci.kind) || !readStr(c, "severity", ci.severity) ||
+                    !readStr(c, "summary", ci.summary) ||
+                    !readStringArray(c, "involved_ids", ci.involvedIds) ||
+                    !readStringArray(c, "suggested_actions", ci.suggestedActions)) {
+                    return false;
                 }
+                p.conflicts.push_back(std::move(ci));
             }
-            out.conflicts.push_back(std::move(ci));
         }
-    }
-    out.nodes.clear();
-    if (doc.contains("nodes") && doc["nodes"].is_array()) {
-        for (const auto& n : doc["nodes"]) {
-            if (!n.is_object()) continue;
-            out.nodes.push_back({
-                n.value("id", std::string{}),
-                n.value("kind", std::string{"extension"}),
-                n.value("has_conflict", false),
-            });
+
+        const auto nodesIt = doc.find("nodes");
+        if (nodesIt != doc.end() && !nodesIt->is_null()) {
+            if (!nodesIt->is_array()) return false;
+            for (const auto& n : *nodesIt) {
+                if (!n.is_object()) return false;
+                GraphNode gn;
+                gn.kind = "extension";
+                gn.hasConflict = false;
+                if (!readStr(n, "id", gn.id) || !readStr(n, "kind", gn.kind) ||
+                    !readBool(n, "has_conflict", gn.hasConflict)) {
+                    return false;
+                }
+                p.nodes.push_back(std::move(gn));
+            }
         }
-    }
-    out.edges.clear();
-    if (doc.contains("edges") && doc["edges"].is_array()) {
-        for (const auto& e : doc["edges"]) {
-            if (!e.is_object()) continue;
-            out.edges.push_back({
-                e.value("from", std::string{}),
-                e.value("to", std::string{}),
-                e.value("label", std::string{}),
-                e.value("conflict", false),
-            });
+
+        const auto edgesIt = doc.find("edges");
+        if (edgesIt != doc.end() && !edgesIt->is_null()) {
+            if (!edgesIt->is_array()) return false;
+            for (const auto& e : *edgesIt) {
+                if (!e.is_object()) return false;
+                GraphEdge ge;
+                if (!readStr(e, "from", ge.from) || !readStr(e, "to", ge.to) ||
+                    !readStr(e, "label", ge.label) || !readBool(e, "conflict", ge.conflict)) {
+                    return false;
+                }
+                p.edges.push_back(std::move(ge));
+            }
         }
+
+        out = std::move(p);
+        return true;
+    } catch (...) {
+        return false;
     }
-    return true;
 }
 
 void ExtensionManager::registerBuiltinManifests() {
@@ -226,7 +294,7 @@ void ExtensionManager::registerBuiltinManifests() {
     upsertManifest({
         "zd.lsp.clangd", "clangd Language Service", "1.0.0", ExtensionKind::LanguageService,
         {"lsp.client", "diagnostics.publish"},
-        {{"zd.build.cmake", "", true, false}}, {{"clang", ""}}, {}, {}, {"lsp.cpp"}, {}, {}, 75, LifecycleState::Enabled
+        {{"zd.build.cmake", "", true, false}}, {{"clang", "", true, false}}, {}, {}, {"lsp.cpp"}, {}, {}, 75, LifecycleState::Enabled
     });
     upsertManifest({
         "zd.debug.lldb", "lldb-dap Debugger", "1.0.0", ExtensionKind::Debugger,
@@ -333,71 +401,191 @@ bool ExtensionManager::setEnabled(const std::string& id, bool enabled) {
     return false;
 }
 
-bool ExtensionManager::parseManifestJson(const std::string& jsonText, ExtensionManifest& out) {
+bool ExtensionManager::parseManifestJson(const std::string& jsonText, ExtensionManifest& out,
+                                         std::string* errorOut) {
+    auto fail = [&](const std::string& msg) {
+        if (errorOut) *errorOut = msg;
+        return false;
+    };
     json doc = json::parse(jsonText, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return false;
-    out.id = doc.value("id", std::string{});
-    if (out.id.empty()) return false;
-    out.displayName = doc.value("displayName", out.id);
-    out.version = doc.value("version", std::string{"1.0.0"});
-    out.kind = parseKind(doc.value("kind", std::string{"ide"}));
-    out.priority = doc.value("priority", 50);
-    out.state = LifecycleState::Enabled;
+    if (doc.is_discarded()) return fail("Malformed JSON in manifest");
+    if (!doc.is_object()) return fail("Manifest root must be a JSON object");
 
-    auto readStrings = [&](const char* key, std::vector<std::string>& dst) {
-        dst.clear();
-        if (doc.contains(key) && doc[key].is_array()) {
-            for (const auto& v : doc[key]) {
-                if (v.is_string()) dst.push_back(v.get<std::string>());
-            }
+    ExtensionManifest m;
+    const auto idIt = doc.find("id");
+    if (idIt == doc.end() || !idIt->is_string()) return fail("Manifest 'id' must be a string");
+    m.id = idIt->get<std::string>();
+    if (!isValidManifestId(m.id)) return fail("Manifest 'id' is empty or contains invalid characters");
+
+    if (const auto it = doc.find("displayName"); it != doc.end()) {
+        if (!it->is_string()) return fail("Manifest 'displayName' must be a string");
+        m.displayName = it->get<std::string>();
+    }
+    if (m.displayName.empty()) m.displayName = m.id;
+
+    if (const auto it = doc.find("version"); it != doc.end()) {
+        if (!it->is_string() || it->get<std::string>().empty()) {
+            return fail("Manifest 'version' must be a non-empty string");
         }
-    };
-    auto readReqs = [&](const char* key, std::vector<ExtensionRequirement>& dst) {
+        m.version = it->get<std::string>();
+    }
+    if (const auto it = doc.find("kind"); it != doc.end()) {
+        if (!it->is_string()) return fail("Manifest 'kind' must be a string");
+        const std::string kindStr = it->get<std::string>();
+        if (!parseKindStrict(kindStr, m.kind)) {
+            return fail("Unknown manifest kind '" + kindStr + "'");
+        }
+    }
+    if (const auto it = doc.find("priority"); it != doc.end()) {
+        if (!it->is_number_integer()) return fail("Manifest 'priority' must be an integer");
+        m.priority = it->get<int>();
+        if (m.priority < -10000 || m.priority > 10000) {
+            return fail("Manifest 'priority' is out of range");
+        }
+    }
+    m.state = LifecycleState::Enabled;
+
+    auto readStrings = [&](const char* key, std::vector<std::string>& dst) -> bool {
         dst.clear();
-        if (doc.contains(key) && doc[key].is_array()) {
-            for (const auto& v : doc[key]) {
-                if (v.is_string()) {
-                    dst.push_back({v.get<std::string>(), "", false, false});
-                } else if (v.is_object()) {
-                    dst.push_back({
-                        v.value("id", std::string{}),
-                        v.value("constraint", std::string{}),
-                        v.value("optional", false),
-                        v.value("deferred", false),
-                    });
+        const auto it = doc.find(key);
+        if (it == doc.end() || it->is_null()) return true;
+        if (!it->is_array()) {
+            if (errorOut) *errorOut = std::string("Manifest '") + key + "' must be an array of strings";
+            return false;
+        }
+        for (const auto& v : *it) {
+            if (!v.is_string()) {
+                if (errorOut) *errorOut = std::string("Manifest '") + key + "' entries must be strings";
+                return false;
+            }
+            dst.push_back(v.get<std::string>());
+        }
+        return true;
+    };
+    auto readReqs = [&](const char* key, std::vector<ExtensionRequirement>& dst) -> bool {
+        dst.clear();
+        const auto it = doc.find(key);
+        if (it == doc.end() || it->is_null()) return true;
+        if (!it->is_array()) {
+            if (errorOut) *errorOut = std::string("Manifest '") + key + "' must be an array";
+            return false;
+        }
+        for (const auto& v : *it) {
+            if (v.is_string()) {
+                const auto s = v.get<std::string>();
+                if (s.empty()) {
+                    if (errorOut) *errorOut = std::string("Manifest '") + key + "' contains an empty requirement";
+                    return false;
                 }
+                dst.push_back({s, "", false, false});
+            } else if (v.is_object()) {
+                ExtensionRequirement req;
+                const auto rid = v.find("id");
+                if (rid == v.end() || !rid->is_string() || rid->get<std::string>().empty()) {
+                    if (errorOut) *errorOut = std::string("Manifest '") + key + "' requirement missing string 'id'";
+                    return false;
+                }
+                req.id = rid->get<std::string>();
+                if (const auto c = v.find("constraint"); c != v.end()) {
+                    if (!c->is_string()) {
+                        if (errorOut) *errorOut = std::string("Manifest '") + key + "' constraint must be a string";
+                        return false;
+                    }
+                    req.constraint = c->get<std::string>();
+                }
+                if (const auto o = v.find("optional"); o != v.end()) {
+                    if (!o->is_boolean()) {
+                        if (errorOut) *errorOut = std::string("Manifest '") + key + "' optional must be a boolean";
+                        return false;
+                    }
+                    req.optional = o->get<bool>();
+                }
+                if (const auto d = v.find("deferred"); d != v.end()) {
+                    if (!d->is_boolean()) {
+                        if (errorOut) *errorOut = std::string("Manifest '") + key + "' deferred must be a boolean";
+                        return false;
+                    }
+                    req.deferred = d->get<bool>();
+                }
+                dst.push_back(std::move(req));
+            } else {
+                if (errorOut) *errorOut = std::string("Manifest '") + key + "' entries must be strings or objects";
+                return false;
             }
         }
+        return true;
     };
 
-    readStrings("capabilities", out.capabilities);
-    readStrings("conflictsWith", out.conflictsWith);
-    readStrings("provides", out.provides);
-    readStrings("ownsTargets", out.ownsTargets);
-    readStrings("ownsFiles", out.ownsFiles);
-    readReqs("requiresExtensions", out.requiresExtensions);
-    readReqs("requiresCompilers", out.requiresCompilers);
-    readReqs("requiresSdks", out.requiresSdks);
+    if (!readStrings("capabilities", m.capabilities)) return false;
+    if (!readStrings("conflictsWith", m.conflictsWith)) return false;
+    if (!readStrings("provides", m.provides)) return false;
+    if (!readStrings("ownsTargets", m.ownsTargets)) return false;
+    if (!readStrings("ownsFiles", m.ownsFiles)) return false;
+    if (!readReqs("requiresExtensions", m.requiresExtensions)) return false;
+    if (!readReqs("requiresCompilers", m.requiresCompilers)) return false;
+    if (!readReqs("requiresSdks", m.requiresSdks)) return false;
+    out = std::move(m);
     return true;
 }
 
 std::size_t ExtensionManager::scanExtensionsDir(const std::filesystem::path& dir) {
     std::error_code ec;
     if (dir.empty() || !std::filesystem::is_directory(dir, ec)) return 0;
-    std::size_t loaded = 0;
+    std::vector<std::filesystem::path> subdirs;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (!entry.is_directory(ec)) continue;
-        const auto mf = entry.path() / "manifest.json";
-        if (!std::filesystem::is_regular_file(mf, ec)) continue;
+        if (ec) break;
+        if (entry.is_directory(ec)) subdirs.push_back(entry.path());
+    }
+    if (ec) {
+        scanIssues_.push_back({"EXTENSION_DIR_UNREADABLE", "warning", dir,
+                               "Could not read extensions directory: " + ec.message()});
+        return 0;
+    }
+    std::sort(subdirs.begin(), subdirs.end());
+
+    std::size_t loaded = 0;
+    std::set<std::string> seenIds;
+    constexpr std::uintmax_t kMaxManifestBytes = 256 * 1024;
+    for (const auto& sub : subdirs) {
+        const auto mf = sub / "manifest.json";
+        std::error_code statEc;
+        if (!std::filesystem::is_regular_file(mf, statEc)) {
+            scanIssues_.push_back({"EXTENSION_MANIFEST_MISSING", "warning", sub,
+                                   "Extension folder '" + sub.filename().string() + "' has no manifest.json"});
+            continue;
+        }
+        const auto sz = std::filesystem::file_size(mf, statEc);
+        if (statEc) {
+            scanIssues_.push_back({"EXTENSION_MANIFEST_UNREADABLE", "warning", mf,
+                                   "Could not stat manifest: " + statEc.message()});
+            continue;
+        }
+        if (sz > kMaxManifestBytes) {
+            scanIssues_.push_back({"EXTENSION_MANIFEST_TOO_LARGE", "error", mf,
+                                   "Manifest exceeds 256 KiB (" + std::to_string(sz) + " bytes)"});
+            continue;
+        }
         std::ifstream in(mf, std::ios::binary);
-        if (!in) continue;
+        if (!in) {
+            scanIssues_.push_back({"EXTENSION_MANIFEST_UNREADABLE", "warning", mf,
+                                   "Could not open manifest for reading"});
+            continue;
+        }
         std::ostringstream ss;
         ss << in.rdbuf();
         ExtensionManifest m;
-        if (parseManifestJson(ss.str(), m)) {
-            upsertManifest(std::move(m));
-            ++loaded;
+        std::string parseErr;
+        if (!parseManifestJson(ss.str(), m, &parseErr)) {
+            scanIssues_.push_back({"EXTENSION_MANIFEST_INVALID", "error", mf, parseErr});
+            continue;
         }
+        if (!seenIds.insert(m.id).second) {
+            scanIssues_.push_back({"EXTENSION_DUPLICATE_ID", "warning", mf,
+                                   "Duplicate extension id '" + m.id + "' ignored"});
+            continue;
+        }
+        upsertManifest(std::move(m));
+        ++loaded;
     }
     return loaded;
 }
@@ -462,51 +650,285 @@ ResolutionPlan ExtensionManager::analyzeConflicts(
         }
     }
 
-    // Deterministic lightweight fallback if zd-resolve binary is absent
+    // Deterministic in-process fallback if zd-resolve binary is absent or failed.
     ResolutionPlan plan;
     plan.planId = "plan-fallback";
+
+    std::vector<const ExtensionManifest*> active;
+    std::unordered_map<std::string, const ExtensionManifest*> byId;
+    std::set<std::string> activeIds;
+    for (const auto& m : manifests_) {
+        if (m.state == LifecycleState::Disabled) continue;
+        active.push_back(&m);
+        if (byId.find(m.id) == byId.end()) byId[m.id] = &m;
+        activeIds.insert(m.id);
+    }
+
     std::unordered_map<std::string, std::string> targetOwner;
     std::unordered_map<std::string, std::string> fileOwner;
     std::set<std::string> conflictNodeIds;
+    std::unordered_map<std::string, std::vector<std::string>> hardAdj;
 
-    for (const auto& m : manifests_) {
-        if (m.state == LifecycleState::Disabled) continue;
-        plan.activationOrder.push_back(m.id);
+    auto addConflict = [&](const std::string& kind, const std::string& severity,
+                           const std::string& summary, std::vector<std::string> ids,
+                           std::vector<std::string> actions) {
+        if (severity == "error") plan.valid = false;
+        for (const auto& id : ids) conflictNodeIds.insert(id);
+        plan.conflicts.push_back({kind, severity, summary, std::move(ids), std::move(actions)});
+    };
+
+    for (const auto* mp : active) {
+        const auto& m = *mp;
+        plan.nodes.push_back({m.id, "extension", false});
         for (const auto& t : m.ownsTargets) {
             if (auto it = targetOwner.find(t); it != targetOwner.end()) {
-                plan.valid = false;
-                conflictNodeIds.insert(it->second);
-                conflictNodeIds.insert(m.id);
-                plan.conflicts.push_back({
-                    "target_overlap", "error",
-                    "Duplicate target '" + t + "' claimed by " + it->second + " and " + m.id,
-                    {it->second, m.id},
-                    {"Keep higher priority provider", "Disable one extension", "Isolate into separate profiles"},
-                });
+                addConflict("target_overlap", "error",
+                            "Duplicate target '" + t + "' claimed by " + it->second + " and " + m.id,
+                            {it->second, m.id},
+                            {"Keep higher priority provider", "Disable one extension",
+                             "Isolate into separate profiles"});
+                plan.edges.push_back({it->second, "target:" + t, "owns", true});
+                plan.edges.push_back({m.id, "target:" + t, "owns", true});
             } else {
                 targetOwner[t] = m.id;
+                plan.edges.push_back({m.id, "target:" + t, "owns", false});
             }
-            plan.edges.push_back({m.id, "target:" + t, "owns", conflictNodeIds.count(m.id) > 0});
         }
         for (const auto& f : m.ownsFiles) {
             if (auto it = fileOwner.find(f); it != fileOwner.end()) {
-                plan.valid = false;
-                conflictNodeIds.insert(it->second);
-                conflictNodeIds.insert(m.id);
-                plan.conflicts.push_back({
-                    "file_collision", "error",
-                    "File ownership collision on '" + f + "' between " + it->second + " and " + m.id,
-                    {it->second, m.id},
-                    {"Isolate both environments", "Expose via named toolchain profiles"},
-                });
+                addConflict("file_collision", "error",
+                            "File ownership collision on '" + f + "' between " + it->second + " and " + m.id,
+                            {it->second, m.id},
+                            {"Isolate both environments", "Expose via named toolchain profiles"});
             } else {
                 fileOwner[f] = m.id;
             }
         }
-        plan.nodes.push_back({m.id, "extension", conflictNodeIds.count(m.id) > 0});
     }
-    plan.rawSummary = plan.valid ? "No conflicts detected (fallback analyzer)."
-                                 : (std::to_string(plan.conflicts.size()) + " conflict(s) detected.");
+
+    // Dependency existence, version constraints, self cycles, and mutual exclusions
+    std::set<std::pair<std::string, std::string>> seenMutex;
+    for (const auto* mp : active) {
+        const auto& m = *mp;
+        for (const auto& req : m.requiresExtensions) {
+            if (req.id.empty()) continue;
+            if (req.id == m.id && !req.deferred) {
+                addConflict("cycle", "error",
+                            "Hard initialization cycle: " + m.id + " -> " + m.id,
+                            {m.id},
+                            {"Mark the self-dependency as 'deferred' or remove it",
+                             "Disable '" + m.id + "'"});
+                plan.cycles.push_back({m.id});
+                plan.edges.push_back({m.id, m.id, "requires", true});
+                continue;
+            }
+            auto dit = byId.find(req.id);
+            if (dit == byId.end()) {
+                if (!req.optional) {
+                    addConflict("missing_dep", "error",
+                                m.id + " requires missing extension '" + req.id + "'",
+                                {m.id, req.id},
+                                {"Install '" + req.id + "'", "Disable '" + m.id + "'"});
+                    plan.edges.push_back({m.id, req.id, "missing", true});
+                    plan.nodes.push_back({req.id, "extension", true});
+                }
+                continue;
+            }
+            const auto& target = *dit->second;
+            if (!req.constraint.empty() &&
+                !zd::toolchains::ToolchainInventory::satisfiesVersionConstraint(target.version, req.constraint)) {
+                addConflict("version_mismatch", "error",
+                            m.id + " requires " + req.id + " " + req.constraint +
+                                " (found version '" + target.version + "')",
+                            {m.id, req.id},
+                            {"Update '" + req.id + "' to a matching version",
+                             "Relax the constraint in '" + m.id + "'"});
+                plan.edges.push_back({m.id, req.id, "requires " + req.constraint, true});
+                continue;
+            }
+            plan.edges.push_back({m.id, req.id, req.deferred ? "deferred" : "requires", false});
+            if (!req.deferred) hardAdj[req.id].push_back(m.id);
+        }
+        for (const auto& other : m.conflictsWith) {
+            if (other.empty() || other == m.id || !activeIds.count(other)) continue;
+            auto pair = (m.id < other) ? std::make_pair(m.id, other) : std::make_pair(other, m.id);
+            if (!seenMutex.insert(pair).second) continue;
+            addConflict("mutual_exclusion", "error",
+                        "'" + m.id + "' and '" + other + "' are mutually exclusive",
+                        {m.id, other},
+                        {"Keep '" + m.id + "'", "Keep '" + other + "'",
+                         "Isolate into separate profiles"});
+            plan.edges.push_back({m.id, other, "conflicts", true});
+        }
+    }
+
+    // Cycle detection over non-deferred hard dependency edges
+    {
+        std::unordered_map<std::string, int> color; // 0=unvisited, 1=visiting, 2=done
+        std::vector<std::string> stack;
+        std::set<std::string> reportedCycles;
+        std::function<void(const std::string&)> dfs = [&](const std::string& u) {
+            color[u] = 1;
+            stack.push_back(u);
+            auto adjIt = hardAdj.find(u);
+            if (adjIt != hardAdj.end()) {
+                // Deterministic traversal; skip self edges already reported above.
+                auto nexts = adjIt->second;
+                std::sort(nexts.begin(), nexts.end());
+                nexts.erase(std::unique(nexts.begin(), nexts.end()), nexts.end());
+                for (const auto& v : nexts) {
+                    if (v == u) continue;
+                    if (color[v] == 0) {
+                        dfs(v);
+                    } else if (color[v] == 1) {
+                        auto pos = std::find(stack.begin(), stack.end(), v);
+                        if (pos == stack.end()) continue;
+                        std::vector<std::string> cycle(pos, stack.end());
+                        auto sortedCycle = cycle;
+                        std::sort(sortedCycle.begin(), sortedCycle.end());
+                        std::string key;
+                        for (const auto& id : sortedCycle) key += id + "|";
+                        if (reportedCycles.insert(key).second) {
+                            plan.cycles.push_back(sortedCycle);
+                            std::string display;
+                            for (const auto& id : cycle) display += id + " -> ";
+                            display += cycle.front();
+                            addConflict("cycle", "error",
+                                        "Hard initialization cycle: " + display,
+                                        cycle,
+                                        {"Mark one edge as 'deferred' for two-phase startup",
+                                         "Disable one extension in the cycle"});
+                        }
+                    }
+                }
+            }
+            stack.pop_back();
+            color[u] = 2;
+        };
+        for (const auto* mp : active) {
+            if (color[mp->id] == 0) dfs(mp->id);
+        }
+    }
+
+    // Compiler & SDK capability checks (warnings only; never invalidate the plan)
+    for (const auto* mp : active) {
+        const auto& m = *mp;
+        for (const auto& cReq : m.requiresCompilers) {
+            const std::string want = toLowerCopy(cReq.id);
+            if (want.empty() || want == "cmake" || want == "ninja") continue;
+            bool ok = false;
+            for (const auto& tc : inventory.toolchains()) {
+                if (tc.complete && toLowerCopy(tc.compilerFamily) == want &&
+                    zd::toolchains::ToolchainInventory::satisfiesVersionConstraint(tc.version, cReq.constraint)) {
+                    ok = true;
+                    break;
+                }
+            }
+            const std::string nodeId = "compiler:" + cReq.id;
+            plan.nodes.push_back({nodeId, "compiler", !ok && !cReq.optional});
+            plan.edges.push_back({m.id, nodeId, cReq.constraint.empty() ? "needs" : cReq.constraint,
+                                  !ok && !cReq.optional});
+            if (!ok && !cReq.optional) {
+                addConflict("version_mismatch", "warning",
+                            m.id + " requires compiler " + cReq.id +
+                                (cReq.constraint.empty() ? "" : " " + cReq.constraint),
+                            {m.id, cReq.id},
+                            {"Install a matching compiler toolchain",
+                             "Switch active toolchain profile"});
+            }
+        }
+        for (const auto& sReq : m.requiresSdks) {
+            const std::string want = toLowerCopy(sReq.id);
+            if (want.empty()) continue;
+            bool ok = false;
+            for (const auto& tc : inventory.toolchains()) {
+                if (tc.complete && !tc.sdkName.empty() &&
+                    toLowerCopy(tc.sdkName).find(want) != std::string::npos &&
+                    zd::toolchains::ToolchainInventory::satisfiesVersionConstraint(tc.sdkVersion, sReq.constraint)) {
+                    ok = true;
+                    break;
+                }
+            }
+            const std::string nodeId = "sdk:" + sReq.id;
+            plan.nodes.push_back({nodeId, "sdk", !ok && !sReq.optional});
+            plan.edges.push_back({m.id, nodeId, sReq.constraint.empty() ? "needs" : sReq.constraint,
+                                  !ok && !sReq.optional});
+            if (!ok && !sReq.optional) {
+                addConflict("sdk_mismatch", "warning",
+                            m.id + " requires SDK " + sReq.id +
+                                (sReq.constraint.empty() ? "" : " " + sReq.constraint),
+                            {m.id, sReq.id},
+                            {"Install matching SDK side-by-side",
+                             "Isolate SDK per project profile"});
+            }
+        }
+    }
+
+    // Deterministic activation order: dependencies before dependents, highest priority first.
+    {
+        std::unordered_map<std::string, int> indegree;
+        std::set<std::string> emitted;
+        for (const auto* mp : active) indegree[mp->id] = 0;
+        for (const auto& [dep, dependents] : hardAdj) {
+            (void)dep;
+            for (const auto& d : dependents) {
+                if (indegree.count(d)) indegree[d] += 1;
+            }
+        }
+        auto cmp = [&](const std::string& a, const std::string& b) {
+            const auto* ma = byId[a];
+            const auto* mb = byId[b];
+            if (ma->priority != mb->priority) return ma->priority > mb->priority;
+            return a < b;
+        };
+        std::vector<std::string> ready;
+        for (const auto* mp : active) {
+            if (indegree[mp->id] == 0) ready.push_back(mp->id);
+        }
+        while (!ready.empty()) {
+            std::sort(ready.begin(), ready.end(), cmp);
+            const std::string cur = ready.front();
+            ready.erase(ready.begin());
+            if (!emitted.insert(cur).second) continue;
+            plan.activationOrder.push_back(cur);
+            auto it = hardAdj.find(cur);
+            if (it == hardAdj.end()) continue;
+            for (const auto& dep : it->second) {
+                if (!indegree.count(dep)) continue;
+                if (--indegree[dep] == 0) ready.push_back(dep);
+            }
+        }
+        for (const auto* mp : active) {
+            if (emitted.insert(mp->id).second) plan.activationOrder.push_back(mp->id);
+        }
+    }
+
+    // Deduplicate compiler/SDK node entries while preserving conflict flags
+    {
+        std::unordered_map<std::string, GraphNode> merged;
+        std::vector<GraphNode> ordered;
+        for (const auto& n : plan.nodes) {
+            auto it = merged.find(n.id);
+            if (it == merged.end()) {
+                merged[n.id] = n;
+                ordered.push_back(n);
+            } else if (n.hasConflict) {
+                it->second.hasConflict = true;
+            }
+        }
+        for (auto& n : ordered) {
+            n.hasConflict = n.hasConflict || conflictNodeIds.count(n.id) > 0;
+        }
+        plan.nodes = std::move(ordered);
+    }
+
+    if (plan.conflicts.empty()) {
+        plan.rawSummary = "No conflicts detected (fallback analyzer).";
+    } else if (plan.valid) {
+        plan.rawSummary = std::to_string(plan.conflicts.size()) + " warning(s) detected (fallback analyzer).";
+    } else {
+        plan.rawSummary = std::to_string(plan.conflicts.size()) + " conflict(s) detected.";
+    }
     return plan;
 }
 

@@ -40,6 +40,14 @@ struct ExternalToolStatus {
     std::string installArgs;    // silent non-interactive install args
 };
 
+struct ToolchainDiagnostic {
+    std::string code;
+    std::string severity; // "warning" or "error"
+    std::string title;
+    std::string message;
+    std::vector<std::string> actions;
+};
+
 /// Capability-based compiler, SDK, and C++ package-manager inventory for Foundry.
 class ToolchainInventory {
   public:
@@ -49,6 +57,8 @@ class ToolchainInventory {
     const std::vector<PackageManagerStatus>& packageManagers() const { return pkgManagers_; }
     const std::vector<ExternalToolStatus>& externalTools() const { return externalTools_; }
     const ExternalToolStatus* findTool(const std::string& name) const;
+    /// Actionable issues discovered by the last scan (missing compiler, incomplete SDK/linker setup).
+    std::vector<ToolchainDiagnostic> diagnostics() const;
     static std::vector<std::string> silentInstallArgs(const std::string& toolName,
                                                       const std::string& managerName);
 

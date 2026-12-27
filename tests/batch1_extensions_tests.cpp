@@ -139,7 +139,7 @@ int main() {
     // Resolve full graph check with all 5 Batch 1 extensions + Docs Browser enabled
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid, "Resolve produces conflict-free plan with all Batch 1 + Docs Browser extensions");
-    check(pulse.totalCount() >= 10, "Pulse received lifecycle & action events from Batch 1 extensions");
+    check(pulse.sessionLogEntryCount() >= 10, "Pulse session log received lifecycle & action events from Batch 1 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "[batch1_extensions_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";

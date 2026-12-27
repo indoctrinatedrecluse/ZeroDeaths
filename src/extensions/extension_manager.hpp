@@ -90,6 +90,13 @@ struct ResolutionPlan {
     static bool fromJson(const std::string& jsonText, ResolutionPlan& out);
 };
 
+struct ExtensionScanIssue {
+    std::string code;
+    std::string severity; // "warning" or "error"
+    std::filesystem::path path;
+    std::string message;
+};
+
 /// Foundry: manifest-driven extension lifecycle coordinator wrapping built-in
 /// IDE capabilities and user extensions (`extensions/*/manifest.json`).
 class ExtensionManager {
@@ -101,7 +108,11 @@ class ExtensionManager {
     const std::vector<ExtensionManifest>& manifests() const { return manifests_; }
     bool setEnabled(const std::string& id, bool enabled);
 
-    static bool parseManifestJson(const std::string& jsonText, ExtensionManifest& out);
+    const std::vector<ExtensionScanIssue>& lastScanIssues() const { return scanIssues_; }
+    void clearScanIssues() { scanIssues_.clear(); }
+
+    static bool parseManifestJson(const std::string& jsonText, ExtensionManifest& out,
+                                  std::string* errorOut = nullptr);
     std::string buildResolverRequestJson(const zd::toolchains::ToolchainInventory& inventory) const;
 
     /// Invokes `zd-resolve.exe` (petgraph + resolvo) if available; otherwise runs
@@ -111,6 +122,7 @@ class ExtensionManager {
 
   private:
     std::vector<ExtensionManifest> manifests_;
+    std::vector<ExtensionScanIssue> scanIssues_;
 };
 
 const char* extensionKindLabel(ExtensionKind kind);

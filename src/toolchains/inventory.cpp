@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <set>
 #include <sstream>
 
 namespace zd::toolchains {
@@ -50,17 +51,12 @@ std::string trim(std::string s) {
 }
 
 std::string captureFirstLine(const std::string& exe, const std::vector<std::string>& args) {
-#ifdef _WIN32
     const auto out = zd::util::runProcessCapture(exe, args, {}, 8000);
     if (!out.started) return {};
     std::string text = out.stdoutText.empty() ? out.stderrText : out.stdoutText;
     const std::size_t cut = text.find_first_of(std::string(1, static_cast<char>(13)) + static_cast<char>(10));
     if (cut != std::string::npos) text.resize(cut);
     return trim(text);
-#else
-    (void)exe; (void)args;
-    return {};
-#endif
 }
 
 std::string extractFirstSemver(const std::string& line) {
@@ -92,7 +88,12 @@ std::string detectNewestWindowsSdk() {
         if (name.rfind("10.0.", 0) == 0) vers.push_back(name);
     }
     if (vers.empty()) return {};
-    std::sort(vers.begin(), vers.end());
+    std::sort(vers.begin(), vers.end(), [](const std::string& a, const std::string& b) {
+        const auto ta = parseVersionTuple(a);
+        const auto tb = parseVersionTuple(b);
+        const int cmp = compareVersions(ta, tb);
+        return cmp != 0 ? cmp < 0 : a < b;
+    });
     return vers.back();
 #else
     return {};
@@ -114,6 +115,9 @@ bool ToolchainInventory::satisfiesVersionConstraint(const std::string& actualVer
     else if (c.rfind(">", 0) == 0) { op = ">"; target = trim(c.substr(1)); }
     else if (c.rfind("<", 0) == 0) { op = "<"; target = trim(c.substr(1)); }
     else if (c.rfind("=", 0) == 0) { op = "=="; target = trim(c.substr(1)); }
+    else if (c.rfind("!=", 0) == 0 || c.rfind("~", 0) == 0 || c.rfind("^", 0) == 0) {
+        return false; // unsupported constraint operator: fail closed
+    }
     else { op = ">="; }
 
     const auto a = parseVersionTuple(actualVersion);
@@ -137,6 +141,7 @@ void ToolchainInventory::scan() {
 
 #ifdef _WIN32
     // 1. Discover MSVC toolsets via Visual Studio standard roots
+    std::set<std::string> seenMsvcVersions;
     for (const char* edition : {"Enterprise", "Professional", "Community", "BuildTools"}) {
         for (const char* year : {"18", "2022"}) {
             const std::filesystem::path msvcRoot =
@@ -149,6 +154,7 @@ void ToolchainInventory::scan() {
                 const std::string ver = entry.path().filename().string();
                 const auto clExe = entry.path() / "bin" / "Hostx64" / "x64" / "cl.exe";
                 if (!std::filesystem::is_regular_file(clExe, ec)) continue;
+                if (!seenMsvcVersions.insert(ver).second) continue;
                 ToolchainRecord rec;
                 rec.id = "msvc-" + ver + "-x64";
                 rec.compilerFamily = "msvc";
@@ -209,6 +215,25 @@ void ToolchainInventory::scan() {
         rec.complete = !winSdk.empty();
         toolchains_.push_back(std::move(rec));
     }
+#else
+    if (auto clangxx = zd::lsp::findExecutable("clang++", {"/usr/bin", "/usr/local/bin"})) {
+        const std::string line = captureFirstLine(clangxx->string(), {"--version"});
+        const auto lld = zd::lsp::findExecutable("lld", {"/usr/bin", "/usr/local/bin"});
+        ToolchainRecord rec;
+        rec.version = extractFirstSemver(line);
+        rec.id = "clang-" + (rec.version.empty() ? "unknown" : rec.version) + "-host";
+        rec.compilerFamily = "clang";
+        rec.path = *clangxx;
+        rec.host = "x86_64-unknown-linux-gnu";
+        rec.target = "x86_64-unknown-linux-gnu";
+        rec.linker = lld.has_value() ? "lld" : "ld";
+        rec.runtime = "libstdc++";
+        rec.stdlib = "libstdc++";
+        rec.capabilities = {"c", "c++", "c++20", "dwarf", "sanitizers"};
+        rec.environment = "direct";
+        rec.complete = !rec.version.empty();
+        toolchains_.push_back(std::move(rec));
+    }
 #endif
 
     // 3. GCC / MinGW if installed
@@ -231,7 +256,11 @@ void ToolchainInventory::scan() {
     // 4. Package managers (vcpkg / conan)
     PackageManagerStatus vcpkg{"vcpkg", false, {}};
     if (const char* root = std::getenv("VCPKG_ROOT")) {
+#ifdef _WIN32
         const std::filesystem::path exe = std::filesystem::path(root) / "vcpkg.exe";
+#else
+        const std::filesystem::path exe = std::filesystem::path(root) / "vcpkg";
+#endif
         std::error_code ec;
         if (std::filesystem::is_regular_file(exe, ec)) {
             vcpkg.found = true;
@@ -302,6 +331,48 @@ const ExternalToolStatus* ToolchainInventory::findTool(const std::string& name) 
         if (t.name == name) return &t;
     }
     return nullptr;
+}
+
+std::vector<ToolchainDiagnostic> ToolchainInventory::diagnostics() const {
+    std::vector<ToolchainDiagnostic> out;
+    if (toolchains_.empty()) {
+        out.push_back({
+            "NO_COMPILER_DETECTED", "warning",
+            "No C/C++ compiler detected",
+            "No MSVC, Clang, or GCC toolchain was found. Install a compiler or add it to PATH so "
+            "Zero Deaths can build, lint, and debug C/C++ projects.",
+            {"inspect_toolchain", "open_settings"},
+        });
+        return out;
+    }
+    bool anyComplete = false;
+    for (const auto& t : toolchains_) {
+        if (t.complete) {
+            anyComplete = true;
+            continue;
+        }
+        std::string missing;
+        if (t.compilerFamily == "msvc" || t.compilerFamily == "clang" || t.compilerFamily == "clang-cl") {
+            if (t.sdkName.empty() || t.sdkVersion.empty()) missing = "Windows SDK headers/libraries";
+        }
+        if (missing.empty()) missing = "required SDK or linker components";
+        out.push_back({
+            "TOOLCHAIN_INCOMPLETE", "warning",
+            "Incomplete " + t.compilerFamily + " toolchain",
+            t.compilerFamily + " " + t.version + " at " + t.path.string() +
+                " is missing " + missing + ".",
+            {"inspect_toolchain", "open_settings"},
+        });
+    }
+    if (!anyComplete) {
+        out.push_back({
+            "NO_COMPILER_DETECTED", "warning",
+            "No usable C/C++ compiler detected",
+            "Compiler binaries were found, but none have a complete SDK/linker setup for building.",
+            {"inspect_toolchain", "open_settings"},
+        });
+    }
+    return out;
 }
 
 std::vector<std::string> ToolchainInventory::silentInstallArgs(const std::string& toolName,

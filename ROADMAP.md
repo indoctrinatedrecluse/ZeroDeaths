@@ -243,6 +243,8 @@ This file tracks milestone progress, pinned component versions, verification det
   - **`v0.4.0` Release Totals:** **55** registered extensions verified via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles) and **`28/28`** CTest suites passing.
 - **Hotfix `v0.4.1` (2026-12-27):**
   - Post-release audit hardening (workspace trust gating, safe process capture, updater/licensing validation, path containment, UI modal fixes), proprietary license unification, POSIX process/session backend with Ubuntu CI test fixes, struct layout offset fix, and release workflow publishing fix.
+- **Hotfix `v0.4.2` (2026-12-27):**
+  - Structured logging via **spdlog** (`1.17.0`) + **{fmt}** (`12.2.0`), per-session JSONL session log with bootstrap diagnostics, issue-only notification centre routing with click-to-redirect metadata, startup extension load summary, and diagnostics for extension/toolchain/Resolve/Lua/WASM failures; hardened extension manager, Resolve sidecar, lease coordinator, toolchain inventory, and Log Viewer.
 - Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
   - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and keep `linux-build-check` green on Ubuntu CI (POSIX process/session backend now implemented).

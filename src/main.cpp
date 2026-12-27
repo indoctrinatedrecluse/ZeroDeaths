@@ -11,6 +11,7 @@
 #include "ext/plugin_registry.hpp"
 #include "intel/ast_grep_client.hpp"
 #include "intel/scip_index.hpp"
+#include "logging/logger.hpp"
 #include "preservation/preservation_service.hpp"
 #include "process/session_manager.hpp"
 #include "ui/ide_shell.hpp"
@@ -131,13 +132,15 @@ bool zdConsumeSaveAllRequest() {
 }
 
 int main(int argc, char** argv) {
+    zd::logging::initBootstrapLogger("ZeroDeaths");
     zd::core::CrashReporter::install();
     const std::filesystem::path exeDir =
         (argc > 0 && argv[0]) ? std::filesystem::path(argv[0]).parent_path()
                               : std::filesystem::current_path();
 
     if (!glfwInit()) {
-        std::cerr << "Zero Deaths: failed to initialize GLFW\n";
+        zd::logging::logBootstrap(zd::logging::Level::Critical, "GLFW_INIT_FAILED",
+                                  "Failed to initialize GLFW");
         return 1;
     }
 
@@ -163,7 +166,8 @@ int main(int argc, char** argv) {
 
     GLFWwindow* window = glfwCreateWindow(1440, 900, "Zero Deaths", nullptr, nullptr);
     if (!window) {
-        std::cerr << "Zero Deaths: failed to create window\n";
+        zd::logging::logBootstrap(zd::logging::Level::Critical, "WINDOW_CREATE_FAILED",
+                                  "Failed to create application window");
         glfwTerminate();
         return 1;
     }
@@ -178,7 +182,8 @@ int main(int argc, char** argv) {
 
     glewExperimental = GL_TRUE;
     if (glewInit() != GLEW_OK) {
-        std::cerr << "Zero Deaths: failed to initialize GLEW\n";
+        zd::logging::logBootstrap(zd::logging::Level::Critical, "GLEW_INIT_FAILED",
+                                  "Failed to initialize GLEW");
         glfwDestroyWindow(window);
         glfwTerminate();
         return 1;
@@ -199,7 +204,8 @@ int main(int argc, char** argv) {
 
     Workbench workbench;
     if (!workbench.initialize(WorkbenchHostMode::Fullscreen)) {
-        std::cerr << "Zero Deaths: failed to initialize editor workbench\n";
+        zd::logging::logBootstrap(zd::logging::Level::Critical, "WORKBENCH_INIT_FAILED",
+                                  "Failed to initialize editor workbench");
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
@@ -305,6 +311,8 @@ int main(int argc, char** argv) {
     }
     shell.setWorkspaceRoot(activeRoot);
     std::cout << "[Zero Deaths] Ready (workspace: " << activeRoot << ")" << std::endl;
+    zd::logging::logBootstrap(zd::logging::Level::Info, "IDE_READY",
+                              "Ready (workspace: " + activeRoot + ")");
 
     glfwSetWindowCloseCallback(window, [](GLFWwindow* w) {
         if (gActiveShell && gActiveShell->requestExitWithSafetyPrompt()) {
@@ -374,5 +382,6 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
     glfwDestroyWindow(window);
     glfwTerminate();
+    zd::logging::shutdownBootstrapLogger();
     return 0;
 }

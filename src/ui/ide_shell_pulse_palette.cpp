@@ -41,12 +41,16 @@ void IdeShell::renderSidebarExtensions() {
     ImGui::SameLine();
     if (ImGui::Button("Rescan SDKs")) {
         toolchainInv_.scan();
+        publishToolchainDiagnostics();
         pushToast("Toolchain inventory updated", ToastKind::Info);
     }
 
     ImGui::TextColored(lastPlan_.valid ? ImVec4(0.37f, 0.85f, 0.51f, 1.0f)
                                        : ImVec4(0.95f, 0.32f, 0.35f, 1.0f),
                        "%s", lastPlan_.rawSummary.c_str());
+    for (const auto& issue : extManager_.lastScanIssues()) {
+        ImGui::TextColored(palette::goldVec(), "Extension issue: %s", issue.message.c_str());
+    }
 
     if (ImGui::CollapsingHeader("Extensions", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-1.0f);
@@ -277,19 +281,7 @@ void IdeShell::renderSidebarExtensions() {
         if (zd::ext::LuaPluginHost::isLuaEnabled()) {
             ImGui::SameLine();
             if (ImGui::SmallButton("Reload##lua_rel")) {
-                luaHost_.reset();
-                std::unordered_set<std::string> seen;
-                for (auto& lp : discoveredLuaPlugins_) {
-                    if (!seen.insert(lp.id).second) continue;
-                    if (!workspaceTrusted_ && !isExeProvidedScript(lp.path)) {
-                        lp.loaded = false;
-                        continue;
-                    }
-                    std::string err;
-                    lp.loaded = luaHost_.loadScript(lp.path, plugins_, &err);
-                    if (!lp.loaded && !err.empty()) pushToast("Lua error: " + err, ToastKind::Warning);
-                }
-                pushToast("Reloaded Lua plugins", ToastKind::Success);
+                reloadLuaPlugins(true);
             }
         }
         for (const auto& lp : discoveredLuaPlugins_) {
@@ -304,6 +296,9 @@ void IdeShell::renderSidebarExtensions() {
     }
 
     if (ImGui::CollapsingHeader("Toolchain Inventory", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const auto& diag : toolchainInv_.diagnostics()) {
+            ImGui::TextColored(palette::goldVec(), "! %s", diag.message.c_str());
+        }
         for (const auto& t : toolchainInv_.toolchains()) {
             ImGui::BulletText("%s %s (%s)", t.compilerFamily.c_str(), t.version.c_str(),
                               t.complete ? "ready" : "incomplete");
@@ -512,6 +507,7 @@ std::string IdeShell::pulseRedirectLabel(const zd::events::PulseEvent& ev) const
     if (src == "ext.git_heatmap") return "Open Git Churn Heatmap";
     if (src == "ext.dep_matrix") return "Open Dependency Matrix";
     if (src == "ext.log_viewer") return "Open Log Viewer";
+    if (src == "ide.logging" || src == "ide.session") return "Open Log Viewer";
     if (src == "ext.workspace_hud") return "Open Workspace HUD";
     if (src == "ext.docs_browser") return "Open Documentation Browser";
     if (src == "ext.snippets") return "Open Snippets Manager";
@@ -582,6 +578,7 @@ void IdeShell::redirectPulseEvent(const zd::events::PulseEvent& ev) {
     if (src == "ext.git_heatmap") { showGitHeatmapModal_ = true; return; }
     if (src == "ext.dep_matrix") { showDepMatrixModal_ = true; return; }
     if (src == "ext.log_viewer") { showLogViewerModal_ = true; return; }
+    if (src == "ide.logging" || src == "ide.session") { showLogViewerModal_ = true; return; }
     if (src == "ext.workspace_hud") { showWorkspaceHudModal_ = true; return; }
     if (src == "ext.docs_browser") { showDocsBrowserModal_ = true; return; }
     if (src == "ext.snippets") { showSnippetsModal_ = true; return; }
@@ -664,6 +661,21 @@ void IdeShell::renderBottomNotifications() {
     wrapBeforeButton("AI"); filterBtn("AI", static_cast<int>(zd::events::EventCategory::Ai));
     wrapBeforeButton("Jobs"); filterBtn("Jobs", static_cast<int>(zd::events::EventCategory::Job));
 
+    wrapBeforeButton("Session Log");
+    if (ImGui::SmallButton("Session Log##pulse_sl")) {
+        pulse_.flushSessionLog();
+        auto sp = pulse_.sessionLogPath();
+        if (sp.empty()) sp = zd::events::EventHub::defaultSessionLogPath();
+        std::snprintf(logPathBuf_, sizeof(logPathBuf_), "%s", sp.string().c_str());
+        logResult_ = logViewer_.loadFile(sp, opCoordinator_, &pulse_);
+        showLogViewerModal_ = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        const auto sp = pulse_.sessionLogPath().empty() ? zd::events::EventHub::defaultSessionLogPath()
+                                                        : pulse_.sessionLogPath();
+        ImGui::SetTooltip("Open this session's full log (info/success included)\n%s", sp.string().c_str());
+    }
+
     wrapBeforeButton("Resolved");
     ImGui::Checkbox("Resolved##pulse_sr", &pulseShowResolved_);
     wrapBeforeButton("Ack All");
@@ -701,7 +713,8 @@ void IdeShell::renderBottomNotifications() {
 
     if (beginHiddenScroll("##zd_pulse_list", ImVec2(0, 0), true)) {
         if (list.empty()) {
-            ImGui::TextDisabled("No notifications recorded.");
+            ImGui::TextDisabled("No issues or warnings recorded.");
+            ImGui::TextDisabled("Info/success logs are written to the per-session log (click Session Log above).");
         }
         ImDrawList* dl = ImGui::GetWindowDrawList();
         auto drawEventRow = [&](const zd::events::PulseEvent& ev, bool indented) {

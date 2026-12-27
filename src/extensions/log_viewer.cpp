@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 
 namespace zd::extensions {
@@ -26,6 +27,7 @@ LogLevel detectLevelText(const std::string& s) {
     if (low.find("fatal") != std::string::npos || low.find("critical") != std::string::npos) return LogLevel::Fatal;
     if (low.find("error") != std::string::npos || low.find("[err]") != std::string::npos) return LogLevel::Error;
     if (low.find("warn") != std::string::npos) return LogLevel::Warn;
+    if (low.find("success") != std::string::npos) return LogLevel::Info;
     if (low.find("info") != std::string::npos) return LogLevel::Info;
     if (low.find("debug") != std::string::npos) return LogLevel::Debug;
     if (low.find("trace") != std::string::npos) return LogLevel::Trace;
@@ -95,10 +97,17 @@ StructuredLogRow LogViewer::parseLine(const std::string& line, int lineNumber) {
                 else if (j.contains("occurredAt") && j["occurredAt"].is_string()) row.timestamp = j["occurredAt"].get<std::string>();
                 if (j.contains("source") && j["source"].is_string()) row.source = j["source"].get<std::string>();
                 else if (j.contains("logger") && j["logger"].is_string()) row.source = j["logger"].get<std::string>();
-                if (j.contains("message") && j["message"].is_string()) row.message = j["message"].get<std::string>();
-                else if (j.contains("title") && j["title"].is_string()) row.message = j["title"].get<std::string>();
-                else if (j.contains("msg") && j["msg"].is_string()) row.message = j["msg"].get<std::string>();
-                else row.message = line;
+                auto readStr = [&](std::initializer_list<const char*> keys) -> std::string {
+                    for (const char* key : keys) {
+                        if (j.contains(key) && j[key].is_string()) {
+                            const auto v = j[key].get<std::string>();
+                            if (!v.empty()) return v;
+                        }
+                    }
+                    return {};
+                };
+                row.message = readStr({"message", "title", "msg"});
+                if (row.message.empty()) row.message = line;
                 return row;
             }
         } catch (...) {
@@ -147,6 +156,15 @@ LogLoadResult LogViewer::loadFile(const std::filesystem::path& filePath,
         coordinator.release(lease);
         res.error = "Could not open log file: " + filePath.string();
         return res;
+    }
+    std::error_code sizeEc;
+    constexpr std::uintmax_t kMaxReadBytes = 16ull * 1024ull * 1024ull;
+    const auto fileSize = std::filesystem::file_size(filePath, sizeEc);
+    if (!sizeEc && fileSize > kMaxReadBytes) {
+        in.seekg(static_cast<std::streamoff>(fileSize - kMaxReadBytes), std::ios::beg);
+        in.clear();
+        std::string firstLine;
+        std::getline(in, firstLine); // discard potentially partial first line
     }
     std::ostringstream ss;
     ss << in.rdbuf();

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -78,37 +79,151 @@ std::string PulseEvent::toJson(const PulseEvent& ev) {
 
 bool PulseEvent::fromJson(const std::string& line, PulseEvent& out) {
     if (line.empty()) return false;
-    json doc = json::parse(line, nullptr, false);
-    if (doc.is_discarded() || !doc.is_object()) return false;
+    try {
+        json doc = json::parse(line, nullptr, false);
+        if (doc.is_discarded() || !doc.is_object()) return false;
 
-    out.id = doc.value("id", std::string{});
-    out.source = doc.value("source", std::string{});
-    out.category = static_cast<EventCategory>(doc.value("category", 0));
-    out.severity = static_cast<EventSeverity>(doc.value("severity", 0));
-    out.code = doc.value("code", std::string{});
-    out.title = doc.value("title", std::string{});
-    out.message = doc.value("message", std::string{});
-    out.workspace = doc.value("workspace", std::string{});
-    out.correlationId = doc.value("correlationId", std::string{});
-    out.parentEventId = doc.value("parentEventId", std::string{});
-    out.resourceFile = doc.value("resourceFile", std::string{});
-    out.resourceLine = doc.value("resourceLine", 0);
-    out.actions.clear();
-    if (doc.contains("actions") && doc["actions"].is_array()) {
-        for (const auto& a : doc["actions"]) {
-            if (a.is_string()) out.actions.push_back(a.get<std::string>());
+        auto getStr = [&](const char* key) -> std::string {
+            const auto it = doc.find(key);
+            return it != doc.end() && it->is_string() ? it->get<std::string>() : std::string{};
+        };
+        auto getBool = [&](const char* key, bool fallback) -> bool {
+            const auto it = doc.find(key);
+            return it != doc.end() && it->is_boolean() ? it->get<bool>() : fallback;
+        };
+        auto getInt = [&](const char* key, int fallback) -> int {
+            const auto it = doc.find(key);
+            return it != doc.end() && it->is_number_integer() ? it->get<int>() : fallback;
+        };
+        auto getU64 = [&](const char* key, std::uint64_t fallback) -> std::uint64_t {
+            const auto it = doc.find(key);
+            if (it == doc.end()) return fallback;
+            if (it->is_number_unsigned()) return it->get<std::uint64_t>();
+            if (it->is_number_integer()) {
+                const auto v = it->get<long long>();
+                return v < 0 ? fallback : static_cast<std::uint64_t>(v);
+            }
+            return fallback;
+        };
+
+        PulseEvent parsed;
+        parsed.id = getStr("id");
+        if (parsed.id.empty()) return false;
+        parsed.source = getStr("source");
+        const int cat = getInt("category", 0);
+        const int sev = getInt("severity", 0);
+        if (cat < static_cast<int>(EventCategory::Activity) || cat > static_cast<int>(EventCategory::System)) return false;
+        if (sev < static_cast<int>(EventSeverity::Info) || sev > static_cast<int>(EventSeverity::Critical)) return false;
+        parsed.category = static_cast<EventCategory>(cat);
+        parsed.severity = static_cast<EventSeverity>(sev);
+        parsed.code = getStr("code");
+        parsed.title = getStr("title");
+        parsed.message = getStr("message");
+        parsed.workspace = getStr("workspace");
+        parsed.correlationId = getStr("correlationId");
+        parsed.parentEventId = getStr("parentEventId");
+        parsed.resourceFile = getStr("resourceFile");
+        parsed.resourceLine = getInt("resourceLine", 0);
+        if (doc.contains("actions") && doc["actions"].is_array()) {
+            for (const auto& a : doc["actions"]) {
+                if (a.is_string()) parsed.actions.push_back(a.get<std::string>());
+            }
         }
+        parsed.dedupKey = getStr("dedupKey");
+        parsed.occurrenceCount = getU64("occurrenceCount", 1);
+        if (parsed.occurrenceCount == 0) parsed.occurrenceCount = 1;
+        parsed.firstSeen = getStr("firstSeen");
+        parsed.lastSeen = getStr("lastSeen");
+        parsed.acknowledged = getBool("acknowledged", false);
+        parsed.resolved = getBool("resolved", false);
+        parsed.forceNotify = false;
+        out = std::move(parsed);
+        return true;
+    } catch (...) {
+        return false;
     }
-    out.dedupKey = doc.value("dedupKey", std::string{});
-    out.occurrenceCount = doc.value("occurrenceCount", static_cast<std::uint64_t>(1));
-    out.firstSeen = doc.value("firstSeen", std::string{});
-    out.lastSeen = doc.value("lastSeen", std::string{});
-    out.acknowledged = doc.value("acknowledged", false);
-    out.resolved = doc.value("resolved", false);
-    return !out.id.empty();
 }
 
 EventHub::EventHub(std::size_t maxEvents) : maxEvents_(std::max<std::size_t>(10, maxEvents)) {}
+
+EventHub::~EventHub() {
+    closeSessionLog();
+}
+
+std::filesystem::path EventHub::defaultSessionLogPath() {
+    return zd::logging::SessionLog::defaultPath();
+}
+
+bool EventHub::openSessionLog(const std::filesystem::path& filePath) {
+    const auto resolved = filePath.empty() ? defaultSessionLogPath() : filePath;
+    const bool ok = sessionLog_.open(resolved);
+    if (!ok) {
+        PulseEvent ev;
+        ev.source = "ide.logging";
+        ev.category = EventCategory::System;
+        ev.severity = EventSeverity::Warning;
+        ev.code = "SESSION_LOG_OPEN_FAILED";
+        ev.title = "Session log could not be opened";
+        ev.message = "Failed to open per-session log at " + resolved.string() +
+                     "; check directory permissions or disk space.";
+        ev.actions = {"open_log"};
+        ev.dedupKey = "ide.session.log.open.failed";
+        publish(std::move(ev));
+    } else {
+        resolveByCodePrefix("SESSION_LOG_OPEN_FAILED");
+    }
+    return ok;
+}
+
+void EventHub::closeSessionLog() {
+    sessionLog_.close();
+}
+
+bool EventHub::sessionLogOpen() const {
+    return sessionLog_.isOpen();
+}
+
+void EventHub::flushSessionLog() {
+    sessionLog_.flush();
+}
+
+std::filesystem::path EventHub::sessionLogPath() const {
+    return sessionLog_.filePath();
+}
+
+std::uint64_t EventHub::sessionLogEntryCount() const {
+    return sessionLog_.entryCount();
+}
+
+void EventHub::writeSessionLogLineLocked(const PulseEvent& ev, const std::string& timestamp) {
+    zd::logging::Record record;
+    record.timestamp = timestamp;
+    switch (ev.severity) {
+    case EventSeverity::Info: record.level = zd::logging::Level::Info; break;
+    case EventSeverity::Success: record.level = zd::logging::Level::Success; break;
+    case EventSeverity::Warning: record.level = zd::logging::Level::Warning; break;
+    case EventSeverity::Error: record.level = zd::logging::Level::Error; break;
+    case EventSeverity::Critical: record.level = zd::logging::Level::Critical; break;
+    }
+    record.severity = severityLabel(ev.severity);
+    record.category = categoryLabel(ev.category);
+    record.source = ev.source;
+    record.code = ev.code;
+    record.title = ev.title;
+    record.message = ev.message;
+    record.eventId = ev.id;
+    record.workspace = ev.workspace;
+    record.correlationId = ev.correlationId;
+    record.parentEventId = ev.parentEventId;
+    record.dedupKey = ev.dedupKey;
+    record.occurrenceCount = ev.occurrenceCount;
+    record.resourceFile = ev.resourceFile;
+    record.resourceLine = ev.resourceLine;
+    record.actions = ev.actions;
+    record.acknowledged = ev.acknowledged;
+    record.resolved = ev.resolved;
+    sessionLog_.write(record);
+}
 
 std::string EventHub::isoTimestampNow() {
     const auto now = std::chrono::system_clock::now();
@@ -128,6 +243,18 @@ std::string EventHub::publish(PulseEvent ev) {
     const std::string now = isoTimestampNow();
     std::lock_guard<std::mutex> lock(mutex_);
 
+    const bool isIssue = static_cast<int>(ev.severity) >= static_cast<int>(EventSeverity::Warning);
+    const bool storeInCenter = isIssue || ev.forceNotify;
+
+    if (!storeInCenter) {
+        if (ev.id.empty()) ev.id = "ev-" + std::to_string(nextSeq_++);
+        if (ev.firstSeen.empty()) ev.firstSeen = now;
+        ev.lastSeen = now;
+        if (ev.occurrenceCount == 0) ev.occurrenceCount = 1;
+        writeSessionLogLineLocked(ev, now);
+        return ev.id;
+    }
+
     if (!ev.dedupKey.empty()) {
         for (auto& existing : events_) {
             if (existing.dedupKey == ev.dedupKey && !existing.resolved) {
@@ -143,6 +270,11 @@ std::string EventHub::publish(PulseEvent ev) {
                     existing.severity = ev.severity;
                     existing.acknowledged = false;
                 }
+                ev.id = existing.id;
+                ev.lastSeen = now;
+                ev.occurrenceCount = existing.occurrenceCount;
+                ev.acknowledged = existing.acknowledged;
+                writeSessionLogLineLocked(ev, now);
                 return existing.id;
             }
         }
@@ -156,10 +288,11 @@ std::string EventHub::publish(PulseEvent ev) {
     if (ev.occurrenceCount == 0) ev.occurrenceCount = 1;
 
     const std::string assigned = ev.id;
-    events_.push_back(std::move(ev));
+    events_.push_back(ev);
     if (events_.size() > maxEvents_) {
         events_.erase(events_.begin(), events_.begin() + static_cast<std::ptrdiff_t>(events_.size() - maxEvents_));
     }
+    writeSessionLogLineLocked(ev, now);
     return assigned;
 }
 
@@ -307,7 +440,11 @@ bool EventHub::saveJournal(const std::filesystem::path& filePath) const {
     std::vector<PulseEvent> snap;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        snap = events_;
+        for (const auto& e : events_) {
+            if (static_cast<int>(e.severity) >= static_cast<int>(EventSeverity::Warning)) {
+                snap.push_back(e);
+            }
+        }
     }
     const auto tmp = filePath.string() + ".zd-tmp";
     {
@@ -332,20 +469,37 @@ bool EventHub::saveJournal(const std::filesystem::path& filePath) const {
 bool EventHub::loadJournal(const std::filesystem::path& filePath) {
     std::ifstream in(filePath, std::ios::binary);
     if (!in) return false;
-    std::lock_guard<std::mutex> lock(mutex_);
-    events_.clear();
+    std::vector<PulseEvent> loaded;
     std::string line;
+    std::uint64_t maxSeq = 0;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
         PulseEvent ev;
-        if (PulseEvent::fromJson(line, ev)) {
-            if (ev.id.rfind("ev-", 0) == 0) {
-                const std::uint64_t n = std::strtoull(ev.id.c_str() + 3, nullptr, 10);
-                if (n >= nextSeq_) nextSeq_ = n + 1;
-            }
-            events_.push_back(std::move(ev));
+        if (!PulseEvent::fromJson(line, ev)) continue;
+        // Only issues belong in the notification centre; legacy journals may
+        // still contain Info/Success chatter that now lives in the session log.
+        if (static_cast<int>(ev.severity) < static_cast<int>(EventSeverity::Warning)) continue;
+        if (ev.id.rfind("ev-", 0) == 0) {
+            const std::uint64_t n = std::strtoull(ev.id.c_str() + 3, nullptr, 10);
+            if (n > maxSeq) maxSeq = n;
         }
+        loaded.push_back(std::move(ev));
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<PulseEvent> sessionLocal;
+    for (const auto& e : events_) {
+        if (e.forceNotify) sessionLocal.push_back(e);
+    }
+    events_ = std::move(loaded);
+    // Restore session-only forced summaries (e.g. "N extensions loaded") that
+    // were emitted this run and are not persisted to the workspace journal.
+    for (const auto& e : sessionLocal) {
+        const bool dup = std::any_of(events_.begin(), events_.end(),
+                                     [&](const PulseEvent& x) { return x.id == e.id || (!e.dedupKey.empty() && x.dedupKey == e.dedupKey && !x.resolved); });
+        if (!dup) events_.push_back(e);
+    }
+    if (maxSeq + 1 > nextSeq_) nextSeq_ = maxSeq + 1;
     if (events_.size() > maxEvents_) {
         events_.erase(events_.begin(), events_.begin() + static_cast<std::ptrdiff_t>(events_.size() - maxEvents_));
     }

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(ZeroDeaths
-  VERSION 0.4.1
+  VERSION 0.4.2
   DESCRIPTION "ZeroDeaths C/C++ IDE built on Ned, Tree-sitter, clangd, lldb-dap, CMake + Ninja, and colocated jj + Git"
   LANGUAGES C CXX
 )
@@ -216,6 +216,7 @@ add_library(zerodeaths_core STATIC
   src/intel/ast_grep_client.cpp
   src/intel/scip_index.cpp
   src/licensing/license_manager.cpp
+  src/logging/logger.cpp
   src/lsp/clangd_bridge.cpp
   src/preservation/preservation_service.cpp
   src/process/ansi_parser.cpp
@@ -237,8 +238,10 @@ target_compile_definitions(zerodeaths_core PUBLIC
   ZD_APP_VERSION_SHORT="v${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"
 )
 find_package(CURL REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 target_link_libraries(zerodeaths_core PUBLIC
   CURL::libcurl
+  spdlog::spdlog
 )
 if(WIN32 AND VCPKG_TARGET_TRIPLET MATCHES "static")
   target_compile_definitions(zerodeaths_core PUBLIC CURL_STATICLIB)

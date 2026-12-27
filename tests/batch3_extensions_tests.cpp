@@ -130,7 +130,7 @@ int main() {
     // Full Resolve graph check
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid, "Resolve produces conflict-free plan with all Batch 3 extensions");
-    check(pulse.totalCount() >= 8, "Pulse received events from Batch 3 extensions");
+    check(pulse.sessionLogEntryCount() >= 8, "Pulse session log received events from Batch 3 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "[batch3_extensions_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";

@@ -3,6 +3,24 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.2] - 2026-12-27
+
+### Added
+- Added **spdlog** (`1.17.0`, MIT via vcpkg) and **{fmt}** (`12.2.0`, MIT via vcpkg) as the structured logging backend, with full attributions in `THIRD_PARTY_NOTICES.md`, `THIRD_PARTY_LICENSES.md`, and `README.md`.
+- Added `zd::logging::SessionLog` and process bootstrap logging (`src/logging/logger.{hpp,cpp}`), backed by spdlog file sinks and JSONL formatting, wired into `zd::events::EventHub` and startup diagnostics.
+- Added startup diagnostics publishing for extension load issues, toolchain/compiler detection gaps, Resolve plan conflicts, and Lua/WASM plugin load failures into the notification centre with click-to-redirect actions.
+- Added the one-time extension load summary notification (`"N extensions loaded"` with disabled/blocked counts) on IDE startup.
+
+### Changed
+- Reworked Pulse session logging to flow through spdlog with flush-on-write, resilient error handling, and full redirect metadata (`resourceFile`, `resourceLine`, `actions`, `acknowledged`, `resolved`) per record; session log failures raise a clickable `SESSION_LOG_OPEN_FAILED` warning instead of failing silently.
+- Notification centre now keeps only Warning/Error/Critical issues and forced summaries; Info/Success notes are written only to the per-session log, while issue notifications remain click-to-redirect into the affected editor line, file, or tool panel (including logging diagnostics to the Log Viewer).
+- Hardened extension management, sidecar conflict analysis (`sidecar/zd-resolve`), resolver lease coordination, toolchain inventory parsing, Lua/WASM plugin hosting, and the Log Viewer for malformed manifests, invalid JSON, bounded numeric parsing, and safe resource ownership.
+- Bumped all version strings cleanly to **`0.4.2`** (`CMakeLists.txt`, `src/core/version.hpp`, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
+
+### Fixed
+- Fixed logging and notification routing gaps so warnings, errors, missing compilers/toolchains, extension failures, and Resolve conflicts are surfaced immediately while routine notes stay in the per-session log.
+- Fixed extension manager diagnostics and conflict reporting edge cases, and added regression coverage across `pulse_foundry_tests`, `plugin_host_tests`, extension suites, and related tests.
+
 ## [0.4.1] - 2026-12-27
 
 ### Added

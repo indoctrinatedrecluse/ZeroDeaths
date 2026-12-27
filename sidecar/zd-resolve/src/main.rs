@@ -506,7 +506,8 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
         for s_req in &e.requires_sdks {
             let want = s_req.id.to_lowercase();
             let ok = req.toolchains.iter().any(|t| {
-                !t.sdk_name.is_empty()
+                t.complete
+                    && !t.sdk_name.is_empty()
                     && t.sdk_name.to_lowercase().contains(&want)
                     && satisfies_constraint(&t.sdk_version, &s_req.constraint)
             });
@@ -601,15 +602,25 @@ fn solve(req: &ResolverRequest) -> ResolutionPlan {
     nodes.sort_by(|a, b| a.id.cmp(&b.id));
 
     let valid = conflicts.iter().all(|c| c.severity != "error");
+    let errors = conflicts.iter().filter(|c| c.severity == "error").count();
+    let warnings = conflicts.len().saturating_sub(errors);
     let summary = if conflicts.is_empty() {
         format!(
-            "Resolved {} extension(s) cleanly (0 conflicts, 0 cycles).",
+            "Resolved {} extension(s) cleanly (0 conflicts, {} cycle(s)).",
+            req.extensions.len(),
+            cycles.len()
+        )
+    } else if valid {
+        format!(
+            "{} warning(s), {} cycle(s) across {} extension(s).",
+            warnings,
+            cycles.len(),
             req.extensions.len()
         )
     } else {
         format!(
             "{} conflict(s), {} cycle(s) across {} extension(s).",
-            conflicts.len(),
+            errors,
             cycles.len(),
             req.extensions.len()
         )
@@ -748,6 +759,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_compiler_reports_warning_without_sat_error() {
+        let req = ResolverRequest {
+            extensions: vec![ExtInput {
+                id: "ext.clang".into(),
+                requires_compilers: vec![ReqItem {
+                    id: "clang".into(),
+                    constraint: ">= 18".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            toolchains: vec![],
+        };
+        let plan = solve(&req);
+        assert!(plan.valid, "missing compiler must not fail the resolution plan");
+        assert!(
+            !plan.conflicts.iter().any(|c| c.kind == "sat_conflict"),
+            "missing compiler must not produce a sat_conflict error"
+        );
+        assert!(plan
+            .conflicts
+            .iter()
+            .any(|c| c.kind == "version_mismatch" && c.severity == "warning"));
+    }
+
+    #[test]
     fn checks_compiler_and_sdk_version_constraints() {
         let req = ResolverRequest {
             extensions: vec![ExtInput {
@@ -776,6 +813,35 @@ mod tests {
         let plan = solve(&req);
         assert!(plan.valid);
         assert!(plan.conflicts.is_empty());
+    }
+
+    #[test]
+    fn incomplete_toolchain_does_not_satisfy_sdk_requirement() {
+        let req = ResolverRequest {
+            extensions: vec![ExtInput {
+                id: "ext.sdkuser".into(),
+                requires_sdks: vec![ReqItem {
+                    id: "Windows SDK".into(),
+                    constraint: ">= 10.0.26100".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            toolchains: vec![ToolchainInput {
+                id: "msvc-incomplete".into(),
+                family: "msvc".into(),
+                version: "19.52.37025".into(),
+                sdk_name: "Windows SDK".into(),
+                sdk_version: "10.0.26100.0".into(),
+                complete: false,
+            }],
+        };
+        let plan = solve(&req);
+        assert!(plan.valid, "missing SDK capability must remain a warning");
+        assert!(plan
+            .conflicts
+            .iter()
+            .any(|c| c.kind == "sdk_mismatch" && c.severity == "warning"));
     }
 
     #[test]

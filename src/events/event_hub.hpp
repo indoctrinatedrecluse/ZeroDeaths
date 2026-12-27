@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "logging/logger.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -49,6 +51,9 @@ struct PulseEvent {
     std::string lastSeen;
     bool acknowledged = false;
     bool resolved = false;
+    /// Transient issue that must still appear in the notification centre even at
+    /// Info/Success severity (e.g. the startup "N extensions loaded" summary).
+    bool forceNotify = false;
 
     static std::string toJson(const PulseEvent& ev);
     static bool fromJson(const std::string& line, PulseEvent& out);
@@ -59,10 +64,26 @@ struct PulseEvent {
 class EventHub {
   public:
     explicit EventHub(std::size_t maxEvents = 500);
+    ~EventHub();
 
-    /// Publishes an event (deduplicating by `dedupKey` when non-empty).
+    EventHub(const EventHub&) = delete;
+    EventHub& operator=(const EventHub&) = delete;
+
+    /// Publishes an event. Issues (Warning/Error/Critical) and forced events
+    /// enter the notification centre and workspace journal; Info/Success entries
+    /// are written only to the per-session log and never stored as notifications.
     /// Returns the assigned or updated event ID.
     std::string publish(PulseEvent ev);
+
+    /// Opens (and truncates) the per-session log file for this IDE run.
+    bool openSessionLog(const std::filesystem::path& filePath);
+    void closeSessionLog();
+    bool sessionLogOpen() const;
+    void flushSessionLog();
+    std::filesystem::path sessionLogPath() const;
+    /// Total events routed to the session log since this hub was created.
+    std::uint64_t sessionLogEntryCount() const;
+    static std::filesystem::path defaultSessionLogPath();
 
     std::vector<PulseEvent> events(bool includeResolved = true) const;
     std::vector<PulseEvent> byCategory(EventCategory cat) const;
@@ -86,11 +107,13 @@ class EventHub {
 
   private:
     static std::string isoTimestampNow();
+    void writeSessionLogLineLocked(const PulseEvent& ev, const std::string& timestamp);
 
     std::size_t maxEvents_;
     mutable std::mutex mutex_;
     std::uint64_t nextSeq_ = 1;
     std::vector<PulseEvent> events_;
+    zd::logging::SessionLog sessionLog_;
 };
 
 const char* severityLabel(EventSeverity s);

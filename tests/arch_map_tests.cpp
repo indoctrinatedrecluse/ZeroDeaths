@@ -33,7 +33,7 @@ int main() {
     archMap.registerWithIde(extMgr, &pulse);
     const auto plan = extMgr.analyzeConflicts(zd::toolchains::ToolchainInventory{}, {});
     check(plan.valid, "Resolve plan stays valid with zd.ui.arch_map registered");
-    check(pulse.totalCount() >= 1, "Pulse records arch_map registration event");
+    check(pulse.sessionLogEntryCount() >= 1, "Pulse session log records arch_map registration event");
 
     // 2. Build Architecture graph with cyclic local #includes
     const auto tmpDir = std::filesystem::temp_directory_path() / "zd_arch_map_test";

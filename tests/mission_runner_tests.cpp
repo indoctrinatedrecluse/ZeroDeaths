@@ -32,7 +32,7 @@ int main() {
     runner.registerWithIde(extMgr, &pulse);
     const auto plan = extMgr.analyzeConflicts(zd::toolchains::ToolchainInventory{}, {});
     check(plan.valid, "Resolve plan stays valid with zd.ai.missions registered");
-    check(pulse.totalCount() >= 1, "Pulse records mission runner registration event");
+    check(pulse.sessionLogEntryCount() >= 1, "Pulse session log records mission runner registration event");
 
     // 2. Safe worktree path enforcement
     const std::filesystem::path wt = std::filesystem::temp_directory_path() / "zd_wt_test";

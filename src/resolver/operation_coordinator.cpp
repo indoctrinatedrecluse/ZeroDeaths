@@ -7,7 +7,7 @@
 
 namespace zd::resolver {
 
-void OperationCoordinator::pruneExpiredLocked(std::chrono::steady_clock::time_point now) {
+void OperationCoordinator::pruneExpiredLocked(std::chrono::steady_clock::time_point now) const {
     for (auto it = leases_.begin(); it != leases_.end();) {
         auto& list = it->second;
         list.erase(std::remove_if(list.begin(), list.end(),
@@ -25,6 +25,9 @@ LeaseToken OperationCoordinator::tryAcquire(const std::string& resource,
                                             const std::string& owner,
                                             LeaseMode mode,
                                             std::chrono::milliseconds ttl) {
+    if (resource.empty() || owner.empty() || ttl.count() <= 0) {
+        return {};
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     const auto now = std::chrono::steady_clock::now();
     pruneExpiredLocked(now);
@@ -69,6 +72,7 @@ bool OperationCoordinator::release(const LeaseToken& token) {
 }
 
 bool OperationCoordinator::cancelOwner(const std::string& owner) {
+    if (owner.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     bool any = false;
     for (auto& [res, list] : leases_) {
@@ -85,27 +89,25 @@ bool OperationCoordinator::cancelOwner(const std::string& owner) {
 
 std::size_t OperationCoordinator::activeLeaseCount() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::size_t count = 0;
     const auto now = std::chrono::steady_clock::now();
+    pruneExpiredLocked(now);
+    std::size_t count = 0;
     for (const auto& [res, list] : leases_) {
-        for (const auto& e : list) {
-            if (now < e.expiresAt && !(e.token.cancelled && e.token.cancelled->load())) {
-                ++count;
-            }
-        }
+        (void)res;
+        count += list.size();
     }
     return count;
 }
 
 std::vector<LeaseToken> OperationCoordinator::activeLeases() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<LeaseToken> out;
     const auto now = std::chrono::steady_clock::now();
+    pruneExpiredLocked(now);
+    std::vector<LeaseToken> out;
     for (const auto& [res, list] : leases_) {
+        (void)res;
         for (const auto& e : list) {
-            if (now < e.expiresAt && !(e.token.cancelled && e.token.cancelled->load())) {
-                out.push_back(e.token);
-            }
+            out.push_back(e.token);
         }
     }
     return out;

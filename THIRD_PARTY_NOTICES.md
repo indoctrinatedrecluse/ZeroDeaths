@@ -19,8 +19,10 @@ This file tracks upstream repositories embedded, linked, invoked as external too
 | **Tree-sitter** | <https://github.com/tree-sitter/tree-sitter> | `c085a772` | MIT | Incremental parser + 18 language grammars integrated via Ned (`third_party/ned/lib/treesitter/`). |
 | **libgit2** | <https://github.com/libgit2/libgit2> | `9d5f1bac` | GPL-2.0 with Linking Exception | Safe to link unmodified. Any modifications made to `libgit2` itself must remain under GPL-2.0. |
 | **Lua** | <https://www.lua.org> | `5.5.0` (vcpkg) / `5.4.x` (POSIX) | MIT | Embedded plugin scripting runtime enabled via `ZD_ENABLE_LUA=ON` (`src/ext/lua_plugin_host.{hpp,cpp}`). |
+| **spdlog** | <https://github.com/gabime/spdlog> | `1.17.0` (vcpkg) | MIT | Resilient per-session JSONL logging backend (`src/logging/logger.{hpp,cpp}`), wrapped by `zd::events::EventHub`. |
+| **{fmt}** | <https://github.com/fmtlib/fmt> | `12.2.0` (vcpkg) | MIT | Formatting dependency of spdlog (`spdlog[fmt]`). |
 
-> Transitive `vcpkg` manifest dependencies installed in Phase 0 (`glfw3`, `glew`, `curl`, `freetype`, `fontconfig`, `opengl`, plus `zlib`, `libpng`, `bzip2`, `brotli`, `expat`, `dirent`) carry their own licenses under `build/<preset>/vcpkg_installed/<triplet>/share/*/copyright`.
+> Transitive `vcpkg` manifest dependencies (`glfw3`, `glew`, `curl`, `freetype`, `fontconfig`, `opengl`, `lua`, `spdlog`, `fmt`, plus `zlib`, `libpng`, `bzip2`, `brotli`, `expat`, `dirent`) carry their own licenses under `build/<preset>/vcpkg_installed/<triplet>/share/*/copyright`.
 
 ---
 

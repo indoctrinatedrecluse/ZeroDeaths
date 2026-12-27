@@ -156,6 +156,17 @@ IdeShell::IdeShell(Workbench& workbench,
       mcp_(mcp),
       acp_(acp),
       plugins_(plugins) {
+    pulse_.openSessionLog(zd::events::EventHub::defaultSessionLogPath());
+    {
+        zd::events::PulseEvent ev;
+        ev.source = "ide.session";
+        ev.category = zd::events::EventCategory::System;
+        ev.severity = zd::events::EventSeverity::Info;
+        ev.code = "SESSION_START";
+        ev.title = "Zero Deaths " + std::string(ZD_APP_VERSION) + " session started";
+        ev.message = pulse_.sessionLogPath().string();
+        pulse_.publish(std::move(ev));
+    }
     refreshToolchain();
     extManager_.registerBuiltinManifests();
     snippetManager_.registerWithIde(extManager_, &pulse_);
@@ -414,6 +425,211 @@ IdeShell::IdeShell(Workbench& workbench,
     });
 }
 
+IdeShell::~IdeShell() {
+    zd::events::PulseEvent ev;
+    ev.source = "ide.session";
+    ev.category = zd::events::EventCategory::System;
+    ev.severity = zd::events::EventSeverity::Info;
+    ev.code = "SESSION_END";
+    ev.title = "IDE session ended";
+    ev.workspace = workspaceRoot_.filename().string();
+    pulse_.publish(std::move(ev));
+    pulse_.flushSessionLog();
+    pulse_.closeSessionLog();
+}
+
+void IdeShell::publishExtensionSummary() {
+    std::size_t loaded = 0;
+    std::size_t disabled = 0;
+    std::size_t blocked = 0;
+    for (const auto& m : extManager_.manifests()) {
+        if (m.state == zd::extensions::LifecycleState::Disabled) ++disabled;
+        else if (m.state == zd::extensions::LifecycleState::BlockedByConflict ||
+                 m.state == zd::extensions::LifecycleState::Failed) ++blocked;
+        else ++loaded;
+    }
+    zd::events::PulseEvent ev;
+    ev.source = "ext.foundry";
+    ev.category = zd::events::EventCategory::Extension;
+    ev.severity = zd::events::EventSeverity::Info;
+    ev.code = "EXTENSIONS_LOADED";
+    ev.title = std::to_string(loaded) + " extensions loaded";
+    ev.message = std::to_string(loaded) + " loaded";
+    if (disabled > 0) ev.message += ", " + std::to_string(disabled) + " disabled";
+    if (blocked > 0) ev.message += ", " + std::to_string(blocked) + " blocked/failed";
+    ev.workspace = workspaceRoot_.filename().string();
+    ev.actions = {"inspect_extensions"};
+    ev.dedupKey = "extensions.loaded.session";
+    ev.forceNotify = true;
+    pulse_.publish(std::move(ev));
+}
+
+void IdeShell::publishExtensionScanDiagnostics() {
+    const auto& issues = extManager_.lastScanIssues();
+    std::unordered_set<std::string> activeCodes;
+    for (const auto& issue : issues) {
+        activeCodes.insert(issue.code);
+        std::string title = "Extension load issue";
+        if (issue.code == "EXTENSION_DIR_UNREADABLE") title = "Extension directory unreadable";
+        else if (issue.code == "EXTENSION_MANIFEST_MISSING") title = "Extension manifest missing";
+        else if (issue.code == "EXTENSION_MANIFEST_UNREADABLE") title = "Extension manifest unreadable";
+        else if (issue.code == "EXTENSION_MANIFEST_TOO_LARGE") title = "Extension manifest too large";
+        else if (issue.code == "EXTENSION_MANIFEST_INVALID") title = "Extension manifest invalid";
+        else if (issue.code == "EXTENSION_DUPLICATE_ID") title = "Duplicate extension id";
+        if (!issue.path.empty()) {
+            title += ": " + issue.path.filename().string();
+        }
+        zd::events::PulseEvent ev;
+        ev.source = "ext.foundry";
+        ev.category = zd::events::EventCategory::Extension;
+        ev.severity = (issue.severity == "error") ? zd::events::EventSeverity::Error
+                                                  : zd::events::EventSeverity::Warning;
+        ev.code = issue.code;
+        ev.title = title;
+        ev.message = issue.message;
+        ev.workspace = workspaceRoot_.filename().string();
+        ev.resourceFile = issue.path.generic_string();
+        ev.actions = {"inspect_extensions"};
+        ev.dedupKey = "ext.scan." + issue.code + "." + issue.path.generic_string();
+        pulse_.publish(std::move(ev));
+    }
+    for (const char* code : {"EXTENSION_DIR_UNREADABLE", "EXTENSION_MANIFEST_MISSING",
+                             "EXTENSION_MANIFEST_UNREADABLE", "EXTENSION_MANIFEST_TOO_LARGE",
+                             "EXTENSION_MANIFEST_INVALID", "EXTENSION_DUPLICATE_ID"}) {
+        if (activeCodes.find(code) == activeCodes.end()) pulse_.resolveByCodePrefix(code);
+    }
+}
+
+void IdeShell::publishToolchainDiagnostics() {
+    const auto diags = toolchainInv_.diagnostics();
+    std::unordered_set<std::string> activeCodes;
+    for (const auto& d : diags) {
+        activeCodes.insert(d.code);
+        zd::events::PulseEvent ev;
+        ev.source = "toolchain.inventory";
+        ev.category = zd::events::EventCategory::Toolchain;
+        ev.severity = (d.severity == "error") ? zd::events::EventSeverity::Error
+                                              : zd::events::EventSeverity::Warning;
+        ev.code = d.code;
+        ev.title = d.title;
+        ev.message = d.message;
+        ev.workspace = workspaceRoot_.filename().string();
+        ev.actions = d.actions;
+        ev.dedupKey = "toolchain." + d.code + "." + d.title;
+        pulse_.publish(std::move(ev));
+    }
+    for (const char* code : {"NO_COMPILER_DETECTED", "TOOLCHAIN_INCOMPLETE"}) {
+        if (activeCodes.find(code) == activeCodes.end()) pulse_.resolveByCodePrefix(code);
+    }
+}
+
+void IdeShell::publishResolveDiagnostics() {
+    pulse_.resolveByCodePrefix("RESOLVE_CONFLICT");
+    pulse_.resolveByCodePrefix("RESOLVE_WARNING");
+    const bool hasErrors = !lastPlan_.valid;
+    const bool hasWarnings = !lastPlan_.conflicts.empty();
+    zd::events::PulseEvent ev;
+    ev.source = "resolve";
+    ev.category = zd::events::EventCategory::Extension;
+    ev.severity = hasErrors ? zd::events::EventSeverity::Error
+                            : (hasWarnings ? zd::events::EventSeverity::Warning
+                                           : zd::events::EventSeverity::Success);
+    ev.code = hasErrors ? "RESOLVE_CONFLICT"
+                        : (hasWarnings ? "RESOLVE_WARNING" : "RESOLVE_OK");
+    ev.title = lastPlan_.rawSummary;
+    ev.message = lastPlan_.rawSummary;
+    ev.workspace = workspaceRoot_.filename().string();
+    ev.correlationId = lastPlan_.planId;
+    ev.actions = {"inspect_extensions"};
+    ev.dedupKey = "resolve.plan";
+    const std::string rootId = pulse_.publish(std::move(ev));
+    if (!hasErrors && !hasWarnings) return;
+    for (const auto& c : lastPlan_.conflicts) {
+        const bool isErr = (c.severity == "error");
+        zd::events::PulseEvent ch;
+        ch.source = "resolve";
+        ch.category = zd::events::EventCategory::Extension;
+        ch.severity = isErr ? zd::events::EventSeverity::Error
+                            : zd::events::EventSeverity::Warning;
+        ch.code = (isErr ? "RESOLVE_CONFLICT_" : "RESOLVE_WARNING_") + c.kind;
+        ch.title = c.summary;
+        ch.message = c.summary;
+        ch.parentEventId = rootId;
+        ch.correlationId = lastPlan_.planId;
+        ch.workspace = workspaceRoot_.filename().string();
+        ch.actions = {"inspect_extensions"};
+        ch.dedupKey = "resolve.plan." + c.kind + "." + c.summary;
+        pulse_.publish(std::move(ch));
+    }
+}
+
+void IdeShell::reloadLuaPlugins(bool userInitiated) {
+    luaHost_.reset();
+    for (auto& lp : discoveredLuaPlugins_) lp.loaded = false;
+    if (!zd::ext::LuaPluginHost::isLuaEnabled()) {
+        pulse_.resolveByCodePrefix("LUA_LOAD_ERROR");
+        if (!discoveredLuaPlugins_.empty()) {
+            zd::events::PulseEvent ev;
+            ev.source = "ext.lua";
+            ev.category = zd::events::EventCategory::Extension;
+            ev.severity = zd::events::EventSeverity::Warning;
+            ev.code = "LUA_RUNTIME_DISABLED";
+            ev.title = "Lua plugin runtime disabled";
+            ev.message = std::to_string(discoveredLuaPlugins_.size()) +
+                         " Lua plugin script(s) found, but the Lua runtime is disabled in this build "
+                         "(configure with -DZD_ENABLE_LUA=ON).";
+            ev.workspace = workspaceRoot_.filename().string();
+            ev.actions = {"inspect_extensions"};
+            ev.dedupKey = "ext.lua.runtime.disabled";
+            pulse_.publish(std::move(ev));
+        } else {
+            pulse_.resolveByCodePrefix("LUA_RUNTIME_DISABLED");
+        }
+        if (userInitiated) pushToast("Lua plugin host is disabled in this build", ToastKind::Warning);
+        return;
+    }
+    pulse_.resolveByCodePrefix("LUA_RUNTIME_DISABLED");
+
+    std::unordered_set<std::string> seenLuaIds;
+    std::size_t loaded = 0;
+    std::size_t failed = 0;
+    for (auto& lp : discoveredLuaPlugins_) {
+        if (!seenLuaIds.insert(lp.id).second) continue;
+        if (!workspaceTrusted_ && !isExeProvidedScript(lp.path)) {
+            lp.loaded = false;
+            continue;
+        }
+        std::string luaErr;
+        if (luaHost_.loadScript(lp.path, plugins_, &luaErr)) {
+            lp.loaded = true;
+            ++loaded;
+        } else if (!luaErr.empty()) {
+            ++failed;
+            zd::events::PulseEvent lev;
+            lev.source = "ext.lua";
+            lev.category = zd::events::EventCategory::Extension;
+            lev.severity = zd::events::EventSeverity::Warning;
+            lev.code = "LUA_LOAD_ERROR";
+            lev.title = "Lua plugin failed: " + lp.id;
+            lev.message = luaErr;
+            lev.workspace = workspaceRoot_.filename().string();
+            lev.resourceFile = lp.path.generic_string();
+            lev.actions = {"inspect_extensions"};
+            lev.dedupKey = "ext.lua.error." + lp.path.generic_string();
+            pulse_.publish(std::move(lev));
+        }
+    }
+    if (failed == 0) pulse_.resolveByCodePrefix("LUA_LOAD_ERROR");
+    if (userInitiated) {
+        if (failed > 0) {
+            pushToast(std::to_string(failed) + " Lua plugin(s) failed to load — check Notifications",
+                      ToastKind::Warning);
+        } else {
+            pushToast("Reloaded " + std::to_string(loaded) + " Lua plugin(s)", ToastKind::Success);
+        }
+    }
+}
+
 void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     workspaceRoot_ = root;
     workspaceTrusted_ = zd::core::GlobalSessionState::isWorkspaceTrusted(root);
@@ -446,6 +662,7 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
     }
     loadState();
     pulse_.loadJournal(root / ".zerodeaths" / "events.jsonl");
+    extManager_.clearScanIssues();
     extManager_.scanExtensionsDir(currentExeDir() / "extensions");
     if (workspaceTrusted_) {
         if (root / "extensions" != currentExeDir() / "extensions") {
@@ -573,30 +790,46 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
                 std::to_string(wsLua.size()) + " Lua plugin script(s) in workspace plugins/ (run in sandbox)");
         }
     }
-    if (zd::ext::LuaPluginHost::isLuaEnabled()) {
-        luaHost_.reset();
-        std::unordered_set<std::string> seenLuaIds;
-        for (auto& lp : discoveredLuaPlugins_) {
-            if (!seenLuaIds.insert(lp.id).second) continue;
-            if (!workspaceTrusted_ && !isExeProvidedScript(lp.path)) {
-                lp.loaded = false;
-                continue;
-            }
-            std::string luaErr;
-            if (luaHost_.loadScript(lp.path, plugins_, &luaErr)) {
-                lp.loaded = true;
-            } else if (!luaErr.empty()) {
-                zd::events::PulseEvent lev;
-                lev.source = "ext.lua";
-                lev.category = zd::events::EventCategory::Extension;
-                lev.severity = zd::events::EventSeverity::Warning;
-                lev.code = "LUA_LOAD_ERROR";
-                lev.title = "Lua plugin failed: " + lp.id;
-                lev.message = luaErr;
-                pulse_.publish(std::move(lev));
-            }
+    {
+        bool anyInvalidWasm = false;
+        for (const auto& wp : discoveredWasmPlugins_) {
+            if (wp.validWasmHeader) continue;
+            anyInvalidWasm = true;
+            zd::events::PulseEvent wev;
+            wev.source = "ext.wasm";
+            wev.category = zd::events::EventCategory::Extension;
+            wev.severity = zd::events::EventSeverity::Warning;
+            wev.code = "WASM_INVALID_HEADER";
+            wev.title = "Invalid WASM plugin: " + wp.id;
+            wev.message = "File does not have a valid WebAssembly binary header: " +
+                          wp.path.generic_string();
+            wev.workspace = root.filename().string();
+            wev.resourceFile = wp.path.generic_string();
+            wev.actions = {"inspect_extensions"};
+            wev.dedupKey = "ext.wasm.invalid." + wp.path.generic_string();
+            pulse_.publish(std::move(wev));
+        }
+        if (!anyInvalidWasm) pulse_.resolveByCodePrefix("WASM_INVALID_HEADER");
+        if (!discoveredWasmPlugins_.empty() &&
+            !zd::extensions::WasmExtensionHost::isExtismEnabled()) {
+            zd::events::PulseEvent wev;
+            wev.source = "ext.wasm";
+            wev.category = zd::events::EventCategory::Extension;
+            wev.severity = zd::events::EventSeverity::Warning;
+            wev.code = "WASM_RUNTIME_DISABLED";
+            wev.title = "WASM plugin runtime disabled";
+            wev.message = std::to_string(discoveredWasmPlugins_.size()) +
+                          " WASM plugin(s) found, but the Extism runtime is disabled in this build "
+                          "(configure with -DZD_ENABLE_EXTISM=ON).";
+            wev.workspace = root.filename().string();
+            wev.actions = {"inspect_extensions"};
+            wev.dedupKey = "ext.wasm.runtime.disabled";
+            pulse_.publish(std::move(wev));
+        } else {
+            pulse_.resolveByCodePrefix("WASM_RUNTIME_DISABLED");
         }
     }
+    reloadLuaPlugins(false);
     if (!workspaceTrusted_ && !workspaceTrustItems_.empty() &&
         zd::core::GlobalSessionState::normalizeWorkspaceKey(root) != workspaceTrustDeclinedKey_) {
         showWorkspaceTrustModal_ = true;
@@ -608,6 +841,13 @@ void IdeShell::setWorkspaceRoot(const std::filesystem::path& root) {
         cachedGhExe_.clear();
     }
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
+    publishResolveDiagnostics();
+    publishExtensionScanDiagnostics();
+    publishToolchainDiagnostics();
+    if (!extensionsSummaryPublished_) {
+        publishExtensionSummary();
+        extensionsSummaryPublished_ = true;
+    }
     {
         zd::events::PulseEvent ev;
         ev.source = "ide.workspace";
@@ -6641,43 +6881,13 @@ void IdeShell::runConflictAnalysis() {
         return;
     }
     toolchainInv_.scan();
+    publishToolchainDiagnostics();
     lastPlan_ = extManager_.analyzeConflicts(toolchainInv_, findZdResolveSidecar());
     opCoordinator_.release(lease);
-    {
-        if (lastPlan_.valid) {
-            pulse_.resolveByCodePrefix("RESOLVE_CONFLICT");
-        }
-        zd::events::PulseEvent ev;
-        ev.source = "resolve";
-        ev.category = zd::events::EventCategory::Extension;
-        ev.severity = lastPlan_.valid ? zd::events::EventSeverity::Success : zd::events::EventSeverity::Error;
-        ev.code = lastPlan_.valid ? "RESOLVE_OK" : "RESOLVE_CONFLICT";
-        ev.title = lastPlan_.rawSummary;
-        ev.message = lastPlan_.rawSummary;
-        ev.workspace = workspaceRoot_.filename().string();
-        ev.correlationId = lastPlan_.planId;
-        ev.actions = {"inspect_extensions"};
-        ev.dedupKey = "resolve.plan";
-        const std::string rootId = pulse_.publish(std::move(ev));
-        if (!lastPlan_.valid) {
-            for (const auto& c : lastPlan_.conflicts) {
-                zd::events::PulseEvent ch;
-                ch.source = "resolve";
-                ch.category = zd::events::EventCategory::Extension;
-                ch.severity = (c.severity == "error") ? zd::events::EventSeverity::Error
-                                                      : zd::events::EventSeverity::Warning;
-                ch.code = c.kind;
-                ch.title = c.summary;
-                ch.message = c.summary;
-                ch.parentEventId = rootId;
-                ch.correlationId = lastPlan_.planId;
-                ch.workspace = workspaceRoot_.filename().string();
-                ch.actions = {"inspect_extensions"};
-                pulse_.publish(std::move(ch));
-            }
-        }
-    }
-    pushToast(lastPlan_.rawSummary, lastPlan_.valid ? ToastKind::Success : ToastKind::Error);
+    publishResolveDiagnostics();
+    pushToast(lastPlan_.rawSummary,
+              lastPlan_.valid ? (lastPlan_.conflicts.empty() ? ToastKind::Success : ToastKind::Warning)
+                              : ToastKind::Error);
 }
 
 void IdeShell::insertSnippetIntoEditor(const zd::extensions::SnippetEntry& s) {
@@ -8236,6 +8446,14 @@ void IdeShell::renderLogViewerModal() {
         const auto jp = workspaceRoot_ / ".zerodeaths" / "events.jsonl";
         std::snprintf(logPathBuf_, sizeof(logPathBuf_), "%s", jp.string().c_str());
         logResult_ = logViewer_.loadFile(jp, opCoordinator_, &pulse_);
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Session Log")) {
+        pulse_.flushSessionLog();
+        auto sp = pulse_.sessionLogPath();
+        if (sp.empty()) sp = zd::events::EventHub::defaultSessionLogPath();
+        std::snprintf(logPathBuf_, sizeof(logPathBuf_), "%s", sp.string().c_str());
+        logResult_ = logViewer_.loadFile(sp, opCoordinator_, &pulse_);
     }
     ImGui::SetNextItemWidth(220.0f);
     ImGui::InputTextWithHint("##lv_flt", "Filter text...", logFilterBuf_, sizeof(logFilterBuf_));

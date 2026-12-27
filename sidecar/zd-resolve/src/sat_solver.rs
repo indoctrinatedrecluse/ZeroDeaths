@@ -221,22 +221,28 @@ pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), SatConflict> {
     let mut deps: HashMap<SolvableId, Vec<ConditionalRequirement>> = HashMap::new();
     let mut root_reqs: Vec<ConditionalRequirement> = Vec::new();
     let mut solvable_versions: HashMap<SolvableId, String> = HashMap::new();
+    let mut available_compilers: BTreeSet<String> = BTreeSet::new();
+    let mut available_sdks: BTreeSet<String> = BTreeSet::new();
 
     // Register compiler & SDK resources as solvables (when present)
     for tc in &req.toolchains {
         if !tc.complete {
             continue;
         }
-        let cname = pool.intern_package_name(format!("compiler:{}", tc.family.to_lowercase()));
+        let compiler_name = tc.family.to_lowercase();
+        let cname = pool.intern_package_name(format!("compiler:{compiler_name}"));
         let csol = pool.intern_solvable(cname, tc.version.clone());
         candidates.entry(cname).or_default().push(csol);
         solvable_versions.insert(csol, tc.version.clone());
+        available_compilers.insert(compiler_name);
 
         if !tc.sdk_name.is_empty() && !tc.sdk_version.is_empty() {
-            let sname = pool.intern_package_name(format!("sdk:{}", tc.sdk_name.to_lowercase()));
+            let sdk_name = tc.sdk_name.to_lowercase();
+            let sname = pool.intern_package_name(format!("sdk:{sdk_name}"));
             let ssol = pool.intern_solvable(sname, tc.sdk_version.clone());
             candidates.entry(sname).or_default().push(ssol);
             solvable_versions.insert(ssol, tc.sdk_version.clone());
+            available_sdks.insert(sdk_name);
         }
     }
 
@@ -258,7 +264,9 @@ pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), SatConflict> {
                 continue;
             }
             let fam = c_req.id.to_lowercase();
-            if fam == "cmake" || fam == "ninja" {
+            if fam == "cmake" || fam == "ninja" || !available_compilers.contains(&fam) {
+                // Missing compiler installations are reported as capability warnings;
+                // only enforce version constraints against candidates that exist.
                 continue;
             }
             let cname = pool.intern_package_name(format!("compiler:{fam}"));
@@ -269,7 +277,11 @@ pub fn check_satisfiability(req: &ResolverRequest) -> Result<(), SatConflict> {
             if s_req.optional {
                 continue;
             }
-            let sname = pool.intern_package_name(format!("sdk:{}", s_req.id.to_lowercase()));
+            let sdk_name = s_req.id.to_lowercase();
+            if !available_sdks.contains(&sdk_name) {
+                continue;
+            }
+            let sname = pool.intern_package_name(format!("sdk:{sdk_name}"));
             let vs = pool.intern_version_set(sname, StrConstraint(s_req.constraint.clone()));
             ext_reqs.push(Requirement::Single(vs).into());
         }

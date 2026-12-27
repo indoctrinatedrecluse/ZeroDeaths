@@ -48,7 +48,7 @@
 #pragma comment(lib, "advapi32.lib")
 
 #ifndef ZD_APP_VERSION
-#define ZD_APP_VERSION "0.4.1"
+#define ZD_APP_VERSION "0.4.2"
 #endif
 #define ZD_WIDEN_IMPL(x) L##x
 #define ZD_WIDEN(x) ZD_WIDEN_IMPL(x)

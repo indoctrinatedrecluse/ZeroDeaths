@@ -47,7 +47,7 @@ void testMemRegsInspector() {
 
     MemRegsInspector inspector;
     inspector.registerWithIde(extMgr, &pulse);
-    assert(pulse.totalCount() >= 1);
+    assert(pulse.sessionLogEntryCount() >= 1);
 
     bool foundManifest = false;
     for (const auto& m : extMgr.manifests()) {

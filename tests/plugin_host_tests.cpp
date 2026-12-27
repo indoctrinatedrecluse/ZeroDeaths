@@ -82,6 +82,73 @@ int main() {
         }
         check(sawCmd && sawHook, "Lua command & hook callbacks both logged output");
 
+        std::string dupErr;
+        check(luaHost.loadScript(tmpDir / "alpha.lua", reg, &dupErr),
+              "reloading the same Lua script path is idempotent");
+        std::filesystem::create_directories(tmpDir / "dup", ec);
+        {
+            std::ofstream out(tmpDir / "dup" / "alpha.lua");
+            out << "zd.log('duplicate')\n";
+        }
+        dupErr.clear();
+        check(!luaHost.loadScript(tmpDir / "dup" / "alpha.lua", reg, &dupErr) && !dupErr.empty(),
+              "duplicate Lua plugin id from a different path is rejected");
+
+        {
+            std::ofstream out(tmpDir / "nonstring.lua");
+            out << "zd.log(42)\n";
+        }
+        check(luaHost.loadScript(tmpDir / "nonstring.lua", reg, &dupErr),
+              "Lua script with non-string zd.log argument loads");
+        bool saw42 = false;
+        for (const auto& l : luaHost.logs()) {
+            if (l == "42") saw42 = true;
+        }
+        check(saw42, "zd.log tolerates non-string arguments");
+
+        {
+            std::ofstream out(tmpDir / "failcmd.lua");
+            out << "zd.register_command('lua.fail_cmd', 'Fail Cmd', 'Plugin', function()\n"
+                   "    error('cmd boom')\n"
+                   "end)\n";
+        }
+        check(luaHost.loadScript(tmpDir / "failcmd.lua", reg, &dupErr),
+              "Lua script with failing command loads");
+        check(!reg.executeCommand("lua.fail_cmd"), "failing Lua command returns false");
+        bool sawCmdErr = false;
+        for (const auto& l : luaHost.logs()) {
+            if (l.rfind("[command lua.fail_cmd]", 0) == 0) sawCmdErr = true;
+        }
+        check(sawCmdErr, "failing Lua command logs error diagnostic");
+
+        {
+            std::ofstream out(tmpDir / "errhook.lua");
+            out << "zd.on('onErrHook', function(p) error('hook boom') end)\n";
+        }
+        check(luaHost.loadScript(tmpDir / "errhook.lua", reg, &dupErr),
+              "Lua script with failing hook loads");
+        check(reg.emitHook({"onErrHook", "x"}) == 1, "failing Lua hook is subscribed");
+        bool sawHookErr = false;
+        for (const auto& l : luaHost.logs()) {
+            if (l.rfind("[hook onErrHook]", 0) == 0) sawHookErr = true;
+        }
+        check(sawHookErr, "failing Lua hook logs error diagnostic");
+
+        {
+            std::ofstream out(tmpDir / "rollback.lua");
+            out << "zd.register_command('lua.rollback_cmd', 'Rollback Cmd', 'Plugin', function() return true end)\n"
+                   "zd.on('onRollbackHook', function(p) end)\n"
+                   "error('rollback boom')\n";
+        }
+        std::string rbErr;
+        check(!luaHost.loadScript(tmpDir / "rollback.lua", reg, &rbErr) &&
+                  rbErr.find("rollback boom") != std::string::npos,
+              "Lua runtime error fails load with message");
+        check(!reg.executeCommand("lua.rollback_cmd"),
+              "failed Lua load rolls back registered commands");
+        check(reg.emitHook({"onRollbackHook", "x"}) == 0,
+              "failed Lua load rolls back registered hooks");
+
         // Syntax error reporting
         std::string synErr;
         check(!luaHost.loadScript(tmpDir / "broken.lua", reg, &synErr) && !synErr.empty(),

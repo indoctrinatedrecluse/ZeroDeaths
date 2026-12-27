@@ -100,7 +100,15 @@ bool WasmExtensionHost::loadPlugin(const std::filesystem::path& wasmPath,
         info.loaded = true;
         info.allowedHosts = allowedHosts;
         impl_->handles[info.id] = std::move(plugin);
-        plugins_.push_back(std::move(info));
+        bool replaced = false;
+        for (auto& existing : plugins_) {
+            if (existing.id == info.id) {
+                existing = info;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) plugins_.push_back(std::move(info));
         return true;
     } catch (const std::exception& ex) {
         if (errorOut) *errorOut = std::string("Extism load failed: ") + ex.what();

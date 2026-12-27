@@ -138,7 +138,7 @@ int main() {
     // Full Resolve graph check
     auto plan = foundry.analyzeConflicts(inv);
     check(plan.valid, "Resolve produces conflict-free plan with all Batch 2 extensions");
-    check(pulse.totalCount() >= 10, "Pulse received lifecycle & action events from Batch 2 extensions");
+    check(pulse.sessionLogEntryCount() >= 10, "Pulse session log received lifecycle & action events from Batch 2 extensions");
 
     std::filesystem::remove_all(tmpDir, ec);
     std::cout << "[batch2_extensions_tests] " << (gChecks - gFailures) << "/" << gChecks << " passed\n";

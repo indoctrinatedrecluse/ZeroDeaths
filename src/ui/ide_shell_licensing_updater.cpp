@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <sstream>
 
 namespace zd::ui {
@@ -598,6 +599,24 @@ void IdeShell::exportDiagnosticsBundle() {
     if (!statusMessage_.empty()) logs.push_back("status: " + statusMessage_);
     for (const auto& ev : pulse_.events()) {
         logs.push_back("[" + ev.source + "][" + ev.code + "] " + ev.title + " — " + ev.message);
+    }
+    {
+        pulse_.flushSessionLog();
+        const auto sp = pulse_.sessionLogPath();
+        if (!sp.empty()) {
+            std::ifstream in(sp);
+            std::vector<std::string> sessionLines;
+            std::string line;
+            while (std::getline(in, line)) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (!line.empty()) sessionLines.push_back(std::move(line));
+            }
+            const std::size_t start =
+                sessionLines.size() > 400 ? sessionLines.size() - 400 : 0;
+            for (std::size_t i = start; i < sessionLines.size(); ++i) {
+                logs.push_back("session: " + sessionLines[i]);
+            }
+        }
     }
     const auto outDir = zd::core::CrashReporter::defaultCrashDir().parent_path() / "diagnostics_bundle";
     const auto res = zd::core::CrashReporter::exportDiagnosticsBundle(outDir, workspaceRoot_, logs, ZD_APP_VERSION);

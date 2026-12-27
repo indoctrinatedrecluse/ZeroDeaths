@@ -155,6 +155,7 @@ class IdeShell {
              zd::ai::McpRouter& mcp,
              zd::ai::AcpSessionManager& acp,
              zd::ext::PluginRegistry& plugins);
+    ~IdeShell();
 
     void setWorkspaceRoot(const std::filesystem::path& root);
 
@@ -389,6 +390,11 @@ class IdeShell {
     std::string pulseRedirectLabel(const zd::events::PulseEvent& ev) const;
     bool closeTopModal();
     void runConflictAnalysis();
+    void publishExtensionSummary();
+    void publishExtensionScanDiagnostics();
+    void publishToolchainDiagnostics();
+    void publishResolveDiagnostics();
+    void reloadLuaPlugins(bool userInitiated);
     std::filesystem::path findZdResolveSidecar() const;
     void refreshDebugStoppedState(std::int64_t threadId);
     void refreshScopesAndWatches(std::int64_t frameId);
@@ -540,6 +546,7 @@ class IdeShell {
     bool graphCompactMode_ = true;
     zd::ext::LuaPluginHost luaHost_;
     std::vector<zd::ext::LuaScriptManifest> discoveredLuaPlugins_;
+    bool extensionsSummaryPublished_ = false;
     bool showSnippetsModal_ = false;
     bool showTasksModal_ = false;
     bool showBookmarksModal_ = false;
