@@ -3,6 +3,21 @@
 All notable changes to **Zero Deaths** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.4.1] - 2026-12-27
+
+### Added
+- Opt-in per-workspace trust prompt gating Lua plugin loading, automation pipelines, and environment profiles, with persisted trust decisions per workspace.
+
+### Fixed
+- Hardened security and stability across the audit surface: fail-closed updater SHA-256/Authenticode verification, HTTPS-only redirects with auth-header stripping, licensing clock-rollback protection, shell-free process capture, canonical path/symlink containment, bounded numeric parsing, modal input gating, read-only preview buffers, minimap/scratchpad/PR diff state, and CRLF hunk revert.
+- Fixed C/C++ struct layout analyzer field offset accumulation so `totalSize`, padding totals, and optimal reorder savings are accurate.
+- Implemented POSIX process capture and terminal session backend, fixed mission-runner absolute path validation, and made CI tests environment-aware for Ubuntu CI.
+- Fixed the release publishing job to checkout the repository so `CHANGELOG.md` is available for the GitHub Release body.
+
+### Changed
+- Unified all product-owned source, script, plugin, sidecar, and documentation license headers/banners to **Proprietary — All Rights Reserved** (`Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)`); third-party open-source/copyleft acknowledgements remain under their own licenses.
+- Bumped all version strings cleanly to **`0.4.1`** (`CMakeLists.txt`, `src/core/version.hpp`, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
@@ -23,7 +38,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Sema
   - **Trace & Flamegraph Viewer (`zd.ui.profiler_flame`)**: Chrome Trace JSON, Clang `-ftime-trace`, and CSV span parser with interactive `ImDrawList` flamegraph, hover self/total time tooltips, hotspot table, and atomic WAL CSV export.
 
 ### Changed
-- Unified all product-owned source, script, plugin, sidecar, and documentation license headers/banners to **Proprietary — All Rights Reserved** (`Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse)`); third-party open-source/copyleft acknowledgements remain under their own licenses.
 - Bumped all version strings cleanly to **`0.4.0`** (`CMakeLists.txt`, `src/core/version.hpp`, `vcpkg.json`, `installer/zd_installer.{cpp,rc}`, `scripts/pack-installer.ps1`, `.github/workflows/release-package.yml`).
 - Total registered extensions grew from **43 → 55**, all verified live via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles).
 - Expanded CTest suite to **28/28** passing suites (added `zerodeaths_mission_runner_tests`, `zerodeaths_arch_map_tests`, `zerodeaths_power_tools_tests`, and `zerodeaths_six_pack_tests`).

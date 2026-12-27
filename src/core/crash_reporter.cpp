@@ -20,6 +20,9 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 namespace zd::core {
@@ -119,8 +122,6 @@ LONG WINAPI zdUnhandledExceptionFilter(EXCEPTION_POINTERS* exInfo) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #else
-#include <fcntl.h>
-#include <unistd.h>
 void zdPosixSignalHandler(int sig) {
     if (!gCrashDirStr.empty()) {
         // Async-signal-safe path: open/write/close with stack buffers only.

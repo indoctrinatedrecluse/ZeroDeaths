@@ -241,7 +241,9 @@ This file tracks milestone progress, pinned component versions, verification det
     - **UI:** `zd.ui.shader_preview` (GLSL/HLSL analyzer + procedural preview + preset WAL), `zd.ui.struct_layout` (exact byte offsets + 64B cache-line grid + optimal reorder), `zd.ui.profiler_flame` (Chrome Trace/`-ftime-trace`/CSV flamegraph + hotspots + CSV WAL).
     - Unified modals in `src/ui/ide_shell_six_pack.cpp`, verified via `tests/six_pack_tests.cpp`.
   - **`v0.4.0` Release Totals:** **55** registered extensions verified via `zd-resolve.exe` (`valid=True`, `0` conflicts, `0` cycles) and **`28/28`** CTest suites passing.
+- **Hotfix `v0.4.1` (2026-12-27):**
+  - Post-release audit hardening (workspace trust gating, safe process capture, updater/licensing validation, path containment, UI modal fixes), proprietary license unification, POSIX process/session backend with Ubuntu CI test fixes, struct layout offset fix, and release workflow publishing fix.
 - Remaining items requiring external provisioning / manual visual review:
   - Upgrade self-signed cert to OV/EV or Azure Trusted Signing when ready to eliminate SmartScreen warnings.
-  - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and turn `linux-build-check` strict once Ubuntu CI passes.
+  - Complete live visual/DPI check across physical monitors (1280×720, 1440×900, 100%/125%/150% DPI) and keep `linux-build-check` green on Ubuntu CI (POSIX process/session backend now implemented).
   - Optionally install Extism native SDK if enabling `-DZD_ENABLE_EXTISM=ON`.
